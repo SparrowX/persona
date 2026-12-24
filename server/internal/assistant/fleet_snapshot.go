@@ -2,11 +2,14 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (r *fleetReport) tagsKnown() bool {
@@ -40,7 +43,19 @@ func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	r := &s.fleet.rep
 	r.mu.RLock()
 	ready := r.got || r.seedComplete
+	needTodos := !r.got && r.links == nil && r.completed == nil && r.quiet == nil && r.originWork == nil
 	r.mu.RUnlock()
+	if needTodos {
+		if err := s.ensureTodosLoaded(ctx); err == nil {
+			if report := s.loadedTodoReport(); report != nil {
+				r.mu.Lock()
+				if !r.got {
+					r.links, r.completed, r.quiet, r.originWork, _ = fleetinventory.SeedTodoLinks(report, r.links, r.completed, r.quiet, r.originWork)
+				}
+				r.mu.Unlock()
+			}
+		}
+	}
 	if ready {
 		return
 	}
@@ -93,24 +108,13 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		r.sessions, r.got = views, !snap.Partial
 	}
 	if w := snap.Work; w != nil {
-		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
-		for _, sw := range w.Sessions {
-			r.work[[2]string{sw.MachineID, sw.SessionID}] = sw.Work
-		}
-		r.workOn = w.On
+		r.work, r.workOn = fleetinventory.IndexWorkSnapshot(w)
 	}
 	if t := snap.Todos; t != nil {
 		r.links, r.completed, r.quiet, r.originWork = fleetinventory.IndexTodoSnapshot(t)
 	}
 	if c := snap.Channels; c != nil {
-		r.marks = make(map[[2]string][]string, len(c.Marks))
-		for _, m := range c.Marks {
-			r.marks[[2]string{m.MachineID, m.SessionID}] = m.Channels
-		}
-		r.turns = make(map[[2]string]time.Time, len(c.Turns))
-		for _, t := range c.Turns {
-			r.turns[[2]string{t.MachineID, t.SessionID}] = t.Answered
-		}
+		r.marks, r.turns = fleetinventory.IndexChannelSnapshot(c)
 	}
 	if snap.Tasks != nil {
 		r.tasks = snap.Tasks
@@ -119,10 +123,7 @@ func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 		r.profile = snap.Profile
 	}
 	if in := snap.Inbox; in != nil {
-		r.inbox = map[string]bool{}
-		for _, a := range in.Agents {
-			r.inbox[a.SessionID] = true
-		}
+		r.inbox = fleetinventory.IndexInboxAgents(in)
 	}
 	add := func(mid string) {
 		if !slices.Contains(changed, mid) {
@@ -169,6 +170,74 @@ func (s *Service) quietSession(mid, sid string) bool {
 	return r.quiet[[2]string{mid, sid}]
 }
 
+func (s *Service) pendingInteractionsForSession(machine, session string) []proto.Interaction {
+	s.fleet.mu.Lock()
+	raw := make([]proto.Interaction, 0, len(s.fleet.interactions))
+	for _, p := range s.fleet.interactions {
+		if p == nil || p.claimed || p.graceEnded || p.expired || p.route != nil {
+			continue
+		}
+		ix := p.displayInteraction()
+		if ix.MachineID != machine || ix.SessionID != session {
+			continue
+		}
+		raw = append(raw, ix)
+	}
+	s.fleet.mu.Unlock()
+
+	reviewCards, _ := s.sessionReviewInteractions(context.Background())
+	reviewCurrent := make(map[string]bool, len(reviewCards))
+	for _, ix := range reviewCards {
+		reviewCurrent[ix.ID] = true
+	}
+
+	seen := make(map[string]bool, len(raw)+len(reviewCards))
+	var out []proto.Interaction
+	add := func(ix proto.Interaction) {
+		if seen[ix.ID] {
+			return
+		}
+		seen[ix.ID] = true
+		if ix.MachineID != machine || ix.SessionID != session {
+			return
+		}
+		if ix.FoldedUnder != "" || ix.FoldedSide != "" || ix.MirrorOf != "" {
+			return
+		}
+		if ix.Delegating || isInternalAskUser(ix) || s.interactionEndedFor(ix) {
+			return
+		}
+		if enriched := s.withTask(ix); enriched.FoldedUnder != "" || enriched.FoldedSide != "" {
+			return
+		}
+		switch ix.Kind {
+		case proto.IxQuestion, proto.IxPlan, proto.IxPermission, proto.IxScreen, proto.IxElicitation:
+			out = append(out, ix)
+		}
+	}
+	for _, ix := range raw {
+		if ix.ToolName == sessionReviewTool && !reviewCurrent[ix.ID] {
+			continue
+		}
+		add(ix)
+	}
+	for _, ix := range reviewCards {
+		add(ix)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+func isInternalAskUser(ix proto.Interaction) bool {
+	if ix.ToolName != "ask_user" || len(ix.ToolInput) == 0 {
+		return false
+	}
+	var rights struct {
+		DecisionScope string `json:"decision_scope"`
+	}
+	return json.Unmarshal(ix.ToolInput, &rights) == nil && rights.DecisionScope == "internal"
+}
+
 // withTask names, on an interaction sent to clients, the task its agent works for (the watch and the cards show it), and the session its agent is folded under, whose chat shows the card, and why (a tab's worker, a side session), and the side session it belongs to when it folds through one, whose chat the card is in (fleet_fold.go).
 func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	r := &s.fleet.rep
@@ -176,7 +245,7 @@ func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	l, ok := r.links[[2]string{ix.MachineID, ix.SessionID}]
 	r.mu.RUnlock()
 	if ok && l.Task {
-		ix.TaskTitle = l.Title
+		ix.TaskTitle, ix.Titles.TaskTodo = l.Title, wireids.TodoID(l.TodoID)
 	}
 	ix = s.resolveInteractionSessionTitleCached(ix)
 	ix.FoldedUnderMachineID, ix.FoldedUnder, ix.FoldedAs, ix.FoldedSide = s.foldedUnderWithMachine(ix.MachineID, ix.SessionID)

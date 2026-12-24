@@ -19,7 +19,8 @@ func BlocksAutoRetry(c proto.Session, turnErrorCode string) bool {
 	return turnErrorCode == proto.TurnErrorModelFallbackUnavailable || Text(c.TurnError)
 }
 
-// Text reports whether text reads as a provider safety refusal.
+// Text reports whether text reads as a provider safety refusal. The web's safeguardsError has the same words, for an
+// error no code names; testdata/texts.json holds both to them.
 func Text(text string) bool {
 	t := strings.ToLower(strings.TrimSpace(text))
 	if t == "" {
@@ -31,6 +32,10 @@ func Text(text string) bool {
 		strings.Contains(t, "safety_classifier") ||
 		strings.Contains(t, "safety refusal") ||
 		strings.Contains(t, "content_filter") ||
+		strings.Contains(t, "flagged for possible cybersecurity risk") || // Codex cyber_policy
+		strings.Contains(t, "flagged for possible biological risk") || // Codex bio_policy
+		strings.Contains(t, "limited access to this content for safety reasons") || // Codex invalid_prompt
+		strings.Contains(t, "safeguards sometimes flag") || // Claude Code 2.1.353 "can't respond to your last message"
 		strings.Contains(t, `"stop_reason":"refusal"`) ||
 		strings.Contains(t, `"stop_reason": "refusal"`)
 }

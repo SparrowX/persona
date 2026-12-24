@@ -67,9 +67,12 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"handoff_requires_structure", "supervision_triage", "pr_events_route_to_agent", "urgent_relay",
 		"relay_no_interrupt_owner_turn", "dashboards",
 	)
+	add(account, experimental, medium, on,
+		settings.PromptRuntimeSlimKey, settings.PromptContextDedupKey,
+	)
 	add(account, experimental, medium, off,
-		settings.PromptRuntimeSlimKey, settings.PromptDirectKey, settings.PromptWorkerSlimKey,
-		modapi.OwnerWordsTriageEnabledKey, settings.PromptContextDedupKey,
+		settings.PromptDirectKey, settings.PromptWorkerSlimKey,
+		modapi.OwnerWordsTriageEnabledKey,
 		settings.ScheduleConclusionRelayKey, settings.ScheduleLauncherFallbackKey,
 		settings.ExternalDeployVerifiersKey,
 	)
@@ -109,11 +112,12 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, advanced, medium, "int:60", "inbox.recheck_minutes")
 	assistant(advanced, high, "choice:rules_and_model", "outbound_privacy")
 	assistant(advanced, high, "choice:bot", "outbound_identity")
+	assistant(advanced, high, on, "outbound_user_confirm")
 	assistant(advanced, high, "choice:off", "outbound_voice_gate")
 	assistant(advanced, high, "choice:off", "outbound_compose_mode")
 	assistant(advanced, high, "choice:off", "outbound_doc_brief_mode")
 	add(account, advanced, medium, "policy:compiled_non_opt_in_modules", "modules")
-	assistant(advanced, high, "empty:list", "standing_authorizations", "factbooks", "machine_fallbacks")
+	assistant(advanced, high, "empty:list", "standing_authorizations", "factbooks", "machine_fallbacks", "daemon_alert_targets")
 	assistant(basic, medium, "empty:text", "notes", "todos_v2_quiet_hours")
 	add(account, experimental, medium, "choice:inline", settings.ExtensionInstructionsModeKey)
 	add(account, advanced, medium, "choice:default", settings.CompactInstructionsModeKey)
@@ -158,6 +162,10 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(experimental, low, off, "sidebar_derived_nav")
 	assistant(basic, medium, "choice:off", "meeting_attendance_default")
 	assistant(basic, high, "choice:device", "meeting_transcription_default")
+	add(account, basic, medium, off, settings.MeetingLiveExplainerKey)
+	add(account, basic, low, "empty:text", settings.MeetingLiveExplainerContextKey)
+	add(account, basic, low, on, settings.MeetingPrivateAskEnabledKey)
+	add(account, basic, medium, "choice:direct", settings.MeetingPrivateAskModeKey)
 	add(account, advanced, high, "choice:merged", settings.DeliveryGateKey)
 	assistant(advanced, medium, "int:100", "review_sample_percent")
 	assistant(advanced, medium, "empty:list", "leaders", "limit_fallbacks", "rulebooks")
@@ -166,7 +174,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(basic, medium, "int:2", "progress_away_hours")
 	add(account, advanced, medium, "int:15", modapi.OwnerWordsTriageEveryKey)
 	assistant(advanced, medium, off,
-		"follow_defaults_across_agents", "load_all_tools", "close_ended_terminals",
+		"follow_defaults_across_agents", "load_all_tools", "code_mode", "close_ended_terminals",
 		"background_supervisor_keeps_context", "main_handoff_skips_background",
 	)
 	assistant(advanced, high, "choice:exclude", "tool_folding_sensitive")

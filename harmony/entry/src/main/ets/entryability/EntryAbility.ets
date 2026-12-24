@@ -1,4 +1,6 @@
 import { phoneTextSize } from '../platform/PhoneTextSizePreference';
+import { nativeTemplateStore } from '../platform/NativeTemplateStore';
+import { extractTemplateLinkParameter } from '../core/NativeTemplates';
 import { nativeMeetingServices } from '../platform/NativeMeetingServices';
 import { phonePasswordLogin } from '../platform/PhonePasswordLogin';
 import { isPairingLink } from '../core/WireCompatibility';
@@ -273,6 +275,7 @@ export default class EntryAbility extends UIAbility {
     nativeDesktopStatusBar.initialize(this.context).catch(() => {});
     nativeHomeShortcuts.loadRecentChats(this.context).catch(() => {});
     phoneTextSize.attach(this.context);
+    nativeTemplateStore.load(this.context);
     nativeHandPreference.attach(this.context).catch(() => {});
     try {
       this.callee.on('refreshWidget', (_data: rpc.MessageSequence): rpc.Parcelable => {
@@ -386,6 +389,11 @@ export default class EntryAbility extends UIAbility {
     const uri = want.uri || '';
     if (phonePasswordLogin.receive(uri)) return;
     if (uri.length <= 16384 && isPairingLink(uri)) { client.pairingLink = uri; return; }
+    const templateParam = extractTemplateLinkParameter(uri);
+    if (templateParam) {
+      nativeTemplateStore.openPendingLink(templateParam);
+      return;
+    }
     if (want.action !== NOTIFICATION_ACTION) {
       const handoffToken = extractShareHandoffTokenFromWant(uri, params);
       if (handoffToken) {

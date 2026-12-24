@@ -427,10 +427,32 @@ func WorkspaceWrite(mode, tool string, raw json.RawMessage, cwd string) bool {
 // ReadPaths proves a Bash inspection where it runs, for a card asked from
 // cardCwd: loop covers fixed loop operands, read every path the command names.
 func ReadPaths(tool string, raw json.RawMessage, cwd, cardCwd string) (loop, read bool) {
+	loop, read, _ = ReadPathsWithDispatch(tool, raw, cwd, cardCwd, false, nil)
+	return loop, read
+}
+
+// ReadPathsWithDispatch repeats the dispatch classifier for external read-only commands.
+// Ordinary permission requests keep the original generic path proof and never load gate metadata.
+// The external proof requires at least one handled external command and an allowed whole inspection.
+func ReadPathsWithDispatch(tool string, raw json.RawMessage, cwd, cardCwd string, dispatchReadonly bool, external readonlycmd.ExternalClassifier) (loop, read, externalRead bool) {
 	if tool != "Bash" || cardCwd != cwd {
-		return false, false
+		return false, false, false
 	}
-	return LoopPaths(tool, raw, cwd), readonlycmd.WorkspaceRead(raw, cwd)
+	if !dispatchReadonly {
+		external = nil
+	}
+	externalSeen := false
+	if external != nil {
+		classify := external
+		external = func(cmd string, args []string, cwd string) (bool, bool) {
+			handled, allowed := classify(cmd, args, cwd)
+			externalSeen = externalSeen || handled
+			return handled, allowed
+		}
+	}
+	loop = LoopPaths(tool, raw, cwd)
+	read = readonlycmd.WorkspaceReadWithExternal(raw, cwd, external)
+	return loop, read, read && externalSeen
 }
 
 // LoopPaths proves loop operands at the execution site. Other shell commands

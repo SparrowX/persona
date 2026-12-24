@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -484,12 +485,7 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 		ft.s.todos.mu.Unlock()
 
 		ft.s.tasks.mu.Lock()
-		ft.s.tasks.plans["plan_ro"] = &TaskPlan{
-			ID:           "plan_ro",
-			Conversation: "conv1",
-			State:        planStarted,
-			Tasks:        []PlanTask{{TodoID: todo.ID, Readonly: true}},
-		}
+		ft.s.tasks.plans["plan_ro"] = &TaskPlan{ID: "plan_ro", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{{TodoID: todo.ID, Readonly: true}}}
 		ft.s.tasks.mu.Unlock()
 
 		_, err := runAgentModes(t, ft, "conv1", map[string]any{
@@ -513,6 +509,10 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 		})
 		if err != nil || !strings.Contains(res, "effort=high") {
 			t.Fatalf("readonly effort = %q, err = %v", res, err)
+		}
+		ft.s.tasks.plans["plan_ro"].Tasks[0].Resolved = &assistantwire.ResolvedLaunchWire{Capability: "readonly", Runtime: "claude", ReadonlyMode: "prompt"}
+		if readonly, err := ft.s.isReadonlyTaskSession(context.Background(), "mac", "s1abcdef01"); err != nil || readonly {
+			t.Errorf("prompt-only Claude: readonly=%v err=%v, want false", readonly, err)
 		}
 	})
 

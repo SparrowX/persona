@@ -72,14 +72,14 @@ func TestOwnerDeliveryDecisionClosesPRRequiredTaskWithoutPR(t *testing.T) {
 
 	decision := db.TodoDecisionRow{
 		ID: "dec_owner_delivery", TodoID: task, Question: "Close with the TCC release and worker deploy instead of a PR?",
-		Choice: "Confirm non-PR delivery and close", Source: db.DecisionCard,
+		Choice: "确认已生效并结案", Source: db.DecisionCard,
 		SourceMachine: "n37-box", SourceSession: "owner", AskID: "todo:decision@round", CreatedAt: now.Add(time.Hour),
 	}
 	if _, err := database.InsertTodoDecision(ctx, decision); err != nil {
 		t.Fatal(err)
 	}
 
-	service := assistant.New(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+	service := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
 	result := service.Tool(t.Context(), assistant.ToolCall{Name: "task_review", MachineID: "test-machine", SessionID: "owner", Arguments: waiverReviewArgs(task, decision.ID)})
 	if result.IsError || len(result.Content) != 1 {
 		t.Fatalf("waived acceptance failed: %+v", result)
@@ -105,7 +105,7 @@ func TestAskBoundManualDecisionAlsoWaives(t *testing.T) {
 	if _, err := database.InsertTodoDecision(ctx, decision); err != nil {
 		t.Fatal(err)
 	}
-	service := assistant.New(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+	service := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
 	result := service.Tool(t.Context(), assistant.ToolCall{Name: "task_review", MachineID: "test-machine", SessionID: "owner", Arguments: waiverReviewArgs(task, decision.ID)})
 	if result.IsError {
 		t.Fatalf("ask-bound manual decision should waive: %+v", result)
@@ -138,7 +138,7 @@ func TestVerifiedMergedPRWithoutDeploymentTargetWaivedByOwnerDecision(t *testing
 	if _, err := database.InsertTodoDecision(ctx, decision); err != nil {
 		t.Fatal(err)
 	}
-	service := assistant.New(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+	service := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
 	service.SetExtensions(waiverGitHubExt{})
 	args := waiverReviewArgs(task, decision.ID)
 
@@ -173,6 +173,7 @@ func TestCrossPurposeHighTrustDecisionDoesNotWaive(t *testing.T) {
 	}{
 		{name: "do not merge until review", slug: "defer_merge", choice: "先不合，12-19 跟其它 Draft 一起复盘"},
 		{name: "keep resolved pending regression", slug: "keep_regression", choice: "保持 RESOLVED，等完整回归后再关"},
+		{name: "approved but do not jiean", slug: "reject_jiean", choice: "验收通过，但不结案"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -188,7 +189,7 @@ func TestCrossPurposeHighTrustDecisionDoesNotWaive(t *testing.T) {
 			if _, err := database.InsertTodoDecision(ctx, decision); err != nil {
 				t.Fatal(err)
 			}
-			service := assistant.New(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+			service := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
 			result := service.Tool(t.Context(), assistant.ToolCall{Name: "task_review", MachineID: "test-machine", SessionID: "owner", Arguments: waiverReviewArgs(task, decision.ID)})
 			if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "requires a delivery PR") {
 				t.Fatalf("deferring high-trust choice must not waive: %+v", result)
@@ -224,7 +225,7 @@ func TestUnprovenDecisionDoesNotWaiveMissingPR(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := waiverReviewArgs(task, tc.dec.ID)
-			service := assistant.New(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
+			service := newService(assistant.Options{Hub: inboxHub{}, Store: func() assistant.Store { return store }})
 			result := service.Tool(t.Context(), assistant.ToolCall{Name: "task_review", MachineID: "test-machine", SessionID: "owner", Arguments: args})
 			if !result.IsError || len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, tc.wantMsg) {
 				t.Fatalf("expected %q refusal, got %+v", tc.wantMsg, result)

@@ -45,7 +45,8 @@ export function TasksScene({
     (e) =>
       !e.item.hostProtected &&
       e.item.id !== "core/tasks.open-deliverables" &&
-      e.item.id !== "core/tasks.watch-info",
+      e.item.id !== "core/tasks.watch-info" &&
+      !e.item.id.startsWith("core/tasks.story-"),
   );
   const tasksDetailSplit = visibleForBar(tasksDetailHeaderCandidates, showHidden, tasksDetailRegion.limit);
   const tasksDetailMoreItems = makeMenuItems(

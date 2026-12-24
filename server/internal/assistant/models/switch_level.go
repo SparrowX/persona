@@ -153,6 +153,17 @@ func (d ExecDecl) LeavesPrivateProfile(before, after ConversationExecution) bool
 	return to.Runtime == from.Runtime && to.Channel != from.Channel && !d.canResumeAcrossChannels(to.Runtime, from.Channel, to.Channel)
 }
 
+// sameManagedChannel reports whether both run the same runtime on the same managed channel, which keeps the private
+// profile (LeavesPrivateProfile). A launcher or channel d does not know is not the same.
+func (d ExecDecl) sameManagedChannel(a, b ConversationExecution) bool {
+	from, ok := d.switchSpec(a)
+	if !ok || d.Channels[from.Channel].Kind != proto.ChannelManaged {
+		return false
+	}
+	to, ok := d.switchSpec(b)
+	return ok && to.Runtime == from.Runtime && to.Channel == from.Channel
+}
+
 // NormalExecution is e as a fence compares it: its spec filled from its launcher and its model canonical, so a
 // session row (the wire model it ran) and a kept target (the canonical one) of the same execution compare equal.
 func (d ExecDecl) NormalExecution(e ConversationExecution) ConversationExecution {
@@ -183,13 +194,15 @@ func SameConversationExecution(a, b ConversationExecution) bool {
 	return a.Machine == b.Machine && sameSpec && a.Launcher == b.Launcher && a.Model == b.Model && a.Effort == b.Effort && permission(a.PermissionMode) == permission(b.PermissionMode)
 }
 
-// ExecutionNow is what a conversation runs on now: its logical conversation's active segment once it switched, else
-// what its row says (on machine when the row names none).
+// ExecutionNow prefers the active segment after a switch or when the first row lacks live identity.
 func ExecutionNow(machine string, row proto.Session, c *db.LogicalConversation) ConversationExecution {
-	if c != nil && c.Epoch > 1 {
+	if c != nil && (c.Epoch > 1 || row.LogicalPlaceholder || row.Launcher == "" && row.Agent == "") {
 		if active, ok := c.Active(); ok {
 			route := c.Route(active.ID)
-			return ConversationExecution{Machine: active.MachineID, Runtime: route.Runtime, Channel: route.Channel, Launcher: active.Launcher, Model: active.Model, Effort: active.Effort, PermissionMode: active.PermissionMode}
+			launcher := cmp.Or(active.Launcher, route.Runtime, active.Engine)
+			if launcher != "" || c.Epoch > 1 {
+				return ConversationExecution{Machine: active.MachineID, Runtime: route.Runtime, Channel: route.Channel, Launcher: launcher, Model: active.Model, Effort: active.Effort, PermissionMode: active.PermissionMode}
+			}
 		}
 	}
 	model := row.Model

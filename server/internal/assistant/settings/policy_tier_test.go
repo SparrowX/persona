@@ -10,8 +10,10 @@ func TestGuidedTier1SettingRisk(t *testing.T) {
 	}
 	for _, key := range []string{DeliveryGateKey, DoneNeedsDeliveryKey, ParkWatchAutoApproveKey, OrchestrationPolicyKey, "mail.accounts", "assistant.password", "assistant.recording_days",
 		CrossSpaceBorrowKey, DiscoveredOptInKey, LaunchersHiddenKey, AutoApproveReversibleSettingsKey,
-		"assistant.outbound_privacy", "assistant.outbound_identity", "assistant.agent_communication",
-		"assistant.standing_authorizations", "assistant.modules", "assistant.recording_audio_days",
+		SpendingCapSettingToolKey, WorkflowBudgetSettingToolKey,
+		"assistant.outbound_privacy", "assistant.outbound_identity", OutboundUserConfirmKey,
+		"assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode", "assistant.agent_communication",
+		"assistant.standing_authorizations", "assistant.modules", "modules", "assistant.recording_audio_days",
 		"assistant.recording_text_days", "assistant.minutes_days",
 	} {
 		if SettingRiskTier(key, "set", false, true) != Tier3HardRedLine {

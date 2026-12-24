@@ -34,6 +34,21 @@ import host_bash  # noqa: E402
 SHA_A, SHA_B, SHA_BASE = "a" * 40, "b" * 40, "c" * 40
 
 
+def stamp_guide_evidence(state, repo="example/one", number=7):
+    """Attach the current guide credential to a hand-built semantic pass fixture."""
+    key = repo + "#" + str(number)
+    with state.lock:
+        item = state.data["prs"].get(key)
+        if not isinstance(item, dict) or item.get("semantic") != "passed":
+            return
+        item["review_guide_policy"] = pr_watch.REVIEW_GUIDE_POLICY_VERSION
+        item["blocking_policy"] = pr_watch.BLOCKING_POLICY_VERSION
+        item["semantic_credential"] = pr_watch.semantic_credential(
+            item.get("head"), item.get("base"), item.get("semantic"),
+            item.get("findings") or [], item.get("review_fingerprint"))
+        pr_watch.atomic_json(state.path, state.data)
+
+
 def pr(head=SHA_A, **overrides):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = {"number": 7, "title": "fix: an example", "body": "Summary.\n\nFixes #6",
@@ -81,7 +96,7 @@ class WatcherTests(unittest.TestCase):
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + old_base + ".." + SHA_A,
                                base=old_base, format=1, outcome="passed_with_findings",
-                               semantic="passed", verification="passed", findings=[finding],
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, verification="passed", findings=[finding],
                                repair_rounds=2, review_posted=True, success_posted=True)
         before = self.watcher.state.get("example/one", 7)
         self.watcher.state.annotate("example/one", 7, stale_marked_at=123, outcome="stale_close_pending")
@@ -226,8 +241,10 @@ class WatcherTests(unittest.TestCase):
         self.watcher.state.data["prs"]["example/one#7"] = {
             "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
             "outcome": "failed", "semantic": "passed", "verification": "passed",
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
             "failure": "PR-owned verification failure", "review_policy": 1,
         }
+        stamp_guide_evidence(self.watcher.state)
         self.watcher.migrate_policy("new")
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
@@ -243,8 +260,9 @@ class WatcherTests(unittest.TestCase):
         finding = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, outcome="passed_with_findings", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="passed_with_findings", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                findings=[finding], review_posted=True)
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "verify", return_value=[]) as verify, \
                 patch.object(pr_watch, "semantic_review") as review:
@@ -610,7 +628,7 @@ class WatcherTests(unittest.TestCase):
     def test_reopened_stale_pr_requires_fresh_semantic_review(self):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
-                               base=SHA_BASE, format=1, outcome="stale_closed", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="stale_closed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="passed", success_posted=True, findings=[], repair_rounds=2)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
@@ -626,8 +644,9 @@ class WatcherTests(unittest.TestCase):
         finding = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, outcome="reviewed", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="reviewed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                findings=[finding], review_posted=True)
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "verify", return_value=[]) as verify, \
                 patch.object(pr_watch, "semantic_review") as review:
@@ -719,21 +738,22 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(merge.call_count, 1)
         self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "merged")
 
-    def test_p1_findings_are_notes_and_do_not_block_verification_or_merge(self):
-        findings = [{"path": "x.py", "line": 2, "severity": "P1", "summary": "wrong", "suggestion": "fix it"}]
+    def test_p1_findings_block_merge_and_enter_bounded_repair(self):
+        findings = [{"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix it"}]
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review", return_value=findings), \
-                patch.object(pr_watch, "verify", return_value=[{"name": "test", "command": ["true"], "ok": True, "summary": ""}]) as verify, \
-                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "repair_findings", return_value=False) as repair, \
                 patch.object(pr_watch, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as api, \
                 patch.object(self.watcher, "merge", return_value=True) as merge:
             self.watcher.process("example/one", 7)
-        verify.assert_called_once()
-        repair.assert_not_called()
-        merge.assert_called_once()
-        self.assertIn("P1/P2 findings are non-blocking notes", api.call_args_list[0].kwargs["input_text"])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        repair.assert_called_once_with(self.watcher.config["repositories"][0], pr(),
+                                       self.root / "checkout", findings)
+        self.assertIn("**P1**", api.call_args_list[0].kwargs["input_text"])
         self.assertEqual(self.watcher.state.get("example/one", 7)["findings"], findings)
-        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "merged")
+        self.assertEqual(self.watcher.state.get("example/one", 7)["semantic"], "findings")
 
     def test_p0_findings_are_published_then_repaired_instead_of_merging(self):
         findings = [{"path": "x.py", "line": 2, "severity": "P0", "summary": "wrong", "suggestion": "fix it"}]
@@ -774,7 +794,7 @@ class WatcherTests(unittest.TestCase):
         verify.assert_called_once()
         merge.assert_called_once()
         self.assertEqual(api.call_count, 2)
-        self.assertIn("P1/P2 findings are non-blocking", api.call_args_list[0].kwargs["input_text"])
+        self.assertIn("P2 findings are non-blocking notes", api.call_args_list[0].kwargs["input_text"])
         self.assertIn("Automated independent semantic review", api.call_args_list[1].args[0][-1])
         self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "merged")
 
@@ -783,9 +803,10 @@ class WatcherTests(unittest.TestCase):
         finding = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="passed_with_findings",
-                               semantic="passed", findings=[finding], review_posted=True,
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[finding], review_posted=True,
                                success_posted=False, verification="passed",
                                checks=[{"name": "test", "command": ["true"], "ok": True}])
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify") as verify, \
@@ -802,7 +823,8 @@ class WatcherTests(unittest.TestCase):
         finding = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="passed_with_findings",
-                               semantic="passed", findings=[finding], review_posted=True)
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[finding], review_posted=True)
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify", return_value=[{"name": "test", "ok": True}]) as verify, \
@@ -817,9 +839,10 @@ class WatcherTests(unittest.TestCase):
         finding = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="passed_with_findings",
-                               semantic="passed", findings=[finding], review_posted=True,
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[finding], review_posted=True,
                                success_posted=True, verification="passed", merge_attempts=0,
                                checks=[{"name": "test", "command": ["true"], "ok": True}])
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify") as verify, \
@@ -839,7 +862,8 @@ class WatcherTests(unittest.TestCase):
             self.watcher.process("example/one", 7)
             self.watcher.state.put("example/one", 7, SHA_A,
                                    evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                                   outcome="passed_with_findings", retry_after=0)
+                                   outcome="passed_with_findings", retry_after=0,
+                                   merge_retry_after=None)
             self.watcher.process("example/one", 7)
         self.assertEqual(merge.call_count, 2)
         finding_calls = [call for call in self.github.call_args_list
@@ -864,22 +888,24 @@ class WatcherTests(unittest.TestCase):
         success = [c for c in self.github.call_args_list if c.args[0][:3] == ["gh", "pr", "review"]]
         self.assertEqual((len(findings), len(success)), (1, 1))
 
-    def test_a_heads_findings_are_published_once_except_a_new_p0(self):
+    def test_a_heads_findings_are_published_once_except_new_blocking_findings(self):
         first = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "consider"}
         moved = dict(first, summary="same place, new words")
-        nit = {"path": "y.py", "line": 9, "severity": "P1", "summary": "another", "suggestion": "fix"}
+        p1 = {"path": "y.py", "line": 9, "severity": "P1", "category": "code", "summary": "another", "suggestion": "fix"}
         p0 = {"path": "z.py", "line": 4, "severity": "P0", "summary": "breaks", "suggestion": "repair"}
         snapshot = {"head": SHA_A}
-        for findings in ([first], [moved], [moved, nit], [moved, nit, p0], [moved, nit, p0]):
+        for findings in ([first], [moved], [moved, p1], [moved, p1, p0], [moved, p1, p0]):
             self.watcher.comment_findings("example/one", 7, snapshot, findings)
         posted = [c for c in self.github.call_args_list if c.args[0][:2] == ["gh", "api"]]
-        self.assertEqual(len(posted), 2)  # the first review, then the new P0 alone
+        self.assertEqual(len(posted), 3)  # first review, new P1 alone, then new P0 alone
         second = json.loads(posted[1].kwargs["input_text"])
-        self.assertEqual([(c["path"], c["line"]) for c in second["comments"]], [("z.py", 4)])
+        self.assertEqual([(c["path"], c["line"]) for c in second["comments"]], [("y.py", 9)])
+        third = json.loads(posted[2].kwargs["input_text"])
+        self.assertEqual([(c["path"], c["line"]) for c in third["comments"]], [("z.py", 4)])
         anchors = {(f["path"], f["line"]) for f in self.watcher.head_publication("example/one", 7, SHA_A)["published_findings"]}
-        self.assertEqual(anchors, {("x.py", 2), ("z.py", 4)})
-        self.watcher.comment_findings("example/one", 7, {"head": SHA_B}, [nit])
-        self.assertEqual(len([c for c in self.github.call_args_list if c.args[0][:2] == ["gh", "api"]]), 3)
+        self.assertEqual(anchors, {("x.py", 2), ("y.py", 9), ("z.py", 4)})
+        self.watcher.comment_findings("example/one", 7, {"head": SHA_B}, [p1])
+        self.assertEqual(len([c for c in self.github.call_args_list if c.args[0][:2] == ["gh", "api"]]), 4)
 
     def test_success_review_is_posted_once_per_head(self):
         for head in (SHA_A, SHA_A, SHA_B):
@@ -1217,13 +1243,23 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "passed")
 
     def test_review_deadline_is_shared_by_all_diff_chunks(self):
-        clock = iter([0.0, 0.0, 70.0])
-        with patch.object(pr_watch_review, "checked", side_effect=["diff", "stat", "a.py\nb.py"]), \
+        clock = [0.0]
+
+        def fake_run(argv, **kwargs):
+            clock[0] = 70.0
+            return subprocess.CompletedProcess([], 0, json.dumps(
+                {"subtype": "success", "structured_output": {"findings": []}}), "")
+
+        empty_index = pr_watch_review.ReviewIndex()
+        with patch.object(pr_watch_review, "changed_paths", return_value=["a.py"]), \
+                patch.object(pr_watch_review, "_checked_git", side_effect=["diff", "stat", "a.py", "diff"]), \
                 patch.object(pr_watch_review, "changed_lines", return_value={}), \
-                patch.object(pr_watch_review, "split_diff", return_value=["a", "b"]), \
-                patch.object(pr_watch_review.time, "monotonic", side_effect=lambda: next(clock)), \
-                patch.object(pr_watch_review, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(
-                    {"subtype": "success", "structured_output": {"findings": []}}), "")) as execute:
+                patch.object(pr_watch_review, "split_diff_with_paths",
+                             return_value=[("a", ("a.py",)), ("b", ("a.py",))]), \
+                patch.object(pr_watch_review, "build_review_index", return_value=empty_index), \
+                patch.object(pr_watch_review, "review_guide_section", return_value=""), \
+                patch.object(pr_watch_review.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(pr_watch_review, "run", side_effect=fake_run) as execute:
             with self.assertRaises(pr_watch_common.WatchError):
                 pr_watch_review.review("example/one", pr(), ".", {"timeout_seconds": 60})
         self.assertEqual(execute.call_count, 1)
@@ -1312,8 +1348,10 @@ class WatcherTests(unittest.TestCase):
         self.watcher.state.data["prs"]["example/one#7"] = {
             "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
             "outcome": "findings", "semantic": "findings", "findings": [finding], "review_posted": True,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
         }
         self.watcher.migrate_policy("new")
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify", return_value=[{"name": "test", "ok": True}]) as verify, \
@@ -1409,8 +1447,9 @@ class WatcherTests(unittest.TestCase):
     def test_resumed_success_publication_failure_uses_backoff(self):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
-                               base=SHA_BASE, format=1, outcome="passed", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="passed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="passed", review_posted=False, success_posted=False)
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(self.watcher, "success_review", side_effect=pr_watch_common.WatchError("offline")):
             self.watcher.process("example/one", 7)
@@ -1546,7 +1585,7 @@ class WatcherTests(unittest.TestCase):
         new_base = "d" * 40
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, outcome="passed", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="passed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="passed", findings=[], success_posted=True)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
                 patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
@@ -1567,23 +1606,25 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(review.call_count, 2)
         self.assertEqual(self.watcher.state.get("example/one", 7)["base"], new_base)
 
-    def test_review_only_findings_never_push_an_automatic_repair(self):
+    def test_review_only_p1_findings_block_without_automatic_repair(self):
         self.config["repositories"][0]["merge"] = False
         self.watcher = pr_watch.Watcher(self.config, verbose=False)
         self.watcher.worktree = lambda *args: self.root / "checkout"
         self.watcher.remove_worktree = lambda *args: None
         self.watcher.comment = lambda repo, number, body: self.comments.append(body)
         self.watcher.stale_progress_at = lambda repo, number, snapshot, old: pr_watch_common.progress_timestamp(snapshot, [], [], [])
-        findings = [{"path": "x.py", "line": 2, "severity": "P1", "summary": "wrong", "suggestion": "fix it"}]
+        findings = [{"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix it"}]
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review", return_value=findings), \
-                patch.object(pr_watch, "verify", return_value=[]), \
+                patch.object(pr_watch, "verify", return_value=[]) as verify, \
                 patch.object(self.watcher, "repair_findings") as repair, \
                 patch.object(pr_watch_repair, "commit_and_push_repair") as publish:
             self.watcher.process("example/one", 7)
         repair.assert_not_called()
         publish.assert_not_called()
-        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "passed")
+        verify.assert_not_called()
+        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "findings")
+        self.assertEqual(self.watcher.state.get("example/one", 7)["semantic"], "findings")
 
     def test_snapshot_failure_does_not_mark_head_failed(self):
         with patch.object(pr_watch, "pr_snapshot", side_effect=pr_watch_common.WatchError("closed")), \
@@ -1640,18 +1681,18 @@ class WatcherTests(unittest.TestCase):
             prompts.append(kwargs["input_text"])
             return subprocess.CompletedProcess(argv, 0, json.dumps({"subtype": "success", "is_error": False,
                                                                     "structured_output": {"findings": []}}), "")
-        with patch.object(pr_watch_review, "checked", side_effect=["diff", "stat", "file.py", "diff"]), \
+        with patch.object(pr_watch_review, "_checked_git", side_effect=["diff", "stat", "file.py", "diff"]), \
                 patch.object(pr_watch_review, "changed_lines", return_value={}), \
-                patch.object(pr_watch_review.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"file.py\0", b"")), \
+                patch.object(pr_watch_review.pr_watch_common, "run", return_value=subprocess.CompletedProcess([], 0, b"file.py\0", b"")), \
                 patch.object(pr_watch_review, "run", side_effect=fake_run):
             pr_watch_review.review("example/one", pr(), ".", {})
         self.assertEqual(len(prompts), 1)
 
         large = "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+" + "x" * 50000 + "\n" + \
                 "diff --git a/b.py b/b.py\n@@ -1 +1 @@\n-old\n+" + "y" * 50000 + "\n"
-        with patch.object(pr_watch_review, "checked", side_effect=[large, "stat", "a.py\nb.py", large[:50100], large[50100:]]), \
+        with patch.object(pr_watch_review, "_checked_git", side_effect=[large, "stat", "a.py\nb.py", large[:50100], large[50100:]]), \
                 patch.object(pr_watch_review, "changed_lines", return_value={}), \
-                patch.object(pr_watch_review.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"a.py\0b.py\0", b"")), \
+                patch.object(pr_watch_review.pr_watch_common, "run", return_value=subprocess.CompletedProcess([], 0, b"a.py\0b.py\0", b"")), \
                 patch.object(pr_watch_review, "run", side_effect=fake_run):
             pr_watch_review.review("example/one", pr(), ".", {})
         self.assertEqual(len(prompts), 3)
@@ -2349,8 +2390,27 @@ class WatcherTests(unittest.TestCase):
         import pr_watch_go_tests
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "server/internal/example").mkdir(parents=True)
-            with self.assertRaises(pr_watch_common.WatchError):
-                pr_watch_go_tests.main(["--worktree", directory, "./internal/example"])
+            calls = []
+
+            def fake_checked(argv, **kwargs):
+                calls.append(list(argv))
+                if argv[:2] == ["docker", "run"]:
+                    return subprocess.CompletedProcess(argv, 0, "container-id\n", "")
+                if argv[:1] == ["python3"] and argv[2].endswith("scripts/ci/postgres.py"):
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                raise AssertionError("unexpected command: %r" % (argv,))
+
+            with patch.object(pr_watch_go_tests, "checked", side_effect=fake_checked), \
+                    patch.object(pr_watch_go_tests.subprocess, "run") as cleanup:
+                with self.assertRaisesRegex(pr_watch_common.WatchError,
+                                            "no selected Go tests remain"):
+                    pr_watch_go_tests.main(["--worktree", directory, "./internal/example"])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][:2], ["docker", "run"])
+            self.assertEqual(calls[1][:2], ["python3", "-I"])
+            self.assertTrue(calls[1][2].endswith("scripts/ci/postgres.py"))
+            cleanup.assert_called_once()
+            self.assertEqual(cleanup.call_args.args[0][:3], ["docker", "rm", "-fv"])
 
     def test_privacy_environment_retains_maintainer_config_not_build_home(self):
         import pr_watch_test_guards
@@ -2402,10 +2462,11 @@ class WatcherTests(unittest.TestCase):
     def test_superseded_prerequisite_failure_retries_only_verification(self):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
-                               format=1, base=SHA_BASE, semantic="passed", findings=[],
+                               format=1, base=SHA_BASE, semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[],
                                review_fingerprint="reviewed", outcome="failed", failure_posted=True,
                                retry_after=10**12, repair_rounds=1, repair_attempts=3,
                                failure="UI changes need visual evidence")
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify", return_value=[{"name": "test", "ok": True}]), \
@@ -2491,7 +2552,8 @@ class WatcherTests(unittest.TestCase):
             self.assertEqual(state["publication_attempts"], 1)
             repair.assert_not_called()
             self.watcher.state.put("example/one", 7, pr()["headRefOid"],
-                                   evidence_key=state["evidence_key"], retry_after=0)
+                                   evidence_key=state["evidence_key"], retry_after=0,
+                                   pending_publication_retry_after=0)
             with patch.object(self.watcher, "comment_findings", return_value=None):
                 self.watcher.process("example/one", 7)
         review.assert_called_once()
@@ -2542,10 +2604,11 @@ class WatcherTests(unittest.TestCase):
     def test_completed_base_failure_retry_preserves_its_disclosure(self):
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, outcome="retry", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="retry", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="base_failure", findings=[], success_posted=False,
                                base_failures={"reproduced": True, "reason": "same named test"},
                                checks=[{"name": "test", "command": ["true"], "ok": False}])
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(self.watcher, "success_review") as publish, \
                 patch.object(self.watcher, "merge", return_value=True):
@@ -2557,7 +2620,7 @@ class WatcherTests(unittest.TestCase):
         self.watcher.state.data["repository_policy"] = "old"
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, outcome="passed", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="passed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="passed", verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
                                success_posted=True, findings=[])
         self.watcher.migrate_policy("new")
@@ -2579,10 +2642,11 @@ class WatcherTests(unittest.TestCase):
     def test_completed_retry_resumes_success_without_repeating_verification(self):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
-                               base=SHA_BASE, format=1, outcome="retry", semantic="passed",
+                               base=SHA_BASE, format=1, outcome="retry", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION,
                                verification="passed", retry_reason="verification_repair",
                                checks=[{"name": "test", "command": ["true"], "ok": True}],
                                findings=[], success_posted=False, review_posted=False)
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review") as review, \
                 patch.object(pr_watch, "verify") as verify, \
@@ -2620,7 +2684,7 @@ class WatcherTests(unittest.TestCase):
             self.assertEqual(merge.call_count, 1)
             self.watcher.state.put("example/one", 7, SHA_A,
                                    evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                                   retry_after=0)
+                                   retry_after=0, merge_retry_after=None)
             self.watcher.process("example/one", 7)
             self.assertEqual(merge.call_count, 2)
         self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "merge_failed")
@@ -2629,7 +2693,7 @@ class WatcherTests(unittest.TestCase):
     def test_verification_repair_comment_outage_keeps_new_head_for_fresh_review(self):
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, semantic="passed", findings=[], repair_rounds=0)
+                               base=SHA_BASE, format=1, semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], repair_rounds=0)
         with patch.object(pr_watch, "pr_snapshot", side_effect=[pr(), pr(SHA_B)]), \
                 patch.object(pr_watch_repair, "main_failure_comparison", return_value={"reproduced": False}), \
                 patch.object(pr_watch_repair, "update_branch_with_main", return_value=None), \
@@ -2656,7 +2720,7 @@ class WatcherTests(unittest.TestCase):
     def test_verification_repair_publication_without_semantic_findings_retries_new_head(self):
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
-                               base=SHA_BASE, format=1, semantic="passed", findings=[], repair_rounds=0)
+                               base=SHA_BASE, format=1, semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], repair_rounds=0)
         with patch.object(pr_watch, "pr_snapshot", side_effect=[pr(), pr(SHA_B)]), \
                 patch.object(pr_watch_repair, "main_failure_comparison", return_value={"reproduced": False}), \
                 patch.object(pr_watch_repair, "update_branch_with_main", return_value=None), \
@@ -2688,7 +2752,7 @@ class WatcherTests(unittest.TestCase):
         self.watcher.state.put("example/one", 7, SHA_A,
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
                                base=SHA_BASE, format=1, outcome="stale_close_pending",
-                               semantic="passed", verification="passed", success_posted=True)
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, verification="passed", success_posted=True)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
                 patch.object(pr_watch, "verify", return_value=[]), \
@@ -3626,7 +3690,7 @@ class WatcherTests(unittest.TestCase):
     def test_superseded_verification_dequeues_before_fresh_review(self):
         self.watcher.state.put("example/one", 8, SHA_B,
                                evidence_key="example/one#8@" + SHA_BASE + ".." + SHA_B,
-                               base=SHA_BASE, format=1, outcome="failed", semantic="passed")
+                               base=SHA_BASE, format=1, outcome="failed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION)
         self.watcher.enqueue("example/one", 7, SHA_A, "poll")
         self.watcher.enqueue("example/one", 8, SHA_B, "poll")
         self.assertEqual(self.watcher.tasks.get()[2], ("example/one", 8))
@@ -3865,7 +3929,8 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
                 patch.object(self.watcher, "merge", return_value=True) as merge:
             self.watcher.process("example/one", 7)
-        human.assert_called_once_with("example/one", 7, SHA_A)
+        self.assertEqual(human.call_count, 2)
+        human.assert_any_call("example/one", 7, SHA_A)
         review.assert_not_called()
         verify.assert_called_once()
         merge.assert_called_once()
@@ -3881,6 +3946,7 @@ class WatcherTests(unittest.TestCase):
     def test_human_change_request_parks_then_a_same_head_approval_resolves_it(self):
         self.enable_human_reviews()
         decisions = [self.human_decision("changes_requested", review_id=202),
+                     self.human_decision("approved", review_id=203),
                      self.human_decision("approved", review_id=203)]
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(self.watcher, "human_review_decision", side_effect=decisions), \
@@ -3911,14 +3977,10 @@ class WatcherTests(unittest.TestCase):
                 patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
                 patch.object(self.watcher, "merge", return_value=False) as merge:
             self.watcher.process("example/one", 7)
-            approved = self.watcher.state.get("example/one", 7)
-            self.assertEqual(approved["outcome"], "passed")
-            self.assertEqual(approved["semantic_source"], "human")
-            self.watcher.process("example/one", 7)
         self.assertEqual(human.call_count, 2)
         review.assert_not_called()
         verify.assert_called_once()
-        merge.assert_called_once()
+        merge.assert_not_called()
         parked = self.watcher.state.get("example/one", 7)
         self.assertEqual(parked["outcome"], "human_commented")
         self.assertEqual(parked["human_review"]["id"], 302)
@@ -3926,6 +3988,7 @@ class WatcherTests(unittest.TestCase):
     def test_same_head_dismissal_after_human_approval_restores_normal_ai_review(self):
         self.enable_human_reviews()
         decisions = [self.human_decision("approved", review_id=303),
+                     self.human_decision("approved", review_id=303),
                      self.human_decision("none")]
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(self.watcher, "human_review_decision", side_effect=decisions) as human, \
@@ -3935,7 +3998,7 @@ class WatcherTests(unittest.TestCase):
             self.watcher.process("example/one", 7)
             self.assertEqual(self.watcher.state.get("example/one", 7)["semantic_source"], "human")
             self.watcher.process("example/one", 7)
-        self.assertEqual(human.call_count, 2)
+        self.assertEqual(human.call_count, 3)
         review.assert_called_once()
         record = self.watcher.state.get("example/one", 7)
         self.assertNotIn("semantic_source", record)
@@ -3947,7 +4010,7 @@ class WatcherTests(unittest.TestCase):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="reviewed",
-                               semantic="passed", findings=[], semantic_source="human",
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], semantic_source="human",
                                human_review=decision["review"], review_attempts=0,
                                review_posted=True, success_posted=True)
         resumed = pr_watch.Watcher(self.config, verbose=False)
@@ -3977,7 +4040,7 @@ class WatcherTests(unittest.TestCase):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="merge_failed",
-                               semantic="passed", findings=[], semantic_source="human",
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], semantic_source="human",
                                human_review=approval["review"], verification="passed",
                                verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
                                checks=[{"name": "privacy", "ok": True}], review_posted=True,
@@ -4003,7 +4066,7 @@ class WatcherTests(unittest.TestCase):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="merge_failed",
-                               semantic="passed", findings=[], semantic_source="human",
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], semantic_source="human",
                                human_review=approval["review"], verification="passed",
                                verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
                                checks=[{"name": "privacy", "ok": True}], review_posted=True,
@@ -4034,7 +4097,7 @@ class WatcherTests(unittest.TestCase):
                 evidence_key = "example/one#" + str(number) + "@" + SHA_BASE + ".." + SHA_A
                 self.watcher.state.put("example/one", number, SHA_A, evidence_key=evidence_key,
                                        base=SHA_BASE, format=1, outcome=outcome,
-                                       semantic="passed", findings=[], semantic_source="human",
+                                       semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], semantic_source="human",
                                        human_review=decision["review"], review_posted=True,
                                        verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
                                        success_posted=True, retry_after=0)
@@ -4133,9 +4196,10 @@ class WatcherTests(unittest.TestCase):
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
                                base=SHA_BASE, format=1, outcome="passed_with_findings",
-                               semantic="passed", findings=[], review_posted=True,
+                               semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, findings=[], review_posted=True,
                                success_posted=True, verification="passed",
                                checks=[{"name": "privacy", "ok": True}])
+        stamp_guide_evidence(self.watcher.state)
         with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
                 patch.object(self.watcher, "human_review_decision") as human, \
                 patch.object(pr_watch, "semantic_review") as review, \
@@ -4178,8 +4242,9 @@ class WatcherTests(unittest.TestCase):
         first.instance.close()
         evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
         first.state.put("example/one", 7, SHA_A, evidence_key=evidence_key, base=SHA_BASE, format=1,
-                        outcome="passed", semantic="passed", verification="passed",
+                        outcome="passed", semantic="passed", review_guide_policy=pr_watch.REVIEW_GUIDE_POLICY_VERSION, verification="passed",
                         review_posted=True, success_posted=True, findings=[])
+        stamp_guide_evidence(first.state)
         migrated = pr_watch.Watcher(loaded_config(True), allow_config_migration=True, verbose=False)
         migrated.single_instance()
         migrated.instance.close()
@@ -4190,11 +4255,3406 @@ class WatcherTests(unittest.TestCase):
         self.assertTrue(record["review_posted"])
 
 
+    def _guide_policy_digest(self):
+        digest = pr_watch.fingerprint("configuration", 0, "0" * 40, "config", self.config)
+        policy = pr_watch.fingerprint("repository-policy", 0, "0" * 40, "config",
+                                      self.config.get("repository_policy", self.config["repositories"]))
+        return digest, policy
+
+    def _old_p0_only_pass_record(self, findings=None, **fields):
+        """A valid P0-only watcher pass record written before blocking-policy version 2."""
+        findings = list(findings or [])
+        old_fingerprint = pr_watch.fingerprint("example/one", 7, SHA_A, "semantic-guide-v1", findings)
+        payload = json.dumps([pr_watch.REVIEW_GUIDE_POLICY_VERSION, "passed", SHA_A, SHA_BASE,
+                              findings, old_fingerprint],
+                             ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        credential = {"guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+                      "semantic": "passed", "head": SHA_A, "base": SHA_BASE,
+                      "digest": hashlib.sha256(payload.encode("utf-8")).hexdigest()}
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "passed", "semantic": "passed",
+            "findings": findings, "review_fingerprint": old_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+        record.update(fields)
+        return record
+
+    def test_blocking_findings_selects_p0_and_p1_only(self):
+        p0 = {"path": "a.py", "line": 1, "severity": "P0", "summary": "p0", "suggestion": "s"}
+        p1 = {"path": "a.py", "line": 2, "severity": "P1", "summary": "p1", "suggestion": "s"}
+        p2 = {"path": "a.py", "line": 3, "severity": "P2", "summary": "p2", "suggestion": "s"}
+        self.assertEqual(pr_watch.blocking_findings([p2, p1, p0]), [p1, p0])
+        self.assertEqual(pr_watch.blocking_findings([p2]), [])
+        self.assertEqual(pr_watch.blocking_findings([]), [])
+        arch = dict(p1, category="architecture")
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([arch]), [arch])
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([dict(p0, category="architecture")]), [])
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([dict(p1, category="code")]), [])
+
+    def test_manual_p1_categories_stop_without_automatic_repair_or_merge(self):
+        for category in ("architecture", "admission", "product"):
+            with self.subTest(category=category):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                findings = [{"path": "x.py", "line": 2, "severity": "P1",
+                             "category": category, "summary": "needs design decision",
+                             "suggestion": "let the author or maintainer resolve this"}]
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()),                         patch.object(pr_watch, "semantic_review", return_value=findings) as review,                         patch.object(pr_watch, "verify") as verify,                         patch.object(self.watcher, "repair_findings") as repair,                         patch.object(pr_watch, "run",
+                                     return_value=subprocess.CompletedProcess([], 0, "{}", "")) as api,                         patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                repair.assert_not_called()
+                merge.assert_not_called()
+                self.assertIn("require author or maintainer resolution",
+                              api.call_args_list[0].kwargs["input_text"])
+                stopped = self.watcher.state.get("example/one", 7)
+                self.assertEqual(stopped["outcome"], "findings")
+                self.assertEqual(stopped["semantic"], "findings")
+                self.assertEqual(stopped["findings"], findings)
+                self.assertTrue(stopped["review_posted"])
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(stopped, SHA_A), findings)
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()),                         patch.object(pr_watch, "semantic_review") as review2,                         patch.object(pr_watch, "verify") as verify2,                         patch.object(self.watcher, "comment_findings") as publish2,                         patch.object(self.watcher, "repair_findings") as repair2,                         patch.object(self.watcher, "worktree") as worktree2,                         patch.object(self.watcher, "merge", return_value=True) as merge2:
+                    self.watcher.process("example/one", 7)
+                review2.assert_not_called()
+                verify2.assert_not_called()
+                publish2.assert_not_called()
+                repair2.assert_not_called()
+                worktree2.assert_not_called()
+                merge2.assert_not_called()
+
+    def test_mixed_manual_and_local_p1_stops_before_repair(self):
+        findings = [
+            {"path": "x.py", "line": 2, "severity": "P1", "category": "architecture",
+             "summary": "architecture regression", "suggestion": "redesign"},
+            {"path": "x.py", "line": 4, "severity": "P1", "category": "code",
+             "summary": "local bug", "suggestion": "fix"},
+        ]
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()),                 patch.object(pr_watch, "semantic_review", return_value=findings),                 patch.object(pr_watch, "verify") as verify,                 patch.object(self.watcher, "repair_findings") as repair,                 patch.object(pr_watch, "run",
+                             return_value=subprocess.CompletedProcess([], 0, "{}", "")) as api,                 patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        verify.assert_not_called()
+        repair.assert_not_called()
+        merge.assert_not_called()
+        self.assertIn("require author or maintainer resolution",
+                      api.call_args_list[0].kwargs["input_text"])
+        stopped = self.watcher.state.get("example/one", 7)
+        self.assertEqual(stopped["findings"], findings)
+        self.assertEqual(stopped["outcome"], "findings")
+
+    def test_legacy_uncategorized_p1_persisted_state_fails_closed_to_manual_resolution(self):
+        p0 = {"path": "x.py", "line": 2, "severity": "P0", "category": "code",
+              "summary": "crashes", "suggestion": "fix"}
+        legacy_p1 = {"path": "y.py", "line": 3, "severity": "P1",
+                     "summary": "legacy architecture or admission gap", "suggestion": "resolve manually"}
+        self.assertIsNone(pr_watch.finding_category(legacy_p1))
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([legacy_p1]), [legacy_p1])
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([p0, legacy_p1]), [legacy_p1])
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([p0]), [])
+        self.assertEqual(pr_watch.manual_repair_blocking_findings([
+            {"path": "x.py", "line": 4, "severity": "P1", "category": "code",
+             "summary": "local bug", "suggestion": "fix"}]), [])
+        for label, findings in (("pure", [legacy_p1]), ("mixed", [p0, legacy_p1])):
+            for mode in ("migration", "process"):
+                with self.subTest(label=label, mode=mode):
+                    self.watcher.state.data["prs"] = {}
+                    self.watcher.state.data["finding_publications"] = {}
+                    record = {
+                        "head": SHA_A, "base": SHA_BASE,
+                        "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+                        "format": 1, "outcome": "findings", "semantic": "findings",
+                        "findings": json.loads(json.dumps(findings)), "review_posted": True,
+                        "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                        "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+                        "verification": "passed",
+                        "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                        "checks": [{"name": "privacy", "ok": True}],
+                    }
+                    self.watcher.state.data["prs"]["example/one#7"] = json.loads(json.dumps(record))
+                    if mode == "migration":
+                        self.watcher.migrate_policy("legacy-uncategorized-%s-%s" % (label, mode))
+                    with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                            patch.object(self.watcher, "worktree") as worktree, \
+                            patch.object(pr_watch, "semantic_review") as review, \
+                            patch.object(self.watcher, "repair_findings") as repair, \
+                            patch.object(pr_watch, "verify") as verify, \
+                            patch.object(self.watcher, "merge", return_value=True) as merge:
+                        self.watcher.process("example/one", 7)
+                    worktree.assert_not_called()
+                    review.assert_not_called()
+                    repair.assert_not_called()
+                    verify.assert_not_called()
+                    merge.assert_not_called()
+                    final = self.watcher.state.get("example/one", 7)
+                    self.assertEqual(final["outcome"], "findings")
+                    self.assertEqual(final["findings"], findings)
+                    self.assertTrue(final["review_posted"])
+                    self.assertEqual(pr_watch.manual_repair_blocking_findings(final["findings"]),
+                                     [legacy_p1])
+
+    def test_old_head_grouped_publication_failure_is_attempted_once_per_poll(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code",
+              "summary": "wrong", "suggestion": "fix"}
+        now = time.time()
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "reviewed", "semantic": "findings",
+            "findings": [p1], "review_posted": False,
+            "pending_findings": [p1], "pending_publication_head": SHA_A,
+            "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.watcher.state.data["finding_publications"] = {}
+        with patch.object(pr_watch.time, "time", return_value=now), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=pr_watch_common.WatchError("grouped publication one")) as publish, \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertFalse(publish.call_args.kwargs.get("inline", True))
+        self.assertEqual(publish.call_args.args[2]["head"], SHA_A)
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["pending_publication_head"], SHA_A)
+        self.assertEqual(final["pending_publication_base"], SHA_BASE)
+        self.assertEqual(final["pending_publication_attempts"], 2)
+        self.assertGreater(final["pending_publication_retry_after"], now)
+        self.assertEqual(final["pending_findings"], [p1])
+        self.assertEqual(final["head"], SHA_B)
+        review.assert_called_once()
+        verify.assert_called_once()
+        merge.assert_called_once()
+
+    def test_merge_enabled_published_manual_p1_parks_without_repeated_worktree_and_human_approval_overrides(self):
+        manual = {"path": "x.py", "line": 2, "severity": "P1", "category": "architecture",
+                  "summary": "needs maintainer decision", "suggestion": "resolve manually"}
+        self.enable_human_reviews()
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision",
+                             return_value=self.human_decision("none")) as human, \
+                patch.object(pr_watch, "semantic_review", return_value=[manual]) as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout") as worktree, \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        human.assert_called_once()
+        review.assert_called_once()
+        worktree.assert_called_once()
+        repair.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        parked = self.watcher.state.get("example/one", 7)
+        self.assertEqual(parked["outcome"], "findings")
+        self.assertTrue(parked["review_posted"])
+        self.assertEqual(parked["findings"], [manual])
+        # Same-head polls recheck human state without creating a checkout.
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision",
+                             return_value=self.human_decision("none")) as human2, \
+                patch.object(pr_watch, "semantic_review") as review2, \
+                patch.object(self.watcher, "repair_findings") as repair2, \
+                patch.object(pr_watch, "verify") as verify2, \
+                patch.object(self.watcher, "merge", return_value=True) as merge2, \
+                patch.object(self.watcher, "worktree") as worktree2, \
+                patch.object(self.watcher, "remove_worktree"), \
+                patch.object(self.watcher, "comment_findings") as publish2:
+            self.watcher.process("example/one", 7)
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human2.call_count, 2)
+        worktree2.assert_not_called()
+        review2.assert_not_called()
+        repair2.assert_not_called()
+        verify2.assert_not_called()
+        merge2.assert_not_called()
+        publish2.assert_not_called()
+        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "findings")
+        # Without human polling the same manual block is a settled head.
+        self.watcher.repositories["example/one"]["respect_human_reviews"] = False
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting("example/one", 7, SHA_A))
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision") as human_off, \
+                patch.object(self.watcher, "worktree") as worktree_off, \
+                patch.object(self.watcher, "merge", return_value=True) as merge_off:
+            self.watcher.process("example/one", 7)
+        human_off.assert_not_called()
+        worktree_off.assert_not_called()
+        merge_off.assert_not_called()
+        # A trusted exact-head human approval still overrides the manual block.
+        self.watcher.repositories["example/one"]["respect_human_reviews"] = True
+        approval = self.human_decision("approved", review_id=981)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision",
+                             side_effect=[approval, approval]) as human3, \
+                patch.object(pr_watch, "semantic_review") as review3, \
+                patch.object(self.watcher, "repair_findings") as repair3, \
+                patch.object(pr_watch, "verify",
+                             return_value=[{"name": "privacy", "ok": True}]) as verify3, \
+                patch.object(self.watcher, "merge", return_value=True) as merge3, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout") as worktree3, \
+                patch.object(self.watcher, "remove_worktree"), \
+                patch.object(self.watcher, "comment_findings") as publish3:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human3.call_count, 2)
+        worktree3.assert_called_once()
+        verify3.assert_called_once()
+        merge3.assert_called_once()
+        review3.assert_not_called()
+        repair3.assert_not_called()
+        publish3.assert_not_called()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["semantic_source"], "human")
+        self.assertEqual(final["outcome"], "merged")
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [manual])
+
+    def test_manual_p1_new_head_is_reviewed_fresh(self):
+        manual = {"path": "x.py", "line": 2, "severity": "P1", "category": "product",
+                  "summary": "needs maintainer decision", "suggestion": "resolve manually"}
+        self.enable_human_reviews()
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "findings", "semantic": "findings",
+            "findings": [manual], "review_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.watcher.record_review_publication("example/one", 7, {"head": SHA_A}, [manual], True)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "human_review_decision",
+                             return_value=self.human_decision("none", head=SHA_B)) as human, \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify",
+                             return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout") as worktree, \
+                patch.object(self.watcher, "remove_worktree"), \
+                patch.object(self.watcher, "comment_findings") as publish:
+            self.watcher.process("example/one", 7)
+        human.assert_called_once()
+        worktree.assert_called_once()
+        review.assert_called_once()
+        self.assertEqual(review.call_args.args[1]["headRefOid"], SHA_B)
+        verify.assert_called_once()
+        merge.assert_called_once()
+        publish.assert_not_called()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["head"], SHA_B)
+        self.assertEqual(final["semantic"], "passed")
+        self.assertEqual(final["findings"], [])
+        self.assertEqual(final["outcome"], "passed")
+
+    def test_local_p1_categories_and_p0_still_enter_repair(self):
+        for category, severity in (("code", "P1"), ("test", "P1"), ("architecture", "P0")):
+            with self.subTest(category=category, severity=severity):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                findings = [{"path": "x.py", "line": 2, "severity": severity,
+                             "category": category, "summary": "wrong", "suggestion": "fix"}]
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()),                         patch.object(pr_watch, "semantic_review", return_value=findings),                         patch.object(pr_watch, "verify") as verify,                         patch.object(self.watcher, "repair_findings", return_value=False) as repair,                         patch.object(pr_watch, "run",
+                                     return_value=subprocess.CompletedProcess([], 0, "{}", "")),                         patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                verify.assert_not_called()
+                repair.assert_called_once()
+                self.assertEqual(repair.call_args.args[3], findings)
+                merge.assert_not_called()
+
+    def test_old_p0_only_pass_revalidates_on_migration_and_process_recovery(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = self._old_p0_only_pass_record([p1])
+                self.assertFalse(pr_watch.guide_evidence_current(record))
+                self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    digest, _ = self._guide_policy_digest()
+                    self.watcher.migrate_policy(digest)
+                    cleared = self.watcher.state.get("example/one", 7)
+                    self.assertEqual(cleared["outcome"], "retry")
+                    self.assertEqual(cleared["retry_reason"], "semantic_review")
+                    self.assertNotIn("semantic", cleared)
+                    self.assertNotIn("findings", cleared)
+                    self.assertNotIn("semantic_credential", cleared)
+                    self.assertNotIn("review_guide_policy", cleared)
+                    self.assertNotIn("blocking_policy", cleared)
+                    self.assertEqual(cleared["verification"], "passed")
+                    self.assertEqual(cleared["checks"], record["checks"])
+                    self.assertTrue(self.watcher.state.data["blocking_policy_migration"]
+                                    .startswith("review-blocking-policy-v%d:" % pr_watch.BLOCKING_POLICY_VERSION))
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[p1]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "repair_findings", return_value=False) as repair, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                repair.assert_called_once()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["semantic"], "findings")
+                self.assertEqual(final["findings"], [p1])
+                self.assertEqual(final["blocking_policy"], pr_watch.BLOCKING_POLICY_VERSION)
+                self.assertTrue(pr_watch.guide_evidence_current(final))
+
+    def test_old_p0_only_clean_pass_requires_fresh_review_before_merge(self):
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = self._old_p0_only_pass_record([])
+                self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("old-p0-only-clean-pass")
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_called_once()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["outcome"], "merged")
+                self.assertEqual(final["blocking_policy"], pr_watch.BLOCKING_POLICY_VERSION)
+                self.assertTrue(pr_watch.guide_evidence_current(final))
+
+    def test_old_p0_only_upgrade_preserves_human_approval(self):
+        self.enable_human_reviews()
+        approval = self.human_decision("approved", review_id=950)
+        record = self._old_p0_only_pass_record([])
+        record.pop("semantic_credential")
+        record.pop("review_fingerprint")
+        record.update({"semantic_source": "human", "human_review": approval["review"]})
+        self.assertFalse(pr_watch.stale_review_guide_evidence(record))
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        digest, _ = self._guide_policy_digest()
+        self.watcher.migrate_policy(digest)
+        preserved = self.watcher.state.get("example/one", 7)
+        self.assertEqual(preserved["semantic"], "passed")
+        self.assertEqual(preserved["semantic_source"], "human")
+        self.assertEqual(preserved["human_review"], approval["review"])
+        self.assertEqual(preserved["outcome"], "passed")
+        self.assertNotIn("blocking_policy", preserved)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human.call_count, 2)
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["semantic_source"], "human")
+        self.assertEqual(final["human_review"], approval["review"])
+        self.assertEqual(final["outcome"], "merged")
+
+    def test_old_p0_only_upgrade_preserves_merge_locks_and_rejection_diagnostics(self):
+        future = time.time() + 300
+        cases = [
+            ("verify_refusal", {"blocking": True, "merge_verify_blocked": True,
+                                "merge_attempts": 1, "merge_infra_attempts": 0,
+                                "retry_after": 0,
+                                "failure": "pre-merge verification refused: merge-pr.sh exit 3"}),
+            ("infra_pause", {"blocking": True, "merge_verify_blocked": True,
+                             "merge_attempts": 3, "merge_infra_attempts": 3,
+                             "retry_after": 0,
+                             "failure": "pre-merge verification infrastructure/timeout error"}),
+            ("blocking_refusal", {"blocking": True, "merge_verify_blocked": False,
+                                  "merge_attempts": 1, "merge_infra_attempts": 0,
+                                  "retry_after": 0,
+                                  "failure": "PR has no linked issue; not merged"}),
+            ("merge_backoff", {"blocking": False, "merge_verify_blocked": False,
+                               "merge_attempts": 1, "merge_infra_attempts": 0,
+                               "retry_after": future, "failure": "transient merge failure"}),
+        ]
+        for name, fields in cases:
+            with self.subTest(name):
+                note = {"path": "x.py", "line": 2, "severity": "P2",
+                        "summary": "note", "suggestion": "consider"}
+                record = self._old_p0_only_pass_record([note], outcome="merge_failed", **fields)
+                self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                digest, _ = self._guide_policy_digest()
+                self.watcher.migrate_policy(digest)
+                cleared = self.watcher.state.get("example/one", 7)
+                self.assertEqual(cleared["outcome"], "retry")
+                self.assertEqual(cleared["retry_reason"], "semantic_review")
+                self.assertNotIn("semantic", cleared)
+                self.assertNotIn("findings", cleared)
+                for field in ("blocking", "merge_verify_blocked", "failure",
+                              "merge_attempts", "merge_infra_attempts"):
+                    self.assertEqual(cleared[field], record[field], field)
+                if fields["retry_after"] > time.time():
+                    self.assertEqual(cleared["merge_retry_after"], fields["retry_after"])
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                after = self.watcher.state.get("example/one", 7)
+                self.assertEqual(after["outcome"], "merge_failed")
+                for field in ("blocking", "merge_verify_blocked", "failure",
+                              "merge_attempts", "merge_infra_attempts"):
+                    self.assertEqual(after[field], record[field], field)
+                self.assertEqual(after["semantic"], "passed")
+                self.assertEqual(after["blocking_policy"], pr_watch.BLOCKING_POLICY_VERSION)
+                self.assertTrue(pr_watch.guide_evidence_current(after))
+
+    def test_old_p0_only_upgrade_still_stale_closes_after_seven_days(self):
+        record = self._old_p0_only_pass_record([])
+        self.watcher.repositories["example/one"]["close_stale"] = True
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        old_time = pr_watch_common.github_time("2026-11-01T00:00:00Z")
+        snapshot = pr(createdAt="2026-11-01T00:00:00Z", updatedAt="2026-11-01T00:00:00Z")
+        current = dict(snapshot)
+
+        def github(argv, **kwargs):
+            if argv[1:3] == ["pr", "edit"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ["pr", "close"]:
+                current["state"] = "CLOSED"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.fail(argv)
+
+        with patch.object(self.watcher, "stale_progress_at", return_value=old_time), \
+                patch.object(pr_watch, "pr_snapshot", side_effect=lambda *args: dict(current)), \
+                patch.object(pr_watch, "run", side_effect=github), \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(pr_watch.time, "time", return_value=old_time + 8 * 86400):
+            self.watcher.process("example/one", 7)
+        self.assertEqual(current["state"], "CLOSED")
+        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "stale_closed")
+        review.assert_not_called()
+        worktree.assert_not_called()
+        merge.assert_not_called()
+
+    def test_saved_p1_blocking_findings_resume_repair_without_merging(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        finding = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
+                               base=SHA_BASE, format=1, outcome="findings", semantic="findings",
+                               findings=[finding], review_posted=True)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "repair_findings", return_value=False) as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge") as merge:
+            self.watcher.process("example/one", 7)
+        repair.assert_called_once()
+        self.assertEqual(repair.call_args.args[3], [finding])
+        verify.assert_not_called()
+        merge.assert_not_called()
+
+    def _human_approved_record(self, review_id=951):
+        approval = self.human_decision("approved", review_id=review_id)
+        record = self._old_p0_only_pass_record([])
+        record.pop("semantic_credential")
+        record.pop("review_fingerprint")
+        record.pop("blocking_policy", None)
+        record.update({
+            "semantic_source": "human", "human_review": approval["review"],
+            "review_posted": True, "success_posted": True,
+        })
+        return record, approval
+
+    def test_disabled_human_review_policy_discards_cached_approval_on_migration_and_process(self):
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                self.watcher.repositories["example/one"]["respect_human_reviews"] = False
+                record, approval = self._human_approved_record()
+                self.assertTrue(pr_watch.human_approval_current(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("disabled-human-" + mode)
+                    cleared = self.watcher.state.get("example/one", 7)
+                    self.assertEqual(cleared["outcome"], "retry")
+                    self.assertEqual(cleared["retry_reason"], "semantic_review")
+                    self.assertNotIn("semantic", cleared)
+                    self.assertNotIn("semantic_source", cleared)
+                    self.assertNotIn("human_review", cleared)
+                    self.assertEqual(cleared["verification"], "passed")
+                    self.assertEqual(cleared["checks"], record["checks"])
+                    self.assertFalse(cleared.get("review_posted", False))
+                order = []
+
+                def semantic(*args, **kwargs):
+                    order.append("review")
+                    return []
+
+                def merge(*args, **kwargs):
+                    order.append("merge")
+                    return False
+
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision",
+                                     return_value=self.human_decision("none")) as human, \
+                        patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", side_effect=merge) as merged:
+                    self.watcher.process("example/one", 7)
+                human.assert_not_called()
+                review.assert_called_once()
+                verify.assert_not_called()
+                merged.assert_called_once()
+                self.assertEqual(order, ["review", "merge"])
+                final = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("semantic_source", final)
+                self.assertNotIn("human_review", final)
+                self.assertEqual(final["blocking_policy"], pr_watch.BLOCKING_POLICY_VERSION)
+                self.assertTrue(pr_watch.guide_evidence_current(final))
+
+    def test_old_p0_only_pending_publication_survives_migration_and_direct_process(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        future = time.time() + 300
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                self.watcher.state.data["finding_publications"] = {}
+                self.watcher.state.data["prs"] = {}
+                record = self._old_p0_only_pass_record(
+                    [p1], outcome="reviewed", review_posted=False,
+                    publication_attempts=2, retry_after=future)
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("pending-policy-" + mode)
+                # While the preserved publication backoff is active, process keeps the task.
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(self.watcher, "comment_findings") as publish, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_not_called()
+                publish.assert_not_called()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                clearing = self.watcher.state.get("example/one", 7)
+                self.assertEqual(clearing["outcome"], "retry")
+                self.assertEqual(clearing["retry_reason"], "semantic_review")
+                self.assertNotIn("semantic", clearing)
+                self.assertEqual(clearing["findings"], [p1])
+                self.assertEqual(clearing["pending_findings"], [p1])
+                self.assertEqual(clearing["pending_publication_head"], SHA_A)
+                self.assertEqual(clearing["pending_publication_base"], SHA_BASE)
+                self.assertEqual(clearing["publication_attempts"], 2)
+                self.assertEqual(clearing["pending_publication_attempts"], 2)
+                self.assertEqual(clearing["retry_after"], future)
+                self.assertEqual(clearing["pending_publication_retry_after"], future)
+                self.assertFalse(clearing["review_posted"])
+                self.assertEqual(clearing["verification"], "passed")
+                self.assertEqual(clearing["checks"], record["checks"])
+                self.assertFalse(pr_watch.pending_finding_publication_due(clearing))
+                # Once due, the preserved task is published before the fresh review and merge.
+                order = []
+
+                def publish_due(repo, number, snapshot, findings, inline=True):
+                    order.append(("publish", findings, inline))
+                    self.watcher.record_review_publication(repo, number, snapshot, findings, True)
+
+                def semantic(*args, **kwargs):
+                    order.append("review")
+                    return []
+
+                def repair(*args, **kwargs):
+                    order.append(("repair", args[3]))
+                    return False
+
+                def merge(*args, **kwargs):
+                    order.append("merge")
+                    return False
+
+                due = future + 1
+                with patch.object(pr_watch.time, "time", return_value=due), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish, \
+                        patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                        patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", side_effect=merge) as merged:
+                    self.watcher.process("example/one", 7)
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[1], 7)
+                self.assertEqual(publish.call_args.args[3], [p1])
+                self.assertTrue(publish.call_args.kwargs.get("inline", True))
+                review.assert_called_once()
+                verify.assert_not_called()
+                merged.assert_not_called()
+                repaired.assert_called_once()
+                self.assertEqual(order[0], ("publish", [p1], True))
+                self.assertEqual(order[1], "review")
+                self.assertEqual(order[2], ("repair", [p1]))
+                final = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("pending_findings", final)
+                self.assertNotIn("pending_publication_attempts", final)
+                self.assertNotIn("pending_publication_retry_after", final)
+                self.assertEqual(final["verification"], "passed")
+                self.assertEqual(final["findings"], [p1])
+                self.assertEqual(final["semantic"], "findings")
+                self.assertEqual(final["unresolved_blocking_findings"], [p1])
+
+    def test_old_p0_only_pending_publication_failure_preserves_attempts_and_backoff(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        now = time.time()
+        record = self._old_p0_only_pass_record(
+            [p1], outcome="reviewed", review_posted=False,
+            publication_attempts=2, retry_after=now - 1)
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.watcher.migrate_policy("pending-failure")
+        with patch.object(pr_watch.time, "time", return_value=now), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=pr_watch_common.WatchError("comment backend unavailable")) as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        failed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(failed["pending_findings"], [p1])
+        self.assertEqual(failed["pending_publication_attempts"], 3)
+        self.assertEqual(failed["publication_attempts"], 3)
+        self.assertGreater(failed["pending_publication_retry_after"], now)
+        self.assertEqual(failed["retry_after"], failed["pending_publication_retry_after"])
+
+    def test_old_reviewed_merge_retry_after_survives_revalidation_and_migration(self):
+        future = time.time() + 300
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = self._old_p0_only_pass_record(
+                    [], outcome="reviewed", retry_after=0, merge_retry_after=future)
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("merge-retry-" + mode)
+                    cleared = self.watcher.state.get("example/one", 7)
+                    self.assertEqual(cleared["outcome"], "retry")
+                    self.assertEqual(cleared["merge_retry_after"], future)
+                    self.assertEqual(cleared["retry_after"], 0)
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["outcome"], "merge_failed")
+                self.assertEqual(final["merge_retry_after"], future)
+                self.assertGreater(final["retry_after"], time.time())
+
+    def test_same_head_pending_p1_blocks_valid_automatic_pass_and_merge_evidence(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        base_record = self._valid_guide_record()
+        base_record["outcome"] = "reviewed"
+        self.assertTrue(pr_watch.merge_evidence_ready(base_record, "example/one", 7, pr()))
+        record = dict(base_record)
+        record.update({
+            "pending_findings": [p1],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+        })
+        self.assertTrue(pr_watch.guide_evidence_current(record))
+        self.assertFalse(pr_watch.merge_evidence_ready(record, "example/one", 7, pr()))
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        order = []
+
+        def repair(*args, **kwargs):
+            order.append(("repair", args[3]))
+            return False
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        review.assert_called_once()
+        repaired.assert_called_once()
+        self.assertEqual(repaired.call_args.args[3], [p1])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(order, ["review", ("repair", [p1])])
+        final = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", final)
+        self.assertEqual(final["findings"], [p1])
+        self.assertEqual(final["semantic"], "findings")
+
+    def test_cross_head_pending_p1_grouped_does_not_block_new_head(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        record = self._valid_guide_record(head=SHA_B)
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p1],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertFalse(publish.call_args.kwargs.get("inline", True))
+        self.assertEqual(publish.call_args.args[2]["head"], SHA_A)
+        self.assertEqual(publish.call_args.args[2]["base"], SHA_BASE)
+        self.assertEqual(publish.call_args.args[3], [p1])
+        review.assert_not_called()
+        repair.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", final)
+        self.assertNotIn("unresolved_blocking_findings", final)
+        self.assertEqual(final["outcome"], "merged")
+
+    def test_old_pending_p1_survives_stale_closed_reopen_same_head(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        future = time.time() + 300
+        record = self._old_p0_only_pass_record(
+            [p1], outcome="reviewed", review_posted=False,
+            publication_attempts=2, retry_after=future)
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.watcher.migrate_policy("pending-stale-close")
+        self.watcher.state.annotate(
+            "example/one", 7, outcome="stale_close_pending", stale_close_pending=True,
+            semantic=None, verification=None, verification_policy=None, checks=[],
+            success_posted=False, review_posted=False, base_failures=None)
+        staged = self.watcher.state.get("example/one", 7)
+        self.assertEqual(staged["pending_findings"], [p1])
+        self.assertEqual(staged["pending_publication_attempts"], 2)
+        self.assertEqual(staged["pending_publication_retry_after"], future)
+        self.assertNotIn("blocking_policy", staged)
+        self.assertNotIn("review_guide_policy", staged)
+        self.assertNotIn("semantic_credential", staged)
+        self.watcher.state.annotate("example/one", 7, outcome="stale_closed",
+                                    last_progress_at=1, stale_closed_at=1, failure=None)
+        closed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(closed["pending_findings"], [p1])
+        self.assertEqual(closed["pending_publication_retry_after"], future)
+        due = future + 1
+        order = []
+
+        def repair(*args, **kwargs):
+            order.append(("repair", args[3]))
+            return False
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        with patch.object(pr_watch.time, "time", return_value=due), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[3], [p1])
+        review.assert_called_once()
+        repaired.assert_called_once()
+        self.assertEqual(repaired.call_args.args[3], [p1])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(order, ["review", ("repair", [p1])])
+        final = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", final)
+        self.assertEqual(final["findings"], [p1])
+        self.assertEqual(final["semantic"], "findings")
+
+    def test_direct_process_merge_failed_deadline_keeps_later_valid_non_bool_value(self):
+        now = time.time()
+        for mode in ("valid", "stale"):
+            for bad in (now - 1, True, now + 30):
+                with self.subTest(mode=mode, bad=bad):
+                    if mode == "valid":
+                        record = self._valid_guide_record()
+                        record.update({
+                            "outcome": "merge_failed", "blocking": False,
+                            "merge_verify_blocked": False, "merge_attempts": 1,
+                            "merge_infra_attempts": 0, "retry_after": now + 300,
+                            "merge_retry_after": bad, "failure": "transient merge failure",
+                            "merge_failure": "transient merge failure",
+                        })
+                    else:
+                        record = self._old_p0_only_pass_record(
+                            [], outcome="merge_failed", blocking=False,
+                            merge_verify_blocked=False, merge_attempts=1,
+                            merge_infra_attempts=0, retry_after=now + 300,
+                            merge_retry_after=bad, failure="transient merge failure")
+                    self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                    with patch.object(pr_watch.time, "time", return_value=now + 31), \
+                            patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                            patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                            patch.object(pr_watch, "verify") as verify, \
+                            patch.object(self.watcher, "merge", return_value=True) as merge, \
+                            patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                            patch.object(self.watcher, "remove_worktree"):
+                        self.watcher.process("example/one", 7)
+                    merged_state = self.watcher.state.get("example/one", 7)
+                    self.assertEqual(merged_state["merge_retry_after"], now + 300)
+                    self.assertGreater(merged_state["retry_after"], now + 31)
+                    self.assertNotEqual(merged_state["outcome"], "merged")
+                    merge.assert_not_called()
+                    if mode == "stale":
+                        review.assert_called_once()
+                    else:
+                        review.assert_not_called()
+
+    def test_direct_merge_failed_sync_preserves_independent_pending_retry(self):
+        now = time.time()
+        pending_future = now + 600
+        p2 = {"path": "x.py", "line": 2, "severity": "P2", "summary": "note", "suggestion": "s"}
+        record = self._valid_guide_record()
+        record.update({
+            "outcome": "merge_failed", "blocking": False, "merge_verify_blocked": False,
+            "retry_after": now + 300, "merge_retry_after": now - 1,
+            "failure": "transient merge failure", "merge_failure": "transient merge failure",
+            "pending_findings": [p2],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 2,
+            "pending_publication_retry_after": pending_future,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch.time, "time", return_value=now + 31), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings") as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_not_called()
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        after = self.watcher.state.get("example/one", 7)
+        self.assertEqual(after["pending_findings"], [p2])
+        self.assertEqual(after["pending_publication_attempts"], 2)
+        self.assertEqual(after["pending_publication_retry_after"], pending_future)
+
+    def test_state_put_head_change_retry_after_zero_preserves_pending_publication_backoff(self):
+        now = time.time()
+        future = now + 300
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        record = self._valid_guide_record()
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p1],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 2, "pending_publication_retry_after": future,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        key_b = "example/one#7@" + SHA_BASE + ".." + SHA_B
+        updated = self.watcher.state.put("example/one", 7, SHA_B, evidence_key=key_b,
+                                         base=SHA_BASE, format=1, outcome="reviewing",
+                                         retry_after=0)
+        self.assertEqual(updated["head"], SHA_B)
+        self.assertEqual(updated["retry_after"], 0)
+        self.assertEqual(updated["pending_findings"], [p1])
+        self.assertEqual(updated["pending_publication_head"], SHA_A)
+        self.assertEqual(updated["pending_publication_attempts"], 2)
+        self.assertEqual(updated["pending_publication_retry_after"], future)
+        with patch.object(pr_watch.time, "time", return_value=now + 31), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings") as publish, \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree") as worktree:
+            self.watcher.process("example/one", 7)
+        publish.assert_not_called()
+        review.assert_called_once()
+        repair.assert_not_called()
+        verify.assert_called_once()
+        merge.assert_called_once()
+        worktree.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["pending_findings"], [p1])
+        self.assertEqual(final["pending_publication_retry_after"], future)
+
+    def test_grouped_pending_recovery_dedupes_history_and_skips_empty_set(self):
+        p2a = {"path": "a.py", "line": 2, "severity": "P2", "summary": "p2a", "suggestion": "s"}
+        p2b = {"path": "a.py", "line": 3, "severity": "P2", "summary": "p2b", "suggestion": "s"}
+        record = self._valid_guide_record(head=SHA_B)
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p2a, p2b],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+        })
+        self.watcher.record_review_publication("example/one", 7, {"head": SHA_A}, [p2a], True)
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertFalse(publish.call_args.kwargs.get("inline", True))
+        self.assertEqual(publish.call_args.args[2]["head"], SHA_A)
+        self.assertEqual(publish.call_args.args[3], [p2b])
+        grouped_body = self.github.call_args.args[0][-1]
+        self.assertIn("p2b", grouped_body)
+        self.assertNotIn("p2a", grouped_body)
+        self.assertEqual(self.watcher.published_p2_count("example/one", 7), 2)
+        self.assertEqual(self.watcher.head_publication("example/one", 7, SHA_A)["published_findings"],
+                         [p2a, p2b])
+        review.assert_not_called()
+        repair.assert_not_called()
+        merge.assert_called_once()
+        first = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", first)
+
+        # Crash recovery where every pending finding was already published:
+        # skip the empty grouped comment and keep the ledger unchanged.
+        record = self._valid_guide_record(head=SHA_B)
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p2a],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.github.reset_mock()
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings") as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_not_called()
+        self.github.assert_not_called()
+        self.assertEqual(self.watcher.published_p2_count("example/one", 7), 2)
+        self.assertEqual(self.watcher.head_publication("example/one", 7, SHA_A)["published_findings"],
+                         [p2a, p2b])
+        review.assert_not_called()
+        repair.assert_not_called()
+        merge.assert_called_once()
+        second = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", second)
+
+    def test_pending_p1_head_round_trip_a_b_a_restores_blocking_without_merge(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        future = time.time() + 300
+        record = self._valid_guide_record()
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p1],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": future,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        key_b = "example/one#7@" + SHA_BASE + ".." + SHA_B
+        switched = self.watcher.state.put(
+            "example/one", 7, SHA_B, evidence_key=key_b, base=SHA_BASE, format=1,
+            outcome="reviewed", retry_after=0, semantic="passed", findings=[],
+            verification="passed", verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
+            checks=[{"name": "B-only", "ok": True}], review_posted=True, success_posted=True)
+        self.assertEqual(switched["head"], SHA_B)
+        self.assertEqual(switched["pending_findings"], [p1])
+        self.assertEqual(switched["pending_publication_retry_after"], future)
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(switched, SHA_B), [])
+        # Reload from disk, then +31 keeps the pending publication and never groups it early.
+        self.watcher.state = pr_watch.State(self.watcher.config["state"])
+        with patch.object(pr_watch.time, "time", return_value=future - 269), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "comment_findings") as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree") as worktree:
+            self.watcher.process("example/one", 7)
+        publish.assert_not_called()
+        review.assert_not_called()
+        repair.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        worktree.assert_not_called()
+        waiting = self.watcher.state.get("example/one", 7)
+        self.assertEqual(waiting["pending_findings"], [p1])
+        self.assertEqual(waiting["pending_publication_retry_after"], future)
+        # At +301 the real head returns to A: publish, discard B verification/semantics,
+        # restore A's unresolved P1 and enter repair with zero merge.
+        order = []
+
+        def publish_due(repo, number, snapshot, findings, inline=True):
+            order.append(("publish", findings, inline))
+            self.watcher.record_review_publication(repo, number, snapshot, findings, True)
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def repair(*args, **kwargs):
+            order.append(("repair", args[3]))
+            return False
+
+        due = future + 1
+        with patch.object(pr_watch.time, "time", return_value=due), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_A)), \
+                patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish, \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[1], 7)
+        self.assertEqual(publish.call_args.args[3], [p1])
+        review.assert_called_once()
+        repaired.assert_called_once()
+        self.assertEqual(repaired.call_args.args[3], [p1])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(order[0], ("publish", [p1], True))
+        self.assertEqual(order[1], "review")
+        self.assertEqual(order[2], ("repair", [p1]))
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["head"], SHA_A)
+        self.assertNotIn(final.get("verification"), ("passed", "base_failure"))
+        self.assertNotEqual(final.get("checks"), [{"name": "B-only", "ok": True}])
+        self.assertEqual(final["findings"], [p1])
+        self.assertEqual(final["semantic"], "findings")
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+        self.assertNotIn("pending_findings", final)
+
+    def test_first_ai_p1_publication_failure_survives_stale_close_and_reopen(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        now = time.time()
+        with patch.object(pr_watch.time, "time", return_value=now), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[p1]) as review, \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=pr_watch_common.WatchError("offline")) as publish, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        review.assert_called_once()
+        repair.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        failed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(failed["semantic"], "findings")
+        self.assertEqual(failed["findings"], [p1])
+        self.assertFalse(failed["review_posted"])
+        self.assertEqual(failed["publication_attempts"], 1)
+        self.assertEqual(failed["pending_findings"], [p1])
+        self.assertEqual(failed["pending_publication_head"], SHA_A)
+        self.assertEqual(failed["pending_publication_attempts"], 1)
+        retry = failed["pending_publication_retry_after"]
+        self.assertGreater(retry, now)
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(failed, SHA_A), [p1])
+        # mark_and_close_stale clears semantic evidence but must detach before doing so.
+        old_time = pr_watch_common.github_time("2026-11-01T00:00:00Z")
+        snapshot = pr(createdAt="2026-11-01T00:00:00Z", updatedAt="2026-11-01T00:00:00Z")
+        current = dict(snapshot)
+
+        def github(argv, **kwargs):
+            if argv[1:3] == ["pr", "edit"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ["pr", "close"]:
+                current["state"] = "CLOSED"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            raise AssertionError(argv)
+
+        config = dict(self.watcher.repositories["example/one"], close_stale=True)
+        with patch.object(self.watcher, "stale_progress_at", return_value=old_time), \
+                patch.object(pr_watch, "pr_snapshot", side_effect=lambda *args: dict(current)), \
+                patch.object(pr_watch, "run", side_effect=github), \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(self.watcher, "merge") as stale_merge, \
+                patch.object(pr_watch.time, "time", return_value=retry + 1):
+            self.assertTrue(self.watcher.mark_and_close_stale(config, snapshot, failed))
+        worktree.assert_not_called()
+        stale_merge.assert_not_called()
+        closed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(closed["outcome"], "stale_closed")
+        self.assertEqual(closed["pending_findings"], [p1])
+        self.assertEqual(closed["pending_publication_retry_after"], retry)
+        self.assertNotIn("blocking_policy", closed)
+        self.assertNotIn("review_guide_policy", closed)
+        self.assertNotIn("semantic_credential", closed)
+        # Same-head reopen after the retry window publishes and restores blocking.
+        order = []
+
+        def publish_due(repo, number, snapshot_arg, findings, inline=True):
+            order.append(("publish", findings, inline))
+            self.watcher.record_review_publication(repo, number, snapshot_arg, findings, True)
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def repair(*args, **kwargs):
+            order.append(("repair", args[3]))
+            return False
+
+        due = retry + 2
+        with patch.object(pr_watch.time, "time", return_value=due), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish, \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[3], [p1])
+        review.assert_called_once()
+        repaired.assert_called_once()
+        self.assertEqual(repaired.call_args.args[3], [p1])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(order[0], ("publish", [p1], True))
+        self.assertEqual(order[1:], ["review", ("repair", [p1])])
+        final = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", final)
+        self.assertEqual(final["findings"], [p1])
+        self.assertEqual(final["semantic"], "findings")
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+
+    def test_first_p1_publication_success_repair_error_survives_base_advance(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        new_base = "d" * 40
+        now = time.time()
+        with patch.object(pr_watch.time, "time", return_value=now), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[p1]) as review, \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch_repair, "repair_with_model",
+                             side_effect=pr_watch_common.WatchError("repair worker crashed")) as worker, \
+                patch.object(pr_watch, "checked", return_value=""), \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once()
+        review.assert_called_once()
+        worker.assert_called_once()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        errored = self.watcher.state.get("example/one", 7)
+        self.assertTrue(errored["review_posted"])
+        self.assertEqual(errored["outcome"], "retry")
+        self.assertEqual(errored["retry_reason"], "semantic_repair")
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(errored, SHA_A), [p1])
+        # Base-only advance on the same head must keep the unresolved P1 and block again.
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def repair(*args, **kwargs):
+            order.append(("repair", args[3]))
+            return False
+
+        later = errored["retry_after"] + 1
+        with patch.object(pr_watch.time, "time", return_value=later), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        review.assert_called_once()
+        repaired.assert_called_once()
+        self.assertEqual(repaired.call_args.args[3], [p1])
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(order, ["review", ("repair", [p1])])
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["base"], new_base)
+        self.assertEqual(final["findings"], [p1])
+        self.assertEqual(final["semantic"], "findings")
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+
+    def test_human_approval_keeps_same_head_blocking_and_restores_on_revoke_or_disable(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        for branch in ("revoke", "disable"):
+            with self.subTest(branch=branch):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                self.watcher.repositories["example/one"]["respect_human_reviews"] = True
+                record = self._valid_guide_record()
+                record.update({
+                    "outcome": "reviewed",
+                    "pending_findings": [p1],
+                    "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+                    "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+                })
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                approval = self.human_decision("approved", review_id=961)
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(self.watcher, "comment_findings") as publish, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=False) as merge, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(human.call_count, 2)
+                publish.assert_not_called()
+                review.assert_not_called()
+                merge.assert_called_once()
+                merged = self.watcher.state.get("example/one", 7)
+                self.assertEqual(merged["semantic_source"], "human")
+                self.assertEqual(merged["pending_findings"], [p1])
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(merged, SHA_A), [p1])
+                self.assertEqual(merged["outcome"], "passed")
+                if branch == "disable":
+                    self.watcher.repositories["example/one"]["respect_human_reviews"] = False
+                else:
+                    self.watcher.repositories["example/one"]["respect_human_reviews"] = True
+                order = []
+
+                def publish_due(repo, number, snapshot_arg, findings, inline=True):
+                    order.append(("publish", findings, inline))
+                    self.watcher.record_review_publication(repo, number, snapshot_arg, findings, True)
+
+                def semantic(*args, **kwargs):
+                    order.append("review")
+                    return []
+
+                def repair(*args, **kwargs):
+                    order.append(("repair", args[3]))
+                    return False
+
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision",
+                                     return_value=self.human_decision("none")) as human2, \
+                        patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish2, \
+                        patch.object(pr_watch, "semantic_review", side_effect=semantic) as review2, \
+                        patch.object(self.watcher, "repair_findings", side_effect=repair) as repaired, \
+                        patch.object(pr_watch, "verify") as verify2, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge2, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                if branch == "disable":
+                    human2.assert_not_called()
+                else:
+                    human2.assert_called_once()
+                publish2.assert_called_once()
+                self.assertEqual(publish2.call_args.args[3], [p1])
+                review2.assert_called_once()
+                repaired.assert_called_once()
+                self.assertEqual(repaired.call_args.args[3], [p1])
+                verify2.assert_not_called()
+                merge2.assert_not_called()
+                self.assertEqual(order[0], ("publish", [p1], True))
+                self.assertEqual(order[1:], ["review", ("repair", [p1])])
+                final = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("pending_findings", final)
+                self.assertNotIn("semantic_source", final)
+                self.assertEqual(final["findings"], [p1])
+                self.assertEqual(final["semantic"], "findings")
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+
+    def test_human_approval_preserves_old_head_grouped_pending_publication(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        self.watcher.repositories["example/one"]["respect_human_reviews"] = True
+        record = self._valid_guide_record(head=SHA_B)
+        record.update({
+            "outcome": "reviewed",
+            "pending_findings": [p1],
+            "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+            "pending_publication_attempts": 1, "pending_publication_retry_after": 0,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        approval = self.human_decision("approved", review_id=963, head=SHA_B)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                patch.object(self.watcher, "comment_findings", wraps=self.watcher.comment_findings) as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human.call_count, 2)
+        publish.assert_called_once()
+        self.assertFalse(publish.call_args.kwargs.get("inline", True))
+        self.assertEqual(publish.call_args.args[2]["head"], SHA_A)
+        self.assertEqual(publish.call_args.args[3], [p1])
+        review.assert_not_called()
+        repair.assert_not_called()
+        merge.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("pending_findings", final)
+        self.assertEqual(final["semantic_source"], "human")
+        self.assertEqual(final["outcome"], "merged")
+
+    def test_annotate_and_put_head_change_do_not_leak_unresolved_or_shorten_pending(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        now = time.time()
+        future = now + 300
+        for method in ("annotate", "put"):
+            with self.subTest(method=method):
+                self.watcher.state.data["prs"] = {}
+                record = self._valid_guide_record()
+                record.update({
+                    "outcome": "reviewed",
+                    "pending_findings": [p1],
+                    "pending_publication_head": SHA_A, "pending_publication_base": SHA_BASE,
+                    "pending_publication_attempts": 2, "pending_publication_retry_after": future,
+                })
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if method == "annotate":
+                    updated = self.watcher.state.annotate("example/one", 7, head=SHA_B, retry_after=0)
+                else:
+                    key_b = "example/one#7@" + SHA_BASE + ".." + SHA_B
+                    updated = self.watcher.state.put(
+                        "example/one", 7, SHA_B, evidence_key=key_b, base=SHA_BASE,
+                        format=1, outcome="reviewing", retry_after=0)
+                self.assertEqual(updated["head"], SHA_B)
+                self.assertEqual(updated["retry_after"], 0)
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(updated, SHA_B), [])
+                self.assertNotIn("unresolved_blocking_findings", updated)
+                self.assertEqual(updated["pending_findings"], [p1])
+                self.assertEqual(updated["pending_publication_head"], SHA_A)
+                self.assertEqual(updated["pending_publication_attempts"], 2)
+                self.assertEqual(updated["pending_publication_retry_after"], future)
+                with patch.object(pr_watch.time, "time", return_value=now + 31), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                        patch.object(self.watcher, "comment_findings") as publish, \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(self.watcher, "repair_findings") as repair, \
+                        patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge, \
+                        patch.object(self.watcher, "worktree") as worktree:
+                    self.watcher.process("example/one", 7)
+                publish.assert_not_called()
+                review.assert_called_once()
+                repair.assert_not_called()
+                verify.assert_called_once()
+                merge.assert_called_once()
+                worktree.assert_called_once()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["pending_publication_retry_after"], future)
+
+    def test_nonfinite_json_deadlines_converge_to_later_finite_value(self):
+        now = time.time()
+        future = now + 300
+        variants = [
+            ("inf-retry", '"retry_after": __BAD__', '"merge_retry_after": %s' % (future,)),
+            ("inf-merge", '"retry_after": %s' % (future,), '"merge_retry_after": __BAD__'),
+        ]
+        for bad in ("1e999", "-1e999", "NaN"):
+            for name, retry_fragment, merge_fragment in variants:
+                with self.subTest(token=bad, variant=name):
+                    record = self._valid_guide_record()
+                    record.update({
+                        "outcome": "merge_failed", "blocking": False,
+                        "merge_verify_blocked": False, "merge_attempts": 1,
+                        "merge_infra_attempts": 0, "failure": "transient merge failure",
+                        "merge_failure": "transient merge failure",
+                    })
+                    record.pop("retry_after", None)
+                    record.pop("merge_retry_after", None)
+                    text = json.dumps(record, sort_keys=True, separators=(",", ":"))
+                    text = text[:-1] + "," + retry_fragment + "," + merge_fragment + "}"
+                    text = text.replace("__BAD__", bad)
+                    payload = '{"version":1,"prs":{"example/one#7":' + text + '}}'
+                    state_path = self.root / ("deadline-%s-%s.json" % (bad.replace("-", "neg"), name))
+                    state_path.write_text(payload, encoding="utf-8")
+                    config = dict(self.config, state=str(state_path))
+                    watcher = pr_watch.Watcher(config, verbose=False)
+                    watcher.worktree = lambda *args, **kwargs: self.root / "checkout"
+                    watcher.remove_worktree = lambda *args: None
+                    watcher.comment = lambda repo, number, body: self.comments.append(body)
+                    # Migration converges invalid non-finite deadlines to +300.
+                    watcher.migrate_policy("nonfinite-" + name + "-" + bad)
+                    migrated = watcher.state.get("example/one", 7)
+                    self.assertEqual(migrated["merge_retry_after"], future)
+                    self.assertEqual(migrated["retry_after"], future)
+                    self.assertTrue(pr_watch.valid_retry_deadline(migrated["retry_after"]))
+                    # Direct process on a fresh copy also converges to +300 and never waits forever.
+                    state_path.write_text(payload, encoding="utf-8")
+                    direct = pr_watch.Watcher(config, verbose=False)
+                    direct.worktree = lambda *args, **kwargs: self.root / "checkout"
+                    direct.remove_worktree = lambda *args: None
+                    direct.comment = lambda repo, number, body: self.comments.append(body)
+                    with patch.object(pr_watch.time, "time", return_value=now + 31), \
+                            patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                            patch.object(pr_watch, "semantic_review") as review, \
+                            patch.object(pr_watch, "verify") as verify, \
+                            patch.object(direct, "merge", return_value=True) as merge:
+                        direct.process("example/one", 7)
+                    review.assert_not_called()
+                    verify.assert_not_called()
+                    merge.assert_not_called()
+                    converged = direct.state.get("example/one", 7)
+                    self.assertEqual(converged["merge_retry_after"], future)
+                    self.assertEqual(converged["retry_after"], future)
+                    self.assertTrue(pr_watch.valid_retry_deadline(converged["retry_after"]))
+                    self.assertTrue(pr_watch.valid_retry_deadline(converged["merge_retry_after"]))
+
+    def test_merge_evidence_ready_rejects_terminal_and_old_credentials(self):
+        self.assertFalse(pr_watch.merge_evidence_ready(
+            self._old_p0_only_pass_record([], outcome="stale_closed"), "example/one", 7, pr()))
+        record = self._valid_guide_record()
+        self.assertTrue(pr_watch.merge_evidence_ready(record, "example/one", 7, pr()))
+        terminal = dict(record, outcome="stale_closed")
+        terminal["findings"] = []
+        self.assertFalse(pr_watch.merge_evidence_ready(terminal, "example/one", 7, pr()))
+        old_pass = self._old_p0_only_pass_record([], outcome="reviewed")
+        self.assertFalse(pr_watch.merge_evidence_ready(old_pass, "example/one", 7, pr()))
+        approval = self.human_decision("approved", review_id=953)
+        human = dict(record)
+        for field in ("semantic_credential", "review_guide_policy", "blocking_policy", "review_fingerprint"):
+            human.pop(field, None)
+        human.update({"outcome": "reviewed", "semantic_source": "human",
+                      "human_review": approval["review"], "findings": []})
+        self.assertTrue(pr_watch.merge_evidence_ready(
+            human, "example/one", 7, pr(), respect_human_reviews=True))
+        self.assertFalse(pr_watch.merge_evidence_ready(
+            human, "example/one", 7, pr(), respect_human_reviews=False))
+
+    def test_p2_publication_cap_is_cumulative_across_heads_for_inline_and_grouped(self):
+        p0a = {"path": "a.py", "line": 1, "severity": "P0", "summary": "p0a", "suggestion": "s"}
+        p2a = {"path": "a.py", "line": 2, "severity": "P2", "summary": "p2a", "suggestion": "s"}
+        p2b = {"path": "a.py", "line": 3, "severity": "P2", "summary": "p2b", "suggestion": "s"}
+        p1b = {"path": "b.py", "line": 1, "severity": "P1", "category": "code", "summary": "p1b", "suggestion": "s"}
+        p0b = {"path": "b.py", "line": 2, "severity": "P0", "summary": "p0b", "suggestion": "s"}
+        p2c = {"path": "b.py", "line": 3, "severity": "P2", "summary": "p2c", "suggestion": "s"}
+        p2d = {"path": "b.py", "line": 4, "severity": "P2", "summary": "p2d", "suggestion": "s"}
+        self.watcher.comment_findings("example/one", 7, {"head": SHA_A}, [p0a, p2a, p2b])
+        self.watcher.comment_findings("example/one", 7, {"head": SHA_B},
+                                      [p1b, p0b, p2c, p2d], inline=False)
+        first = json.loads(self.github.call_args_list[0].kwargs["input_text"])
+        self.assertEqual([c["body"].split()[0] for c in first["comments"]],
+                         ["**P0**", "**P2**", "**P2**"])
+        grouped = self.github.call_args_list[1].args[0][-1]
+        self.assertIn("p1b", grouped)
+        self.assertIn("p0b", grouped)
+        self.assertNotIn("p2c", grouped)
+        self.assertNotIn("p2d", grouped)
+        self.assertEqual(self.watcher.published_p2_count("example/one", 7), 2)
+        history = self.watcher.head_publication("example/one", 7, SHA_B)["published_findings"]
+        self.assertEqual(history, [p1b, p0b])
+
+    def test_grouped_publication_p2_cap_preserves_blocking_and_limits_later_inline(self):
+        p0a = {"path": "a.py", "line": 1, "severity": "P0", "summary": "p0a", "suggestion": "s"}
+        p1a = {"path": "a.py", "line": 2, "severity": "P1", "category": "code", "summary": "p1a", "suggestion": "s"}
+        p2a = {"path": "a.py", "line": 3, "severity": "P2", "summary": "p2a", "suggestion": "s"}
+        p2b = {"path": "a.py", "line": 4, "severity": "P2", "summary": "p2b", "suggestion": "s"}
+        p0b = {"path": "b.py", "line": 1, "severity": "P0", "summary": "p0b", "suggestion": "s"}
+        p2c = {"path": "b.py", "line": 2, "severity": "P2", "summary": "p2c", "suggestion": "s"}
+        self.watcher.comment_findings("example/one", 7, {"head": SHA_A},
+                                      [p0a, p1a, p2a, p2b], inline=False)
+        grouped = self.github.call_args_list[0].args[0][-1]
+        for expected in ("p0a", "p1a", "p2a", "p2b"):
+            self.assertIn(expected, grouped)
+        self.watcher.comment_findings("example/one", 7, {"head": SHA_B}, [p0b, p2c])
+        first = json.loads(self.github.call_args_list[1].kwargs["input_text"])
+        self.assertEqual(len(first["comments"]), 1)
+        self.assertIn("**P0**", first["comments"][0]["body"])
+        self.assertNotIn("p2c", first["comments"][0]["body"])
+        self.assertEqual(self.watcher.published_p2_count("example/one", 7), 2)
+        self.assertEqual(self.watcher.head_publication("example/one", 7, SHA_B)["published_findings"], [p0b])
+
+    def test_guide_policy_migration_revalidates_old_watcher_semantic_pass(self):
+        digest, policy = self._guide_policy_digest()
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+        self.watcher.state.data["repository_policy"] = policy
+        self.watcher.state.data["config_fingerprint"] = digest
+        self.watcher.state.data["prs"]["example/one#7"] = {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "passed", "semantic": "passed", "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+        pr_watch.atomic_json(self.watcher.state.path, self.watcher.state.data)
+        before = self.watcher.state.path.read_text(encoding="utf-8")
+        self.watcher.migrate_policy(digest)
+        self.assertNotEqual(self.watcher.state.path.read_text(encoding="utf-8"), before)
+        record = self.watcher.state.get("example/one", 7)
+        self.assertEqual(record["outcome"], "retry")
+        self.assertEqual(record["retry_reason"], "semantic_review")
+        self.assertNotIn("semantic", record)
+        self.assertEqual(record["verification"], "passed")
+        self.assertEqual(record["checks"], [{"name": "privacy", "ok": True}])
+        self.assertNotIn("review_guide_policy", record)
+        self.assertTrue(self.watcher.state.data["review_guide_policy_migration"]
+                        .startswith("review-guide-policy-v1:"))
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge:
+            self.watcher.process("example/one", 7)
+        review.assert_called_once()
+        verify.assert_not_called()
+        merge.assert_called_once()
+        after = self.watcher.state.get("example/one", 7)
+        self.assertEqual(after["verification"], "passed")
+        self.assertEqual(after["checks"], [{"name": "privacy", "ok": True}])
+        self.assertEqual(after["review_guide_policy"], pr_watch.REVIEW_GUIDE_POLICY_VERSION)
+
+    def test_merge_failed_retry_revalidates_old_guide_evidence_before_merging(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
+                               base=SHA_BASE, format=1, outcome="merge_failed", blocking=False,
+                               retry_after=0, semantic="passed", findings=[], verification="passed",
+                               verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
+                               checks=[{"name": "privacy", "ok": True}], review_posted=True,
+                               success_posted=True, review_policy=pr_watch.REVIEW_POLICY_VERSION)
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def merge(*args, **kwargs):
+            order.append("merge")
+            return False
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", side_effect=merge) as merged:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(order, ["review", "merge"])
+        review.assert_called_once()
+        verify.assert_not_called()
+        merged.assert_called_once()
+        record = self.watcher.state.get("example/one", 7)
+        self.assertEqual(record["verification"], "passed")
+        self.assertEqual(record["checks"], [{"name": "privacy", "ok": True}])
+        self.assertEqual(record["review_guide_policy"], pr_watch.REVIEW_GUIDE_POLICY_VERSION)
+
+    def test_merge_failed_retry_never_merges_when_revalidation_fails(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
+                               base=SHA_BASE, format=1, outcome="merge_failed", blocking=False,
+                               retry_after=0, semantic="passed", findings=[], verification="passed",
+                               verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
+                               checks=[{"name": "privacy", "ok": True}], review_posted=True,
+                               success_posted=True, review_policy=pr_watch.REVIEW_POLICY_VERSION)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review",
+                             side_effect=pr_watch_common.WatchError("review unavailable")) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(review.call_count, pr_watch.INFRASTRUCTURE_ATTEMPT_LIMIT)
+        verify.assert_not_called()
+        merge.assert_not_called()
+        record = self.watcher.state.get("example/one", 7)
+        self.assertEqual(record["verification"], "passed")
+        self.assertEqual(record["checks"], [{"name": "privacy", "ok": True}])
+        self.assertEqual(record["outcome"], "retry")
+        self.assertEqual(record["retry_reason"], "semantic_review")
+
+    def test_guide_policy_migration_preserves_human_gates_and_terminal_records(self):
+        self.enable_human_reviews()
+        digest, policy = self._guide_policy_digest()
+        self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+        self.watcher.state.data["repository_policy"] = policy
+        self.watcher.state.data["config_fingerprint"] = digest
+        human = {"id": 501, "login": "maintainer", "state": "APPROVED", "commit_id": SHA_A}
+        key_a = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        key_b = "example/one#8@" + SHA_BASE + ".." + SHA_B
+        records = {
+            "example/one#7": {
+                "head": SHA_A, "base": SHA_BASE, "evidence_key": key_a, "format": 1,
+                "outcome": "passed", "semantic": "passed", "semantic_source": "human",
+                "human_review": human, "verification": "passed",
+                "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                "checks": [{"name": "privacy", "ok": True}], "review_posted": True,
+                "success_posted": True, "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            },
+            "example/one#8": {
+                "head": SHA_A, "base": SHA_BASE, "evidence_key": key_a, "format": 1,
+                "outcome": "merged", "semantic": "passed", "verification": "passed",
+                "success_posted": True, "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            },
+            "example/one#9": {
+                "head": SHA_B, "base": SHA_BASE, "evidence_key": key_b, "format": 1,
+                "outcome": "continuation", "continuation": 11,
+                "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            },
+            "example/one#10": {
+                "head": SHA_B, "base": SHA_BASE, "evidence_key": key_b, "format": 1,
+                "outcome": "repair_exhausted", "repair_exhausted": True, "repair_rounds": 3,
+                "failure": "already exhausted", "semantic": "passed", "verification": "passed",
+                "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            },
+        }
+        self.watcher.state.data["prs"] = json.loads(json.dumps(records))
+        self.watcher.migrate_policy(digest)
+        self.assertEqual(self.watcher.state.data["prs"]["example/one#7"], records["example/one#7"])
+        self.assertEqual(self.watcher.state.data["prs"]["example/one#8"], records["example/one#8"])
+        self.assertEqual(self.watcher.state.data["prs"]["example/one#9"], records["example/one#9"])
+        self.assertEqual(self.watcher.state.data["prs"]["example/one#10"], records["example/one#10"])
+
+    def test_human_review_evidence_is_preserved_on_process_without_guide_version(self):
+        self.enable_human_reviews()
+        decision = self.human_decision("approved", review_id=601)
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
+                               base=SHA_BASE, format=1, outcome="passed", semantic="passed",
+                               findings=[], semantic_source="human", human_review=decision["review"],
+                               verification="passed", verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
+                               checks=[{"name": "privacy", "ok": True}], review_posted=True,
+                               success_posted=True)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision", return_value=decision) as human, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human.call_count, 2)
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_called_once()
+        record = self.watcher.state.get("example/one", 7)
+        self.assertEqual(record["semantic"], "passed")
+        self.assertEqual(record["semantic_source"], "human")
+        self.assertEqual(record["human_review"], decision["review"])
+        self.assertEqual(record["verification"], "passed")
+
+
+    def test_rollback_old_watcher_pass_is_revalidated_after_upgrade(self):
+        digest, policy = self._guide_policy_digest()
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+        self.watcher.state.data["review_guide_policy_migration"] = "review-guide-policy-v1:" + digest
+        self.watcher.state.data["repository_policy"] = policy
+        self.watcher.state.data["config_fingerprint"] = digest
+        self.watcher.state.data["prs"] = {"example/one#7": {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "passed", "semantic": "passed", "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }}
+        self.watcher.migrate_policy(digest)
+        cleared = self.watcher.state.get("example/one", 7)
+        self.assertEqual(cleared["outcome"], "retry")
+        self.assertNotIn("semantic", cleared)
+        self.assertNotIn("review_guide_policy", cleared)
+        self.assertEqual(cleared["verification"], "passed")
+        # Simulate rollback to an older watcher writing an old-loader pass without the field.
+        self.watcher.state.put("example/one", 7, SHA_A, evidence_key=evidence_key,
+                               base=SHA_BASE, format=1, outcome="passed", semantic="passed",
+                               findings=[], verification="passed",
+                               verification_policy=pr_watch.VERIFICATION_POLICY_VERSION,
+                               checks=[{"name": "privacy", "ok": True}],
+                               review_posted=True, success_posted=True)
+        self.assertNotIn("review_guide_policy", self.watcher.state.get("example/one", 7))
+        # Re-upgrading must notice the record-level version is absent even with the global marker.
+        self.watcher.migrate_policy(digest)
+        recleared = self.watcher.state.get("example/one", 7)
+        self.assertEqual(recleared["outcome"], "retry")
+        self.assertNotIn("semantic", recleared)
+        self.assertNotIn("review_guide_policy", recleared)
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def merge(*args, **kwargs):
+            order.append("merge")
+            return False
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", side_effect=merge) as merged:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(order, ["review", "merge"])
+        review.assert_called_once()
+        verify.assert_not_called()
+        merged.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["semantic"], "passed")
+        self.assertEqual(final["review_guide_policy"], pr_watch.REVIEW_GUIDE_POLICY_VERSION)
+
+    def test_repair_comment_pending_publish_revalidates_old_semantic_evidence(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        self.watcher.state.data["prs"] = {"example/one#7": {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "repair_exhausted", "repair_exhausted": True, "repair_rounds": 2,
+            "failure": "two-round diagnostic", "review_policy": 1,
+            "semantic": "passed", "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "review_posted": True, "success_posted": True,
+        }}
+        self.watcher.migrate_policy("repair-comment-migration")
+        pending = self.watcher.state.get("example/one", 7)
+        self.assertEqual(pending["outcome"], "repair_comment_pending")
+        self.assertEqual(pending["repair_rounds"], 2)
+        self.assertEqual(pending["failure"], "two-round diagnostic")
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def merge(*args, **kwargs):
+            order.append("merge")
+            return False
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", side_effect=merge) as merged:
+            self.watcher.process("example/one", 7)
+        self.assertTrue(any("two-round diagnostic" in body for body in self.comments))
+        self.assertEqual(order, ["review", "merge"])
+        review.assert_called_once()
+        verify.assert_not_called()
+        merged.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["repair_rounds"], 2)
+        self.assertEqual(final["verification"], "passed")
+        self.assertEqual(final["semantic"], "passed")
+        self.assertEqual(final["review_guide_policy"], pr_watch.REVIEW_GUIDE_POLICY_VERSION)
+
+    def test_guide_revalidation_preserves_merge_refusal_and_infra_pause(self):
+        digest, policy = self._guide_policy_digest()
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        future = time.time() + 300
+        cases = [
+            ("verify_refusal", {"blocking": True, "merge_verify_blocked": True,
+                                "merge_attempts": 1, "merge_infra_attempts": 0,
+                                "retry_after": 0,
+                                "failure": "pre-merge verification refused: merge-pr.sh exit 3"}),
+            ("infra_pause", {"blocking": True, "merge_verify_blocked": True,
+                             "merge_attempts": 3, "merge_infra_attempts": 3,
+                             "retry_after": 0,
+                             "failure": "pre-merge verification infrastructure/timeout error"}),
+            ("blocking_refusal", {"blocking": True, "merge_verify_blocked": False,
+                                  "merge_attempts": 1, "merge_infra_attempts": 0,
+                                  "retry_after": 0,
+                                  "failure": "PR has no linked issue; not merged"}),
+            ("merge_backoff", {"blocking": False, "merge_verify_blocked": False,
+                               "merge_attempts": 1, "merge_infra_attempts": 0,
+                               "retry_after": future, "failure": "transient merge failure"}),
+        ]
+        for name, fields in cases:
+            with self.subTest(name):
+                self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+                self.watcher.state.data["review_guide_policy_migration"] = "review-guide-policy-v1:" + digest
+                self.watcher.state.data["repository_policy"] = policy
+                self.watcher.state.data["config_fingerprint"] = digest
+                record = {
+                    "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+                    "outcome": "merge_failed", "semantic": "passed", "verification": "passed",
+                    "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                    "review_posted": True, "success_posted": True,
+                    "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                }
+                record.update(fields)
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                self.watcher.migrate_policy(digest)
+                migrated = self.watcher.state.get("example/one", 7)
+                self.assertEqual(migrated["outcome"], "retry")
+                self.assertNotIn("semantic", migrated)
+                for field in ("blocking", "merge_verify_blocked", "failure",
+                              "merge_attempts", "merge_infra_attempts"):
+                    self.assertEqual(migrated[field], record[field], field)
+                if fields["retry_after"] > time.time():
+                    self.assertEqual(migrated["merge_retry_after"], fields["retry_after"])
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=False) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                after = self.watcher.state.get("example/one", 7)
+                self.assertEqual(after["verification"], "passed")
+                for field in ("blocking", "merge_verify_blocked", "failure",
+                              "merge_attempts", "merge_infra_attempts"):
+                    self.assertEqual(after[field], record[field], field)
+                self.assertEqual(after["semantic"], "passed")
+
+
+    def test_stale_close_and_rollback_reopen_require_fresh_strict_review(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify", return_value=[]) as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge:
+            self.watcher.process("example/one", 7)
+        passed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(passed["semantic"], "passed")
+        self.assertEqual(passed["review_guide_policy"], pr_watch.REVIEW_GUIDE_POLICY_VERSION)
+        self.assertTrue(pr_watch.guide_evidence_current(passed))
+        review.assert_called_once()
+        verify.assert_called_once()
+
+        old_time = pr_watch_common.github_time("2026-11-01T00:00:00Z")
+        snapshot = pr(createdAt="2026-11-01T00:00:00Z", updatedAt="2026-11-01T00:00:00Z")
+        current = dict(snapshot)
+
+        def github(argv, **kwargs):
+            if argv[1:3] == ["pr", "edit"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ["pr", "close"]:
+                current["state"] = "CLOSED"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.fail(argv)
+
+        config = dict(self.watcher.repositories["example/one"], close_stale=True)
+        with patch.object(self.watcher, "stale_progress_at", return_value=old_time), \
+                patch.object(pr_watch, "pr_snapshot", side_effect=lambda *args: dict(current)), \
+                patch.object(pr_watch, "run", side_effect=github), \
+                patch.object(pr_watch.time, "time", return_value=old_time + 8 * 86400):
+            self.assertTrue(self.watcher.mark_and_close_stale(config, snapshot, passed))
+        closed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(closed["outcome"], "stale_closed")
+        self.assertIsNone(closed.get("semantic"))
+        self.assertNotIn("semantic_credential", closed)
+        self.assertNotIn("review_guide_policy", closed)
+
+        # Simulate rollback to an old watcher reopening the same head/base and writing an old pass.
+        with self.watcher.state.lock:
+            item = self.watcher.state.data["prs"]["example/one#7"]
+            item.update({
+                "outcome": "passed", "semantic": "passed", "findings": [],
+                "review_fingerprint": pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", []),
+                "verification": "passed",
+                "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                "checks": [{"name": "privacy", "ok": True}],
+                "review_posted": True, "success_posted": True,
+            })
+            pr_watch.atomic_json(self.watcher.state.path, self.watcher.state.data)
+        rollback = self.watcher.state.get("example/one", 7)
+        self.assertNotIn("semantic_credential", rollback)
+        self.assertNotIn("review_guide_policy", rollback)
+        self.assertTrue(pr_watch.stale_review_guide_evidence(rollback))
+
+        digest, policy = self._guide_policy_digest()
+        self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+        self.watcher.state.data["review_guide_policy_migration"] = "review-guide-policy-v1:" + digest
+        self.watcher.state.data["repository_policy"] = policy
+        self.watcher.state.data["config_fingerprint"] = digest
+        self.watcher.migrate_policy(digest)
+        cleared = self.watcher.state.get("example/one", 7)
+        self.assertEqual(cleared["outcome"], "retry")
+        self.assertIsNone(cleared.get("semantic"))
+        self.assertNotIn("semantic_credential", cleared)
+        self.assertNotIn("review_guide_policy", cleared)
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def merge(*args, **kwargs):
+            order.append("merge")
+            return False
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", side_effect=merge) as merged:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(order, ["review", "merge"])
+        review.assert_called_once()
+        verify.assert_not_called()
+        merged.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["semantic"], "passed")
+        self.assertTrue(pr_watch.guide_evidence_current(final))
+        self.assertEqual(final["review_fingerprint"],
+                         pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, []))
+
+    def test_outer_guide_version_without_credential_is_not_trusted(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        old_fingerprint = pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", [])
+        record = {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "passed", "semantic": "passed", "findings": [],
+            "review_fingerprint": old_fingerprint, "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+        }
+        self.assertFalse(pr_watch.guide_evidence_current(record))
+        self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        order = []
+
+        def semantic(*args, **kwargs):
+            order.append("review")
+            return []
+
+        def merge(*args, **kwargs):
+            order.append("merge")
+            return False
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", side_effect=merge) as merged:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(order, ["review", "merge"])
+        review.assert_called_once()
+        verify.assert_not_called()
+        merged.assert_called_once()
+
+    def test_stale_reopen_and_human_withdrawal_clear_guide_credentials(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        stale = {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "stale_closed", "semantic": "passed", "findings": [],
+            "verification": "passed", "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+        }
+        stale["semantic_credential"] = pr_watch.semantic_credential(
+            SHA_A, SHA_BASE, "passed", [], None)
+        self.watcher.state.data["prs"] = {"example/one#7": stale}
+        seen = {}
+
+        def semantic(*args, **kwargs):
+            record = self.watcher.state.get("example/one", 7)
+            seen.update(semantic=record.get("semantic"),
+                        credential=record.get("semantic_credential"),
+                        marker=record.get("review_guide_policy"))
+            return []
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify", return_value=[]), \
+                patch.object(self.watcher, "merge", return_value=False):
+            self.watcher.process("example/one", 7)
+        review.assert_called_once()
+        self.assertIsNone(seen["semantic"])
+        self.assertIsNone(seen["credential"])
+        self.assertIsNone(seen["marker"])
+
+        self.enable_human_reviews()
+        approval = self.human_decision("approved", review_id=701)
+        human_record = {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "passed", "semantic": "passed", "findings": [],
+            "semantic_source": "human", "human_review": approval["review"],
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": human_record}
+        seen.clear()
+
+        def review_after_withdrawal(*args, **kwargs):
+            record = self.watcher.state.get("example/one", 7)
+            seen.update(semantic=record.get("semantic"),
+                        credential=record.get("semantic_credential"),
+                        marker=record.get("review_guide_policy"),
+                        human_review=record.get("human_review"))
+            return []
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision",
+                             return_value=self.human_decision("none")) as human, \
+                patch.object(pr_watch, "semantic_review",
+                             side_effect=review_after_withdrawal) as review, \
+                patch.object(pr_watch, "verify", return_value=[]), \
+                patch.object(self.watcher, "merge", return_value=False):
+            self.watcher.process("example/one", 7)
+        human.assert_called_once()
+        review.assert_called_once()
+        self.assertIsNone(seen["semantic"])
+        self.assertIsNone(seen["credential"])
+        self.assertIsNone(seen["marker"])
+        self.assertIsNone(seen["human_review"])
+
+    def test_base_only_advance_preserves_generic_refusal_and_backoff_but_unlocks_verifier_pause(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        new_base = "d" * 40
+        future = time.time() + 10_000
+        cases = [
+            ("generic_refusal", {"blocking": True, "merge_verify_blocked": False,
+                                 "failure": "PR has no linked issue; not merged",
+                                 "merge_attempts": 1, "merge_infra_attempts": 0,
+                                 "retry_after": 0}, True),
+            ("merge_backoff", {"blocking": False, "merge_verify_blocked": False,
+                               "failure": "transient merge failure",
+                               "merge_attempts": 1, "merge_infra_attempts": 0,
+                               "retry_after": future}, True),
+            ("verifier_pause", {"blocking": True, "merge_verify_blocked": True,
+                                "failure": "pre-merge verification refused: merge.sh exit 3",
+                                "merge_attempts": 1, "merge_infra_attempts": 0,
+                                "retry_after": 0}, False),
+        ]
+        for name, fields, locked in cases:
+            with self.subTest(name):
+                record = {
+                    "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+                    "outcome": "merge_failed", "semantic": "passed", "verification": "passed",
+                    "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                    "checks": [{"name": "privacy", "ok": True}],
+                    "review_posted": True, "success_posted": True,
+                    "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                }
+                record.update(fields)
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                self.watcher.migrate_policy("base-advance-" + name)
+                with patch.object(pr_watch, "pr_snapshot",
+                                  return_value=pr(baseRefOid=new_base)), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify", return_value=[]) as verify, \
+                        patch.object(self.watcher, "merge", return_value=False) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                if locked:
+                    verify.assert_called_once()
+                    merge.assert_not_called()
+                    state = self.watcher.state.get("example/one", 7)
+                    if name == "generic_refusal":
+                        self.assertTrue(state.get("blocking"))
+                        self.assertEqual(state.get("failure"), "PR has no linked issue; not merged")
+                    else:
+                        self.assertFalse(state.get("blocking"))
+                        self.assertGreater(state.get("merge_retry_after"), time.time())
+                else:
+                    verify.assert_called_once()
+                    merge.assert_called_once()
+                    state = self.watcher.state.get("example/one", 7)
+                    self.assertFalse(state.get("merge_verify_blocked"))
+                    self.assertFalse(state.get("blocking"))
+
+    def test_merge_pause_polling_does_not_rebuild_worktree_and_base_advance_releases(self):
+        evidence_key = "example/one#7@" + SHA_BASE + ".." + SHA_A
+        record = {
+            "head": SHA_A, "base": SHA_BASE, "evidence_key": evidence_key, "format": 1,
+            "outcome": "merge_failed", "semantic": "passed", "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "blocking": True, "merge_verify_blocked": True,
+            "merge_attempts": 1, "merge_infra_attempts": 0, "retry_after": 0,
+            "failure": "pre-merge verification refused: merge-pr.sh exit 3",
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": record}
+        self.watcher.migrate_policy("merge-pause")
+        comments = []
+        self.watcher.comment = lambda repo, number, body: comments.append(body)
+        with patch.object(self.watcher, "worktree",
+                          return_value=self.root / "checkout") as worktree, \
+                patch.object(self.watcher, "remove_worktree"), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge:
+            self.watcher.process("example/one", 7)
+            paused = self.watcher.state.get("example/one", 7)
+            self.assertEqual(paused["outcome"], "merge_failed")
+            self.assertEqual(worktree.call_count, 1)
+            review.assert_called_once()
+            verify.assert_not_called()
+            merge.assert_not_called()
+            self.assertEqual(comments, [])
+            worktree.reset_mock()
+            review.reset_mock()
+            for _ in range(4):
+                self.watcher.process("example/one", 7)
+            self.assertEqual(worktree.call_count, 0)
+            self.assertEqual(review.call_count, 0)
+            self.assertEqual(comments, [])
+            merge.assert_not_called()
+            self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(
+                "example/one", 7, SHA_A, current_base=SHA_BASE))
+            self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(
+                "example/one", 7, SHA_A, current_base="e" * 40))
+        new_base = "d" * 40
+        with patch.object(self.watcher, "worktree",
+                          return_value=self.root / "checkout") as worktree, \
+                patch.object(self.watcher, "remove_worktree"), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify", return_value=[]) as verify, \
+                patch.object(self.watcher, "merge", return_value=False) as merge:
+            self.watcher.process("example/one", 7)
+        worktree.assert_called_once()
+        review.assert_called_once()
+        verify.assert_called_once()
+        merge.assert_called_once()
+
+    def _valid_guide_record(self, repo="example/one", number=7, head=SHA_A, base=SHA_BASE):
+        findings = []
+        review_fingerprint = pr_watch.semantic_review_fingerprint(repo, number, head, findings)
+        credential = pr_watch.semantic_credential(head, base, "passed", findings, review_fingerprint)
+        return {
+            "head": head, "base": base,
+            "evidence_key": repo + "#" + str(number) + "@" + base + ".." + head,
+            "format": 1, "outcome": "passed", "semantic": "passed",
+            "findings": findings, "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+
+    def test_commented_human_marker_cannot_inherit_auto_pass_after_upgrade(self):
+        comment = self.human_decision("commented", review_id=901)["review"]
+        old_fingerprint = pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", [])
+        for migrated in (False, True):
+            with self.subTest(migrated=migrated):
+                record = {
+                    "head": SHA_A, "base": SHA_BASE,
+                    "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+                    "format": 1, "outcome": "passed", "semantic": "passed",
+                    "findings": [], "review_fingerprint": old_fingerprint,
+                    "semantic_source": "human", "human_review": comment,
+                    "verification": "passed",
+                    "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                    "checks": [{"name": "privacy", "ok": True}],
+                    "review_posted": True, "success_posted": True,
+                    "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                }
+                self.assertFalse(pr_watch.human_approval_current(record))
+                self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if migrated:
+                    self.watcher.migrate_policy("r5-commented-upgrade")
+                    cleared = self.watcher.state.get("example/one", 7)
+                    self.assertNotIn("semantic", cleared)
+                    self.assertNotIn("semantic_source", cleared)
+                    self.assertNotIn("human_review", cleared)
+                    self.assertEqual(cleared["outcome"], "retry")
+                order = []
+
+                def semantic(*args, **kwargs):
+                    order.append("review")
+                    return []
+
+                def merge(*args, **kwargs):
+                    order.append("merge")
+                    return False
+
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                        patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                        patch.object(self.watcher, "merge", side_effect=merge) as merged:
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(order, ["review", "merge"])
+                review.assert_called_once()
+                verify.assert_not_called()
+                merged.assert_called_once()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["semantic"], "passed")
+                self.assertNotIn("semantic_source", final)
+                self.assertNotIn("human_review", final)
+                self.assertTrue(pr_watch.guide_evidence_current(final))
+                self.assertEqual(final["review_fingerprint"],
+                                 pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, []))
+
+    def test_human_exemption_requires_fresh_exact_head_approved_review(self):
+        approval = self.human_decision("approved", review_id=902)
+        masquerade = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "passed", "semantic": "passed", "findings": [],
+            "semantic_source": "human", "human_review": approval["review"],
+            "review_fingerprint": pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", []),
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+        }
+        self.assertFalse(pr_watch.human_approval_current(masquerade))
+        self.assertTrue(pr_watch.stale_review_guide_evidence(masquerade))
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(masquerade))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        review.assert_called_once()
+        verify.assert_not_called()
+        merge.assert_called_once()
+        self.assertTrue(pr_watch.guide_evidence_current(self.watcher.state.get("example/one", 7)))
+
+        # A real exact-head APPROVED human credential still bypasses the automatic reviewer.
+        self.enable_human_reviews()
+        self.watcher.state.data["prs"] = {}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(human.call_count, 2)
+        review.assert_not_called()
+        verify.assert_called_once()
+        merge.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["semantic"], "passed")
+        self.assertEqual(final["semantic_source"], "human")
+        self.assertEqual(final["human_review"], approval["review"])
+        self.assertTrue(pr_watch.human_approval_current(final))
+        self.assertEqual(final["outcome"], "merged")
+
+    def test_missing_evidence_key_first_bind_preserves_exit_3_verifier_pause(self):
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = self._valid_guide_record()
+                record.pop("evidence_key")
+                record.update({
+                    "outcome": "merge_failed", "blocking": True,
+                    "merge_verify_blocked": True, "merge_attempts": 1,
+                    "merge_infra_attempts": 0, "retry_after": 0, "failure": exit_3,
+                })
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("r5-missing-key-migration")
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                state = self.watcher.state.get("example/one", 7)
+                self.assertEqual(state["evidence_key"], "example/one#7@" + SHA_BASE + ".." + SHA_A)
+                self.assertEqual(state["outcome"], "merge_failed")
+                self.assertTrue(state["blocking"])
+                self.assertTrue(state["merge_verify_blocked"])
+                self.assertEqual(state["failure"], exit_3)
+                self.assertEqual(state["merge_attempts"], 1)
+                review.assert_not_called()
+                verify.assert_not_called()
+                merge.assert_not_called()
+
+    def test_missing_evidence_key_legacy_pause_binds_before_strict_review(self):
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = {
+                    "head": SHA_A, "base": SHA_BASE, "format": 1,
+                    "outcome": "merge_failed", "blocking": True,
+                    "merge_verify_blocked": True, "merge_attempts": 1,
+                    "merge_infra_attempts": 0, "retry_after": 0, "failure": exit_3,
+                    "semantic": "passed", "findings": [],
+                    "review_fingerprint": pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", []),
+                    "verification": "passed",
+                    "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                    "checks": [{"name": "privacy", "ok": True}],
+                    "review_posted": True, "success_posted": True,
+                    "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                }
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("r5-legacy-missing-key-migration")
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                state = self.watcher.state.get("example/one", 7)
+                self.assertEqual(state["evidence_key"], "example/one#7@" + SHA_BASE + ".." + SHA_A)
+                self.assertEqual(state["outcome"], "merge_failed")
+                self.assertTrue(state["blocking"])
+                self.assertTrue(state["merge_verify_blocked"])
+                self.assertEqual(state["failure"], exit_3)
+                self.assertEqual(state.get("merge_failure"), exit_3)
+                self.assertEqual(state["semantic"], "passed")
+                self.assertTrue(pr_watch.guide_evidence_current(state))
+                review.assert_called_once()
+                verify.assert_not_called()
+                merge.assert_not_called()
+
+    def test_missing_evidence_key_base_advance_unlocks_verifier_pause(self):
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        new_base = "d" * 40
+        for mode in ("migration", "process"):
+            with self.subTest(mode=mode):
+                record = self._valid_guide_record()
+                record.pop("evidence_key")
+                record.update({
+                    "outcome": "merge_failed", "blocking": True,
+                    "merge_verify_blocked": True, "merge_attempts": 1,
+                    "merge_infra_attempts": 0, "retry_after": 0, "failure": exit_3,
+                })
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if mode == "migration":
+                    self.watcher.migrate_policy("r5-missing-key-base-migration")
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                        patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge:
+                    self.watcher.process("example/one", 7)
+                review.assert_called_once()
+                verify.assert_called_once()
+                merge.assert_called_once()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["evidence_key"], "example/one#7@" + new_base + ".." + SHA_A)
+                self.assertEqual(final["outcome"], "merged")
+                self.assertFalse(final.get("blocking"))
+                self.assertFalse(final.get("merge_verify_blocked"))
+                self.assertTrue(pr_watch.guide_evidence_current(final))
+
+    def test_exit_2_backoff_survives_base_only_advance_with_stale_cleanup(self):
+        self.watcher.repositories["example/one"]["close_stale"] = True
+        record = self._valid_guide_record()
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "merge",
+                             side_effect=pr_watch.MergeVerifyInfraError("verification infrastructure timeout")):
+            self.watcher.finish_merge(self.watcher.repositories["example/one"], pr(),
+                                      self.watcher.state.get("example/one", 7))
+        backed_off = self.watcher.state.get("example/one", 7)
+        self.assertEqual(backed_off["outcome"], "merge_failed")
+        self.assertFalse(backed_off["blocking"])
+        self.assertEqual(backed_off["merge_infra_attempts"], 1)
+        self.assertGreater(backed_off["retry_after"], time.time())
+        self.assertEqual(backed_off["merge_retry_after"], backed_off["retry_after"])
+        new_base = "d" * 40
+        now = time.time()
+        with patch.object(pr_watch.time, "time", return_value=now + 1), \
+                patch.object(self.watcher, "stale_progress_at", return_value=now), \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        worktree.assert_not_called()
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        state = self.watcher.state.get("example/one", 7)
+        self.assertEqual(state["outcome"], "merge_failed")
+        self.assertGreater(state["retry_after"], now + 1)
+        self.assertGreater(state["merge_retry_after"], now + 1)
+
+    def test_paused_merge_stale_close_runs_after_nine_days(self):
+        record = self._valid_guide_record()
+        record.update({"outcome": "merge_failed", "blocking": True,
+                       "merge_verify_blocked": True, "merge_attempts": 1,
+                       "merge_infra_attempts": 0, "retry_after": 0,
+                       "failure": "pre-merge verification refused: merge-pr.sh exit 3"})
+        self.watcher.repositories["example/one"]["close_stale"] = True
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        old_time = pr_watch_common.github_time("2026-11-01T00:00:00Z")
+        snapshot = pr(createdAt="2026-11-01T00:00:00Z", updatedAt="2026-11-01T00:00:00Z")
+        current = dict(snapshot)
+        calls = []
+
+        def github(argv, **kwargs):
+            calls.append(argv)
+            if argv[1:3] == ["pr", "edit"]:
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1:3] == ["pr", "close"]:
+                current["state"] = "CLOSED"
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            self.fail(argv)
+
+        with patch.object(self.watcher, "stale_progress_at", return_value=old_time), \
+                patch.object(pr_watch, "pr_snapshot", side_effect=lambda *args: dict(current)), \
+                patch.object(pr_watch, "run", side_effect=github), \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(pr_watch.time, "time", return_value=old_time + 9 * 86400):
+            self.watcher.process("example/one", 7)
+        worktree.assert_not_called()
+        merge.assert_not_called()
+        self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "stale_closed")
+        self.assertTrue(any(argv[1:3] == ["pr", "edit"] for argv in calls))
+        self.assertTrue(any(argv[1:3] == ["pr", "close"] for argv in calls))
+        self.assertTrue(any("no substantive progress" in body for body in self.comments))
+
+    def test_reviewed_pending_finding_publication_retries_with_merge_lock(self):
+        finding = {"path": "x.py", "line": 2, "severity": "P2",
+                   "summary": "needs cleanup", "suggestion": "simplify"}
+        review_fingerprint = pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, [finding])
+        credential = pr_watch.semantic_credential(SHA_A, SHA_BASE, "passed", [finding], review_fingerprint)
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "reviewed", "semantic": "passed",
+            "findings": [finding], "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": False, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "blocking": True, "merge_verify_blocked": True,
+            "merge_attempts": 1, "merge_infra_attempts": 0, "retry_after": 0,
+            "failure": exit_3,
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=pr_watch_common.WatchError("comment backend unavailable")) as publish, \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+            self.assertEqual(publish.call_count, 1)
+            failed = self.watcher.state.get("example/one", 7)
+            self.assertEqual(failed["outcome"], "reviewed")
+            self.assertFalse(failed["review_posted"])
+            self.assertEqual(failed["failure"], "comment backend unavailable")
+            self.assertEqual(failed.get("merge_failure"), exit_3)
+            self.watcher.state.annotate("example/one", 7, retry_after=0,
+                                        pending_publication_retry_after=0)
+            publish.side_effect = None
+            publish.return_value = None
+            self.watcher.process("example/one", 7)
+        self.assertEqual(publish.call_count, 2)
+        state = self.watcher.state.get("example/one", 7)
+        self.assertTrue(state["review_posted"])
+        self.assertEqual(state.get("published_findings"), [finding])
+        self.assertEqual(state["outcome"], "merge_failed")
+        self.assertTrue(state["blocking"])
+        self.assertTrue(state["merge_verify_blocked"])
+        self.assertEqual(state["failure"], exit_3)
+        worktree.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+
+    def test_guide_rereview_exhaustion_preserves_exit_3_merge_refusal_diagnostic(self):
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        record = self._valid_guide_record()
+        record.pop("semantic_credential")
+        record.pop("review_guide_policy")
+        record.pop("review_fingerprint")
+        record.update({
+            "outcome": "merge_failed", "blocking": True,
+            "merge_verify_blocked": True, "merge_attempts": 1,
+            "merge_infra_attempts": 0, "retry_after": 0, "failure": exit_3,
+        })
+        self.assertTrue(pr_watch.stale_review_guide_evidence(record))
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review",
+                             side_effect=pr_watch_common.WatchError("reviewer unavailable")) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        self.assertEqual(review.call_count, 3)
+        exhausted = self.watcher.state.get("example/one", 7)
+        self.assertEqual(exhausted.get("merge_failure"), exit_3)
+        self.assertEqual(exhausted.get("failure"), "reviewer unavailable")
+        self.assertEqual(exhausted["outcome"], "retry")
+        self.assertTrue(exhausted.get("blocking"))
+        self.assertTrue(exhausted.get("merge_verify_blocked"))
+        verify.assert_not_called()
+        merge.assert_not_called()
+        self.watcher.state.annotate("example/one", 7, retry_after=0)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+        review.assert_called_once()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["outcome"], "merge_failed")
+        self.assertTrue(final["blocking"])
+        self.assertTrue(final["merge_verify_blocked"])
+        self.assertEqual(final["failure"], exit_3)
+        self.assertEqual(final.get("merge_failure"), exit_3)
+        self.assertEqual(final["semantic"], "passed")
+        self.assertTrue(pr_watch.guide_evidence_current(final))
+
+    def test_publication_retry_requires_fresh_base_verification_before_merge_retry(self):
+        finding = {"path": "x.py", "line": 2, "severity": "P2",
+                   "summary": "needs cleanup", "suggestion": "simplify"}
+        new_base = "d" * 40
+        base_time = time.time()
+        review_fingerprint = pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, [finding])
+        credential = pr_watch.semantic_credential(SHA_A, new_base, "passed", [finding], review_fingerprint)
+        record = {
+            "head": SHA_A, "base": new_base,
+            "evidence_key": "example/one#7@" + new_base + ".." + SHA_A,
+            "format": 1, "outcome": "reviewed", "semantic": "passed",
+            "findings": [finding], "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [],
+            "review_posted": False, "success_posted": False,
+            "publication_attempts": 1,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "retry_after": base_time + 60,
+            "merge_retry_after": base_time + 120,
+            "merge_attempts": 1, "merge_infra_attempts": 1,
+            "blocking": False, "merge_verify_blocked": False,
+            "failure": "comment backend unavailable",
+            "merge_failure": "pre-merge verification infrastructure/timeout error",
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        order = []
+        publish = unittest.mock.Mock(side_effect=lambda *args, **kwargs: order.append("publish"))
+        verify = unittest.mock.Mock(side_effect=lambda *args, **kwargs: (order.append("verify"), [{"name": "test", "ok": True}])[1])
+        success = unittest.mock.Mock(side_effect=lambda *args, **kwargs: order.append("success"))
+        merge = unittest.mock.Mock(side_effect=lambda *args, **kwargs: (order.append("merge"), True)[1])
+        snapshot = pr(baseRefOid=new_base)
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
+                patch.object(self.watcher, "comment_findings", publish), \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify", verify), \
+                patch.object(self.watcher, "success_review", success), \
+                patch.object(self.watcher, "merge", merge), \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            with patch.object(pr_watch.time, "time", return_value=base_time + 61):
+                self.watcher.process("example/one", 7)
+            after_retry = self.watcher.state.get("example/one", 7)
+            self.assertEqual(publish.call_count, 1)
+            self.assertEqual(merge.call_count, 0)
+            self.assertEqual(after_retry.get("outcome") != "merged", True)
+            with patch.object(pr_watch.time, "time", return_value=base_time + 121):
+                self.watcher.process("example/one", 7)
+        review.assert_not_called()
+        self.assertEqual(publish.call_count, 1)
+        self.assertEqual(verify.call_count, 1)
+        self.assertEqual(success.call_count, 1)
+        self.assertEqual(merge.call_count, 1)
+        self.assertEqual(order, ["publish", "verify", "success", "merge"])
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["outcome"], "merged")
+        self.assertEqual(final["verification"], "passed")
+        self.assertTrue(final["review_posted"])
+        self.assertTrue(final["success_posted"])
+
+    def test_inherited_human_marker_cannot_override_automatic_p0_after_upgrade(self):
+        p0 = {"path": "x.py", "line": 3, "severity": "P0",
+              "summary": "breaks data", "suggestion": "repair it"}
+        comment = self.human_decision("commented", review_id=910)["review"]
+        auto_fingerprint = pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", [p0])
+        for migrated in (False, True):
+            with self.subTest(migrated=migrated):
+                record = {
+                    "head": SHA_A, "base": SHA_BASE,
+                    "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+                    "format": 1, "outcome": "reviewed", "semantic": "findings",
+                    "findings": [p0], "review_fingerprint": auto_fingerprint,
+                    "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+                    "semantic_source": "human", "human_review": comment,
+                    "verification": "passed",
+                    "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+                    "checks": [{"name": "privacy", "ok": True}],
+                    "review_posted": False, "success_posted": True,
+                    "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+                    "repair_rounds": 2,
+                    "publication_attempts": 1, "retry_after": 0,
+                    "failure": "comment backend unavailable",
+                }
+                self.assertTrue(pr_watch.has_inherited_human_source(record))
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                if migrated:
+                    digest, policy = self._guide_policy_digest()
+                    self.watcher.state.data["policy_migration"] = "review-policy-v2:" + digest
+                    self.watcher.state.data["review_guide_policy_migration"] = (
+                        "review-guide-policy-v%d:%s" % (pr_watch.REVIEW_GUIDE_POLICY_VERSION, digest))
+                    self.watcher.state.data["repository_policy"] = policy
+                    self.watcher.state.data["config_fingerprint"] = digest
+                    self.watcher.migrate_policy(digest)
+                    cleaned = self.watcher.state.get("example/one", 7)
+                    self.assertNotIn("semantic_source", cleaned)
+                    self.assertNotIn("human_review", cleaned)
+                    self.assertEqual(cleaned["semantic"], "findings")
+                    self.assertEqual(cleaned["findings"], [p0])
+                    self.assertEqual(cleaned["repair_rounds"], 2)
+                    self.assertFalse(cleaned["review_posted"])
+                self.enable_human_reviews()
+                approval = self.human_decision("approved", review_id=911)
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(pr_watch, "verify") as verify, \
+                        patch.object(self.watcher, "repair_findings", return_value=False) as repair, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                human.assert_not_called()
+                review.assert_not_called()
+                verify.assert_not_called()
+                merge.assert_not_called()
+                self.assertEqual(repair.call_count, 1)
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["semantic"], "findings")
+                self.assertEqual(final["findings"], [p0])
+                self.assertEqual(final["repair_rounds"], 2)
+                self.assertNotIn("semantic_source", final)
+                self.assertNotIn("human_review", final)
+                self.assertNotEqual(final["outcome"], "merged")
+
+    def test_semantic_rereview_watch_error_keeps_valid_merge_backoff(self):
+        future = time.time() + 300
+        old_fingerprint = pr_watch.fingerprint("example/one", 7, SHA_A, "semantic", [])
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "merge_failed", "semantic": "passed",
+            "findings": [], "review_fingerprint": old_fingerprint,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": True, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "blocking": False, "merge_verify_blocked": False,
+            "merge_attempts": 1, "merge_infra_attempts": 1,
+            "retry_after": future, "merge_retry_after": future,
+            "failure": "pre-merge verification infrastructure/timeout error",
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        attempts = []
+
+        def semantic(*args, **kwargs):
+            attempts.append(self.watcher.state.get("example/one", 7).get("merge_retry_after"))
+            if len(attempts) == 1:
+                raise pr_watch_common.WatchError("reviewer unavailable")
+            return []
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(pr_watch, "semantic_review", side_effect=semantic) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        self.assertEqual(review.call_count, 2)
+        self.assertEqual(len(attempts), 2)
+        self.assertGreater(attempts[1], time.time())
+        verify.assert_not_called()
+        merge.assert_not_called()
+        state = self.watcher.state.get("example/one", 7)
+        self.assertEqual(state["outcome"], "merge_failed")
+        self.assertGreater(state["merge_retry_after"], time.time())
+        self.assertGreater(state["retry_after"], time.time())
+        self.assertEqual(state["semantic"], "passed")
+
+    def test_pending_finding_publication_across_base_advance_uses_grouped_path(self):
+        finding = {"path": "x.py", "line": 2, "severity": "P2",
+                   "summary": "needs cleanup", "suggestion": "simplify"}
+        new_base = "d" * 40
+        review_fingerprint = pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, [finding])
+        credential = pr_watch.semantic_credential(SHA_A, SHA_BASE, "passed", [finding], review_fingerprint)
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "reviewed", "semantic": "passed",
+            "findings": [finding], "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": False, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "publication_attempts": 1, "retry_after": 0,
+            "failure": "comment backend unavailable",
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        published = []
+
+        def comment_findings(repo, number, pr_arg, findings_arg, inline=True):
+            published.append((pr_arg, findings_arg, inline))
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=new_base)), \
+                patch.object(self.watcher, "comment_findings", side_effect=comment_findings), \
+                patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]), \
+                patch.object(self.watcher, "merge", return_value=False), \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        self.assertEqual(len(published), 1)
+        pr_arg, findings_arg, inline = published[0]
+        self.assertFalse(inline)
+        self.assertEqual(findings_arg, [finding])
+        self.assertEqual(pr_arg.get("head"), SHA_A)
+        self.assertEqual(pr_arg.get("base"), SHA_BASE)
+        review.assert_called_once()
+
+    def test_dry_run_leftover_pending_finding_is_discovered_and_published(self):
+        finding = {"path": "x.py", "line": 2, "severity": "P2",
+                   "summary": "needs cleanup", "suggestion": "simplify"}
+        exit_3 = "pre-merge verification refused: merge-pr.sh exit 3"
+        review_fingerprint = pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, [finding])
+        credential = pr_watch.semantic_credential(SHA_A, SHA_BASE, "passed", [finding], review_fingerprint)
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "merge_failed", "semantic": "passed",
+            "findings": [finding], "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": False, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "blocking": True, "merge_verify_blocked": True,
+            "merge_attempts": 1, "merge_infra_attempts": 0, "retry_after": 0,
+            "failure": exit_3, "merge_failure": exit_3,
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        self.assertTrue(pr_watch.pending_finding_publication_due(record))
+        self.assertFalse(self.watcher.unchanged_head_complete_or_waiting(
+            "example/one", 7, SHA_A, current_base=SHA_BASE))
+        with patch.object(self.watcher, "live_base_sha", return_value=SHA_BASE), \
+                patch.object(pr_watch, "gh_json", return_value=[pr(isDraft=False)]), \
+                patch.object(self.watcher, "enqueue") as enqueue:
+            self.watcher.discover()
+        enqueue.assert_called_once_with("example/one", 7, SHA_A, "poll")
+        snapshot = pr()
+        publish = unittest.mock.Mock(return_value=None)
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
+                patch.object(self.watcher, "comment_findings", publish), \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "worktree") as worktree, \
+                patch.object(self.watcher, "merge", return_value=True) as merge:
+            self.watcher.process("example/one", 7)
+            self.watcher.process("example/one", 7)
+        publish.assert_called_once_with("example/one", 7, snapshot, [finding])
+        review.assert_not_called()
+        verify.assert_not_called()
+        worktree.assert_not_called()
+        merge.assert_not_called()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertTrue(final["review_posted"])
+        self.assertEqual(final["outcome"], "merge_failed")
+        self.assertTrue(final["blocking"])
+        self.assertEqual(final["failure"], exit_3)
+        self.assertTrue(self.watcher.unchanged_head_complete_or_waiting(
+            "example/one", 7, SHA_A, current_base=SHA_BASE))
+
+    def test_direct_merge_retry_checks_issue_link_before_success_review(self):
+        record = self._valid_guide_record()
+        record.update({"outcome": "merge_failed", "blocking": False,
+                       "merge_verify_blocked": False, "merge_attempts": 1,
+                       "merge_infra_attempts": 0, "retry_after": 0,
+                       "failure": "transient merge failure", "success_posted": False})
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        success = unittest.mock.Mock(return_value=None)
+        merge = unittest.mock.Mock(return_value=True)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(body="Summary only.")), \
+                patch.object(self.watcher, "success_review", success), \
+                patch.object(self.watcher, "merge", merge):
+            self.watcher.process("example/one", 7)
+        success.assert_not_called()
+        merge.assert_not_called()
+        failed = self.watcher.state.get("example/one", 7)
+        self.assertEqual(failed["outcome"], "merge_failed")
+        self.assertFalse(failed["success_posted"])
+        self.assertEqual(failed["failure"], "PR has no linked issue; not merged")
+        self.assertGreater(failed["retry_after"], time.time())
+        self.watcher.state.annotate("example/one", 7, retry_after=0)
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "success_review", success), \
+                patch.object(self.watcher, "merge", merge):
+            self.watcher.process("example/one", 7)
+        success.assert_called_once()
+        merge.assert_called_once()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertEqual(final["outcome"], "merged")
+        self.assertTrue(final["success_posted"])
+
+    def test_direct_merge_retry_success_publication_failure_backs_off(self):
+        base_time = time.time()
+        record = self._valid_guide_record()
+        record.update({"outcome": "merge_failed", "blocking": False,
+                       "merge_verify_blocked": False, "merge_attempts": 1,
+                       "merge_infra_attempts": 0,
+                       "retry_after": base_time + 30,
+                       "merge_retry_after": base_time + 30,
+                       "failure": "old merge refusal", "merge_failure": "old merge refusal",
+                       "success_posted": False})
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        success = unittest.mock.Mock(side_effect=pr_watch_common.WatchError("success review unavailable"))
+        merge = unittest.mock.Mock(return_value=True)
+        snapshot = pr()
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
+                patch.object(self.watcher, "success_review", success), \
+                patch.object(self.watcher, "merge", merge):
+            with patch.object(pr_watch.time, "time", return_value=base_time + 31):
+                self.watcher.process("example/one", 7)
+            failed = self.watcher.state.get("example/one", 7)
+            self.assertEqual(failed["outcome"], "merge_failed")
+            self.assertEqual(failed["failure"], "success review unavailable")
+            self.assertFalse(failed["success_posted"])
+            self.assertGreater(failed["retry_after"], base_time + 90)
+            self.assertEqual(failed["merge_retry_after"], failed["retry_after"])
+            self.assertEqual(failed["semantic"], "passed")
+            self.assertTrue(pr_watch.guide_evidence_current(failed))
+            self.assertEqual(failed["verification"], "passed")
+            after_first = failed["retry_after"]
+            for offset in (32, 33):
+                with patch.object(pr_watch.time, "time", return_value=base_time + offset):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(self.watcher.state.get("example/one", 7)["retry_after"], after_first)
+        self.assertEqual(success.call_count, 1)
+        merge.assert_not_called()
+
+    def test_cross_base_grouped_publication_failure_backs_off_without_review_or_merge(self):
+        finding = {"path": "x.py", "line": 2, "severity": "P2",
+                   "summary": "needs cleanup", "suggestion": "simplify"}
+        new_base = "d" * 40
+        review_fingerprint = pr_watch.semantic_review_fingerprint("example/one", 7, SHA_A, [finding])
+        credential = pr_watch.semantic_credential(SHA_A, SHA_BASE, "passed", [finding], review_fingerprint)
+        record = {
+            "head": SHA_A, "base": SHA_BASE,
+            "evidence_key": "example/one#7@" + SHA_BASE + ".." + SHA_A,
+            "format": 1, "outcome": "reviewed", "semantic": "passed",
+            "findings": [finding], "review_fingerprint": review_fingerprint,
+            "semantic_credential": credential,
+            "review_guide_policy": pr_watch.REVIEW_GUIDE_POLICY_VERSION,
+            "blocking_policy": pr_watch.BLOCKING_POLICY_VERSION,
+            "verification": "passed",
+            "verification_policy": pr_watch.VERIFICATION_POLICY_VERSION,
+            "checks": [{"name": "privacy", "ok": True}],
+            "review_posted": False, "success_posted": True,
+            "review_policy": pr_watch.REVIEW_POLICY_VERSION,
+            "publication_attempts": 1, "retry_after": 0,
+            "failure": "old A failure",
+        }
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        base_time = time.time()
+        publish = unittest.mock.Mock(side_effect=[
+            pr_watch_common.WatchError("grouped publication one"),
+            pr_watch_common.WatchError("grouped publication two"),
+        ])
+        review = unittest.mock.Mock()
+        verify = unittest.mock.Mock()
+        merge = unittest.mock.Mock()
+        worktree = unittest.mock.Mock()
+        snapshot = pr(baseRefOid=new_base)
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
+                patch.object(self.watcher, "comment_findings", publish), \
+                patch.object(pr_watch, "semantic_review", review), \
+                patch.object(pr_watch, "verify", verify), \
+                patch.object(self.watcher, "merge", merge), \
+                patch.object(self.watcher, "worktree", worktree), \
+                patch.object(self.watcher, "remove_worktree"):
+            with patch.object(pr_watch.time, "time", return_value=base_time + 1):
+                self.watcher.process("example/one", 7)
+            first = self.watcher.state.get("example/one", 7)
+            self.assertEqual(publish.call_count, 1)
+            self.assertEqual(first["publication_attempts"], 2)
+            self.assertEqual(first["failure"], "grouped publication one")
+            self.assertGreater(first["retry_after"], base_time + 1)
+            first_retry = first["retry_after"]
+            self.assertEqual(first["head"], SHA_A)
+            self.assertEqual(first["base"], SHA_BASE)
+            self.assertEqual(first["evidence_key"], "example/one#7@" + SHA_BASE + ".." + SHA_A)
+            self.assertEqual(first["findings"], [finding])
+            self.assertTrue(pr_watch.guide_evidence_current(first))
+            self.assertEqual(first["outcome"], "reviewed")
+            self.watcher.repositories["example/one"]["close_stale"] = True
+            with patch.object(self.watcher, "mark_and_close_stale", return_value=False):
+                with patch.object(pr_watch.time, "time", return_value=base_time + 2):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(publish.call_count, 1)
+                unchanged = self.watcher.state.get("example/one", 7)
+                self.assertEqual(unchanged["publication_attempts"], 2)
+                self.assertEqual(unchanged["retry_after"], first_retry)
+                with patch.object(pr_watch.time, "time", return_value=first_retry + 1):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(publish.call_count, 2)
+                second = self.watcher.state.get("example/one", 7)
+                self.assertEqual(second["publication_attempts"], 3)
+                self.assertEqual(second["failure"], "grouped publication two")
+                self.assertGreater(second["retry_after"], first_retry)
+                with patch.object(pr_watch.time, "time", return_value=first_retry + 2):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(publish.call_count, 2)
+        review.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        worktree.assert_not_called()
+
+
+    def _ai_p1_failed_pending_record(self, base=SHA_BASE):
+        """Persist the real double-data state after the first AI P1 publication fails."""
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=base)), \
+                patch.object(pr_watch, "semantic_review", return_value=[p1]) as review, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=pr_watch_common.WatchError("github down")) as publish, \
+                patch.object(self.watcher, "merge") as merge:
+            self.watcher.process("example/one", 7)
+        record = self.watcher.state.get("example/one", 7)
+        self.assertEqual(record["semantic"], "findings")
+        self.assertEqual(record["findings"], [p1])
+        self.assertEqual(record["pending_findings"], [p1])
+        self.assertEqual(record["pending_publication_head"], SHA_A)
+        self.assertEqual(record["pending_publication_base"], base)
+        self.assertTrue(record["pending_publication_retry_after"] > time.time())
+        review.assert_called_once()
+        publish.assert_called_once()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        return p1, record
+
+    def test_real_ai_p1_pending_approval_exempts_inline_and_grouped_and_revokes_to_repair(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        new_base = "d" * 40
+        for label, base_advance in (("same-head", False), ("base-advance", True)):
+            with self.subTest(branch=label):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                self.watcher.repositories["example/one"]["respect_human_reviews"] = False
+                self._ai_p1_failed_pending_record()
+                self.enable_human_reviews()
+                current_base = new_base if base_advance else SHA_BASE
+                approval = self.human_decision("approved", review_id=970)
+                with patch.object(pr_watch.time, "time", return_value=time.time() + 3600), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=current_base)), \
+                        patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                        patch.object(self.watcher, "comment_findings") as publish, \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(self.watcher, "repair_findings") as repair, \
+                        patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                        patch.object(self.watcher, "merge", return_value=False) as merge, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                publish.assert_not_called()
+                review.assert_not_called()
+                repair.assert_not_called()
+                verify.assert_called_once()
+                merge.assert_called_once()
+                self.assertEqual(human.call_count, 2)
+                approved = self.watcher.state.get("example/one", 7)
+                self.assertEqual(approved["semantic_source"], "human")
+                self.assertEqual(approved["pending_findings"], [p1])
+                self.assertEqual(approved["pending_publication_head"], SHA_A)
+                self.assertEqual(approved["pending_publication_base"], SHA_BASE)
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(approved, SHA_A), [p1])
+
+                calls = []
+                def publish_due(repo, number, pending_pr, findings, inline=True):
+                    calls.append((pending_pr.get("headRefOid") or pending_pr.get("head"), inline, list(findings)))
+                    self.watcher.record_review_publication(repo, number, pending_pr, findings, True)
+                    return list(findings)
+
+                with patch.object(pr_watch.time, "time", return_value=time.time() + 7200), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr(baseRefOid=current_base)), \
+                        patch.object(self.watcher, "human_review_decision",
+                                     return_value=self.human_decision("none")) as human2, \
+                        patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish2, \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review2, \
+                        patch.object(self.watcher, "repair_findings", return_value=False) as repair2, \
+                        patch.object(pr_watch, "verify") as verify2, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge2, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                human2.assert_called_once()
+                publish2.assert_called_once()
+                self.assertEqual(calls, [(SHA_A, not base_advance, [p1])])
+                review2.assert_called_once()
+                repair2.assert_called_once()
+                self.assertEqual(repair2.call_args.args[3], [p1])
+                verify2.assert_not_called()
+                merge2.assert_not_called()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("pending_findings", final)
+                self.assertNotIn("semantic_source", final)
+                self.assertEqual(final["semantic"], "findings")
+                self.assertEqual(final["findings"], [p1])
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+
+    def test_human_approval_reclassified_inside_merge_lock_aborts_on_withdrawal_or_read_failure(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        for label, second in (("withdrawn", self.human_decision("none")),
+                              ("offline", pr_watch_common.WatchError("offline"))):
+            with self.subTest(case=label):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                self.watcher.repositories["example/one"]["respect_human_reviews"] = False
+                _, recorded = self._ai_p1_failed_pending_record()
+                original_pending_retry = recorded["pending_publication_retry_after"]
+                self.enable_human_reviews()
+                events = []
+                approval = self.human_decision("approved", review_id=971)
+                decisions = [approval]
+                if isinstance(second, Exception):
+                    decisions.append(second)
+                else:
+                    decisions.append(second)
+                def next_decision(*args, **kwargs):
+                    events.append("human")
+                    value = decisions.pop(0)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+
+                def run_verify(*args, **kwargs):
+                    events.append("verify")
+                    return [{"name": "privacy", "ok": True}]
+
+                def run_merge(*args, **kwargs):
+                    events.append("merge")
+                    return True
+
+                with patch.object(pr_watch.time, "time", return_value=time.time() + 3600), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision", side_effect=next_decision) as human, \
+                        patch.object(self.watcher, "comment_findings") as publish, \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(self.watcher, "repair_findings") as repair, \
+                        patch.object(pr_watch, "verify", side_effect=run_verify) as verify, \
+                        patch.object(self.watcher, "merge", side_effect=run_merge) as merge, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(human.call_count, 2)
+                self.assertEqual(events, ["human", "verify", "human"])
+                verify.assert_called_once()
+                merge.assert_not_called()
+                publish.assert_not_called()
+                review.assert_not_called()
+                repair.assert_not_called()
+                blocked = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("semantic_source", blocked)
+                self.assertNotIn("human_review", blocked)
+                self.assertEqual(blocked["pending_findings"], [p1])
+                self.assertEqual(blocked["pending_publication_retry_after"], original_pending_retry)
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(blocked, SHA_A), [p1])
+                if label == "offline":
+                    self.assertTrue(blocked["retry_after"] > time.time())
+                    self.assertIn("offline", blocked["failure"])
+                else:
+                    self.assertEqual(blocked["outcome"], "reviewing")
+                self.assertEqual(blocked["verification"], "passed")
+
+                # Recovery after revocation/backoff restores publication and bounded repair.
+                calls = []
+                def publish_due(repo, number, pending_pr, findings, inline=True):
+                    calls.append((pending_pr.get("headRefOid") or pending_pr.get("head"), inline, list(findings)))
+                    return list(findings)
+
+                with patch.object(pr_watch.time, "time", return_value=time.time() + 7200), \
+                        patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                        patch.object(self.watcher, "human_review_decision",
+                                     return_value=self.human_decision("none")) as human2, \
+                        patch.object(self.watcher, "comment_findings", side_effect=publish_due) as publish2, \
+                        patch.object(pr_watch, "semantic_review", return_value=[]) as review2, \
+                        patch.object(self.watcher, "repair_findings", return_value=False) as repair2, \
+                        patch.object(pr_watch, "verify") as verify2, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge2, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                publish2.assert_called_once()
+                self.assertEqual(calls, [(SHA_A, True, [p1])])
+                review2.assert_called_once()
+                repair2.assert_called_once()
+                self.assertEqual(repair2.call_args.args[3], [p1])
+                verify2.assert_not_called()
+                merge2.assert_not_called()
+                recovered = self.watcher.state.get("example/one", 7)
+                self.assertNotIn("pending_findings", recovered)
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(recovered, SHA_A), [p1])
+
+    def test_repair_rounds_survive_cross_head_approval_and_revoke(self):
+        self.enable_human_reviews()
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        approval = self.human_decision("approved", review_id=972, head=SHA_B)
+        record = self._valid_guide_record(head=SHA_A)
+        record.update({
+            "outcome": "reviewed", "repair_rounds": pr_watch.REPAIR_LIMIT,
+            "pending_findings": [p1], "pending_publication_head": SHA_A,
+            "pending_publication_base": SHA_BASE, "pending_publication_attempts": 1,
+            "pending_publication_retry_after": 0,
+        })
+        self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "human_review_decision", return_value=approval), \
+                patch.object(self.watcher, "comment_findings", side_effect=lambda repo, number, snapshot_arg, findings, inline=True: list(findings)), \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(pr_watch, "verify", return_value=[{"name": "privacy", "ok": True}]), \
+                patch.object(self.watcher, "merge", return_value=False) as merge, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        review.assert_not_called()
+        merge.assert_called_once()
+        rebound = self.watcher.state.get("example/one", 7)
+        self.assertEqual(rebound["head"], SHA_B)
+        self.assertEqual(rebound["repair_rounds"], pr_watch.REPAIR_LIMIT)
+        self.assertEqual(rebound["semantic_source"], "human")
+
+        with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                patch.object(self.watcher, "human_review_decision",
+                             return_value=self.human_decision("none")), \
+                patch.object(self.watcher, "comment_findings",
+                             side_effect=lambda repo, number, snapshot_arg, findings, inline=True: list(findings)), \
+                patch.object(pr_watch, "semantic_review", return_value=[p1]) as review2, \
+                patch.object(pr_watch_repair, "repair_with_model") as worker, \
+                patch.object(pr_watch, "verify") as verify2, \
+                patch.object(self.watcher, "merge", return_value=True) as merge2, \
+                patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                patch.object(self.watcher, "remove_worktree"):
+            self.watcher.process("example/one", 7)
+        review2.assert_called_once()
+        worker.assert_not_called()
+        verify2.assert_not_called()
+        merge2.assert_not_called()
+        exhausted = self.watcher.state.get("example/one", 7)
+        self.assertEqual(exhausted["repair_rounds"], pr_watch.REPAIR_LIMIT)
+        self.assertEqual(exhausted["outcome"], "repair_exhausted")
+        self.assertTrue(exhausted["repair_exhausted"])
+
+    def test_old_head_grouped_pending_retry_or_failure_never_blocks_approved_head(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        future = time.time() + 600
+        for case in ("not-due", "publish-failure"):
+            with self.subTest(case=case):
+                self.watcher.state.data["prs"] = {}
+                self.watcher.state.data["finding_publications"] = {}
+                self.watcher.repositories["example/one"]["respect_human_reviews"] = True
+                approval = self.human_decision("approved", review_id=973, head=SHA_B)
+                record = self._valid_guide_record(head=SHA_B)
+                for field in ("verification", "verification_policy", "checks"):
+                    record.pop(field, None)
+                record.update({
+                    "outcome": "reviewed", "semantic": "passed", "findings": [],
+                    "semantic_source": "human", "human_review": approval["review"],
+                    "review_fingerprint": None, "review_posted": True, "success_posted": True,
+                    "pending_findings": [p1], "pending_publication_head": SHA_A,
+                    "pending_publication_base": SHA_BASE,
+                    "pending_publication_attempts": 2 if case == "not-due" else 1,
+                    "pending_publication_retry_after": future if case == "not-due" else 0,
+                })
+                self.watcher.state.data["prs"] = {"example/one#7": json.loads(json.dumps(record))}
+                publish_effect = (pr_watch_common.WatchError("github down")
+                                  if case == "publish-failure" else None)
+                publish_patch = (patch.object(self.watcher, "comment_findings", side_effect=publish_effect)
+                                 if publish_effect is not None
+                                 else patch.object(self.watcher, "comment_findings"))
+                with patch.object(pr_watch, "pr_snapshot", return_value=pr(head=SHA_B)), \
+                        patch.object(self.watcher, "human_review_decision", return_value=approval) as human, \
+                        publish_patch as publish, \
+                        patch.object(pr_watch, "semantic_review") as review, \
+                        patch.object(self.watcher, "repair_findings") as repair, \
+                        patch.object(pr_watch, "verify",
+                                     return_value=[{"name": "privacy", "ok": True}]) as verify, \
+                        patch.object(self.watcher, "merge", return_value=True) as merge, \
+                        patch.object(self.watcher, "worktree", return_value=self.root / "checkout"), \
+                        patch.object(self.watcher, "remove_worktree"):
+                    self.watcher.process("example/one", 7)
+                self.assertEqual(human.call_count, 2)
+                verify.assert_called_once()
+                merge.assert_called_once()
+                review.assert_not_called()
+                repair.assert_not_called()
+                final = self.watcher.state.get("example/one", 7)
+                self.assertEqual(final["head"], SHA_B)
+                self.assertEqual(final["outcome"], "merged")
+                self.assertIn(final.get("retry_after"), (None, 0))
+                self.assertIsNone(final.get("failure"))
+                self.assertEqual(final["pending_findings"], [p1])
+                self.assertEqual(final["pending_publication_head"], SHA_A)
+                self.assertEqual(final["pending_publication_base"], SHA_BASE)
+                if case == "not-due":
+                    publish.assert_not_called()
+                    self.assertEqual(final["pending_publication_attempts"], 2)
+                    self.assertEqual(final["pending_publication_retry_after"], future)
+                else:
+                    publish.assert_called_once()
+                    self.assertFalse(publish.call_args.kwargs.get("inline", True))
+                    self.assertEqual(final["pending_publication_attempts"], 2)
+                    self.assertTrue(final["pending_publication_retry_after"] > time.time())
+                self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_B), [])
+
+    def test_pending_human_read_offline_backs_off_without_losing_pending_work(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        _, recorded = self._ai_p1_failed_pending_record()
+        original_pending_retry = recorded["pending_publication_retry_after"]
+        self.enable_human_reviews()
+        now = time.time() + 3600
+        with patch.object(pr_watch.time, "time", return_value=now), \
+                patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+                patch.object(self.watcher, "human_review_decision",
+                             side_effect=pr_watch_common.WatchError("offline")) as human, \
+                patch.object(self.watcher, "comment_findings") as publish, \
+                patch.object(pr_watch, "semantic_review") as review, \
+                patch.object(self.watcher, "repair_findings") as repair, \
+                patch.object(pr_watch, "verify") as verify, \
+                patch.object(self.watcher, "merge", return_value=True) as merge, \
+                patch.object(self.watcher, "worktree") as worktree:
+            self.watcher.process("example/one", 7)
+        human.assert_called_once()
+        publish.assert_not_called()
+        review.assert_not_called()
+        repair.assert_not_called()
+        verify.assert_not_called()
+        merge.assert_not_called()
+        worktree.assert_not_called()
+        final = self.watcher.state.get("example/one", 7)
+        self.assertTrue(final["retry_after"] > now)
+        self.assertIn("offline", final["failure"])
+        self.assertEqual(final["outcome"], "retry")
+        self.assertEqual(final["pending_findings"], [p1])
+        self.assertEqual(final["pending_publication_head"], SHA_A)
+        self.assertEqual(final["pending_publication_retry_after"], original_pending_retry)
+        self.assertEqual(pr_watch.unresolved_blocking_findings_for_head(final, SHA_A), [p1])
+
+    def test_malformed_unresolved_ledgers_are_sanitized_and_paused_per_pr(self):
+        p1 = {"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix"}
+        bad_finding = {"path": [], "line": 2, "severity": "P1", "summary": "bad path", "suggestion": "fix"}
+        variants = [
+            ("non-list-head", {SHA_A: 1}, []),
+            ("mixed-list", {SHA_A: [p1, None]}, [p1]),
+            ("unhashable-path", {SHA_A: [bad_finding]}, []),
+            ("bad-active-view", {SHA_A: [p1]}, [bad_finding]),
+        ]
+        for mode in ("migration", "direct-process"):
+            for name, by_head, valid_expected in variants:
+                with self.subTest(mode=mode, variant=name):
+                    self.watcher.state.data["prs"] = {}
+                    self.watcher.state.data["finding_publications"] = {}
+                    damaged = self._valid_guide_record()
+                    damaged.update({"outcome": "reviewed"})
+                    damaged[pr_watch.UNRESOLVED_BY_HEAD_FIELD] = json.loads(json.dumps(by_head))
+                    if name == "bad-active-view":
+                        damaged["unresolved_blocking_findings"] = json.loads(json.dumps(valid_expected))
+                        # Active entries alone are valid P1 here; make the head ledger valid and
+                        # corrupt the active view with a second entry instead.
+                        damaged[pr_watch.UNRESOLVED_BY_HEAD_FIELD] = {SHA_A: [p1]}
+                        damaged["unresolved_blocking_findings"] = [p1, bad_finding]
+                        valid_expected = [p1]
+                    normal = self._valid_guide_record(number=8)
+                    normal.update({"outcome": "reviewing", "semantic": None})
+                    normal["unresolved_blocking_by_head"] = {SHA_B: [p1]}
+                    self.watcher.state.data["prs"] = {
+                        "example/one#7": damaged,
+                        "example/one#8": normal,
+                    }
+                    if mode == "migration":
+                        self.watcher.migrate_policy("malformed-ledger-" + name)
+                        normal_after = self.watcher.state.data["prs"]["example/one#8"]
+                        self.assertNotIn("state_corruption", normal_after)
+                        self.assertEqual(
+                            pr_watch.unresolved_blocking_findings_for_head(normal_after, SHA_B), [p1])
+                    with patch.object(pr_watch, "pr_snapshot",
+                                      side_effect=lambda repo, number: pr(number=number)), \
+                            patch.object(pr_watch, "semantic_review", return_value=[]) as review, \
+                            patch.object(pr_watch, "verify") as verify, \
+                            patch.object(self.watcher, "comment_findings") as publish, \
+                            patch.object(self.watcher, "worktree") as worktree, \
+                            patch.object(self.watcher, "merge", return_value=True) as merge:
+                        self.watcher.process("example/one", 7)
+                        if mode == "direct-process":
+                            self.watcher.process("example/one", 8)
+                    damaged_after = self.watcher.state.get("example/one", 7)
+                    self.assertTrue(damaged_after.get("state_corruption"))
+                    self.assertEqual(damaged_after.get("outcome"), "reviewed")
+                    self.assertEqual(
+                        pr_watch.unresolved_blocking_findings_for_head(damaged_after, SHA_A), valid_expected)
+                    if mode == "direct-process":
+                        self.assertEqual(merge.call_count, 1)
+                        self.assertEqual(merge.call_args.args[1]["number"], 8)
+                    else:
+                        merge.assert_not_called()
+                    if mode == "migration":
+                        review.assert_not_called()
+                        worktree.assert_not_called()
+                    else:
+                        self.assertEqual(review.call_count, 1)
+                        self.assertTrue(all(call.args[1] == 8 for call in worktree.call_args_list))
+                    verify.assert_not_called()
+                    publish.assert_not_called()
+
 class ReviewTests(unittest.TestCase):
     def test_schema_and_changed_line_validation(self):
         envelope = {"subtype": "success", "is_error": False, "permission_denials": [],
                     "structured_output": {"findings": [{"path": "a.py", "line": 2, "severity": "P1",
-                                                        "summary": "wrong", "suggestion": "fix"}]}}
+                                                        "category": "code", "summary": "wrong", "suggestion": "fix"}]}}
         self.assertEqual(len(pr_watch_review.parse_result(json.dumps(envelope), {"a.py": {2}})), 1)
         for anchors in ({"a.py": {1}}, {"other.py": {2}}):
             with self.assertRaises(pr_watch_common.WatchError):
@@ -4211,7 +7671,7 @@ class ReviewTests(unittest.TestCase):
         # final array element is the result envelope the parser understands.
         envelope = {"subtype": "success", "is_error": False, "permission_denials": [],
                     "structured_output": {"findings": [{"path": "a.py", "line": 2, "severity": "P1",
-                                                        "summary": "wrong", "suggestion": "fix"}]}}
+                                                        "category": "code", "summary": "wrong", "suggestion": "fix"}]}}
         verbose_array = json.dumps([
             {"type": "system", "message": {"role": "system"}},
             {"type": "assistant", "message": {"role": "assistant", "content": []}},
@@ -4237,9 +7697,13 @@ class ReviewTests(unittest.TestCase):
             return completed
 
         diff = "@@ -1 +1 @@\n-old\n+new\n"
-        with mock.patch.object(pr_watch_review, "checked", side_effect=lambda *a, **k: diff if "diff" in a[0] else "x"), \
+        empty_index = pr_watch_review.ReviewIndex()
+        with mock.patch.object(pr_watch_review, "_checked_git", side_effect=lambda *a, **k: diff if "diff" in a[0] else "x"), \
+                mock.patch.object(pr_watch_review, "changed_paths", return_value=["a.py"]), \
                 mock.patch.object(pr_watch_review, "changed_lines", return_value={"a.py": {2}}), \
-                mock.patch.object(pr_watch_review, "split_diff", return_value=["chunk"]), \
+                mock.patch.object(pr_watch_review, "split_diff_with_paths",
+                                  return_value=[("chunk", ("a.py",))]), \
+                mock.patch.object(pr_watch_review, "build_review_index", return_value=empty_index), \
                 mock.patch.object(pr_watch_review, "run", side_effect=fake_run):
             pr_watch_review.review("o/r", pr(), "/tmp/wt", {"command": "claude"})
         self.assertTrue(captured)
@@ -4779,6 +8243,7 @@ class PrepareWorktreeTests(unittest.TestCase):
         self.assertEqual(current["merge_infra_attempts"], 3)
         self.assertEqual(len(comments), 1)
         self.assertIn("command timed out after 1380s", comments[0])
+
 
 
 if __name__ == "__main__":

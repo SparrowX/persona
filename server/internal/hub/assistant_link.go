@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/hub/routeowner"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -64,10 +65,23 @@ type assistantState struct {
 // delay of the hub's own finished push (tests shorten it).
 var taskSettleDelay = func(c NotifyConfig) time.Duration { return c.doneDelay() }
 
+// authorizeProjectTodo asks the managers whose ptc_ credential tok is (httpauth/ptc.go); the verdict's manager decides.
+func (h *Hub) authorizeProjectTodo(ctx context.Context, tok string) (principal, bool, error) {
+	v, id, err := httpauth.PTCAsk(ctx, tok, h.listManagers, h.busConnOf, func(err error) bool { return errors.Is(err, errBusOffline) })
+	if v == nil {
+		return principal{}, false, err
+	}
+	return principal{ID: "ptc:" + string(v.CredentialID), Name: "project-todo", Role: httpauth.PTCRole, Manager: id, ptc: v}, true, nil
+}
+
 // assistantRoutesRelayed relays the apps' requests on the assistant's routes to it (http.request, forwardHTTP: the
 // caller's role goes with them); while it is not connected they are answered 503 assistant_offline.
 func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range assistantwire.Routes {
+		if httpauth.PTCRouteAllowed(pattern) { // an integration route: a ptc_ principal, to the manager that vouched for it
+			api.HandleFunc(pattern, httpauth.PTCOnly(func(r *http.Request) (string, bool) { p := principalOf(r.Context()); return p.Manager, p.ptc != nil }, h.forwardHTTP))
+			continue
+		}
 		switch pattern {
 		case assistantwire.RouteHealthCatalogMedia:
 			api.HandleFunc(pattern, h.forwardHealthCatalogMedia)
@@ -223,14 +237,9 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 // storedTerminalTexts are the assistant's routes that keep text it later puts in an agent's prompt (a todo, its
 // decisions, a knowledge-base entry): an extension's token may not send terminal control characters on them either.
 var storedTerminalTexts = []string{
-	"POST /api/v1/todos",
-	"PATCH /api/v1/todos/{id}",
-	"POST /api/v1/todos/{id}/decisions",
-	assistantwire.RouteTaskCreate,
-	assistantwire.RouteTaskEdit,
-	assistantwire.RouteTaskRecordDecision,
-	"PUT /api/v1/kb/{kind}/{id}",
-	"PUT /api/v1/kb/docs/{id}/content",
+	"POST /api/v1/todos", "PATCH /api/v1/todos/{id}", "POST /api/v1/todos/{id}/decisions", assistantwire.RouteTodoCancel,
+	assistantwire.RouteTaskCreate, assistantwire.RouteTaskEdit, assistantwire.RouteTaskCancel, assistantwire.RouteTaskRecordDecision,
+	"PUT /api/v1/kb/{kind}/{id}", "PUT /api/v1/kb/docs/{id}/content",
 }
 
 // Bind the receipt and the relay to the same manager. A replacement connection must advertise its own
@@ -324,7 +333,7 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	// machine's archived rows apart from its list (fleet.archived, fleet_link.go). TodoAnswerDelivery: it settles the
 	// receipts of recorded answers (todo.answer_delivery, todo_receipts.go).
 	out := assistantwire.Hello{Locale: string(h.userLang()), SecretHandoffGate: true, ArchivedApart: true, ApprovalMirrors: true,
-		SessionsPatch: proto.DecodeChangedSessions, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true,
+		SessionsPatch: proto.DecodeChangedSessions, TodosTold: proto.DecodeChangedSessions, ContextViewPush: true, QuestionBodyPush: true, TodoAnswerDelivery: true,
 		ModelOverrideWrites: true, ModelSwitchAll: true, NotifyOccurrences: true, UnverifiedP0Held: true}
 	if m, ok := h.mutesEvent(); ok { // the hub's mutes, before the manager pushes anything (fleet_link.go)
 		out.Mutes = m.Mutes

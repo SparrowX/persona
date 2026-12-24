@@ -2,7 +2,6 @@ import { Suspense, useId, useState, type ReactNode } from "react";
 import { lazyPage } from "../../lib/lazy-page";
 import { formatDate, t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { waitSummary } from "../../lib/state-label-more";
 import { parseTodoWaitPRBlocker } from "../../lib/todo-wait-wire";
 import { taskWait } from "../../lib/task-wait-info";
 import { useFeed } from "../../lib/feed";
@@ -15,6 +14,7 @@ import { href, onLinkClick } from "../../lib/router";
 import type { PRFacts, Todo } from "../../lib/todos";
 import { Button, copyText, cx, Dialog, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { taskStoryResume } from "../../lib/task-story";
 import { taskNowLook } from "./TaskRows";
 import { useTaskNow } from "./Tasks";
 
@@ -129,17 +129,7 @@ function RecordedWaitInfo({ todo, merges: legacyMerges, expanded }: { todo: Todo
   const handoff = info.handoff;
   // the same manager's: another one may have a task of this id
   const route = handoff && { name: "todos", id: handoff.todo_id, manager: todo.manager } as const;
-  const summaryText = todo.wait != null
-    ? waitSummary(todo.wait, now)
-    : info.kind === "legacy"
-      ? (info.target ? waitSummary({ kind: "parked", waiting_on: info.target }, now) : info.reason?.trim() || t("task-wait.kind_legacy"))
-      : waitSummary({
-        kind: info.kind,
-        waiting_on: info.target,
-        reason: info.reason,
-        wake_at: info.wakeAt !== undefined ? new Date(info.wakeAt).toISOString() : undefined,
-        until: info.until !== undefined ? new Date(info.until).toISOString() : undefined,
-      }, now);
+  const summaryText = taskStoryResume(todo, now, merges)?.text ?? t("task-wait.target_unknown");
   const targetLine = route ? tRich("task-wait.summary_todo_handoff", {
     target: <a data-wait-target href={href(route)} title={isExpanded ? undefined : handoff?.title || target} className={cx("touch-hit text-accent-ink hover:underline", !isExpanded && "inline-flex min-w-0 max-w-full")}
       onClick={(event) => { event.stopPropagation(); onLinkClick(event, route); }}>

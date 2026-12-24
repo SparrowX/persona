@@ -28,6 +28,7 @@ import { forgetModuleSwitches, MODULE_SWITCH_KEY } from "../../core/module-switc
 import { initI18n, setLanguagePreference } from "../../i18n";
 import { setAssistantTokenSpeedShown } from "../../lib/assistant-token-speed";
 import { loadPages } from "../../lib/lazy-page";
+import { setLook } from "../../lib/looks";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { getConfigured, isShortcutsHeld } from "../../lib/shortcuts";
 import { clearBinding, resetAllBindings } from "../../lib/shortcuts-edit";
@@ -1018,5 +1019,86 @@ describe("Settings v2 shell behavior", () => {
     expect(readSettingsFocusMode()).toBe(false);
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
     expect(host.querySelector("[data-settings-focus-mode-toggle]")).toBeNull();
+  });
+
+  it("shows only common categories in short mode, keeps search and active category, and resets expansion when toggled (#16898)", async () => {
+    setLook("settings_view", "short");
+    history.replaceState(null, "", "/settings?tab=general");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const visibleTabs = () =>
+      [...host.querySelectorAll<HTMLButtonElement>("[data-settings-v2-tab]")].map((b) => b.dataset.settingsV2Tab);
+
+    expect(visibleTabs()).toEqual(["general", "assistant", "models", "agents", "integrations", "hub"]);
+    const moreBtn = host.querySelector<HTMLButtonElement>("[data-settings-more]");
+    expect(moreBtn).not.toBeNull();
+    expect(moreBtn!.textContent).toContain("More settings");
+    expect(moreBtn!.textContent).toContain(String(V2_CATEGORIES.length - 6));
+
+    // Search still finds categories collapsed under More settings.
+    const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "Labs");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(host.querySelector('[data-settings-v2-tab="labs"]')).not.toBeNull();
+
+    // Picking a collapsed category keeps it visible in the short sidebar once search clears.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="labs"]')!.click());
+    await flush();
+    expect(visibleTabs()).toContain("labs");
+    expect(host.querySelector("[data-settings-more]")).not.toBeNull();
+
+    // Expanding More settings shows every category.
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-more]")!.click());
+    await flush();
+    expect(visibleTabs()).toHaveLength(V2_CATEGORIES.length);
+    expect(host.querySelector("[data-settings-more]")).toBeNull();
+
+    // Switching back to General, then toggling Default (full) -> short resets the expansion immediately without remount.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="general"]')!.click());
+    await flush();
+    await act(async () => setLook("settings_view", "full"));
+    await flush();
+    expect(visibleTabs()).toHaveLength(V2_CATEGORIES.length);
+    expect(host.querySelector("[data-settings-more]")).toBeNull();
+
+    await act(async () => setLook("settings_view", "short"));
+    await flush();
+    expect(visibleTabs()).toEqual(["general", "assistant", "models", "agents", "integrations", "hub"]);
+    expect(host.querySelector("[data-settings-more]")).not.toBeNull();
+  });
+
+  it("shows More settings on mobile category index in short mode and expands on tap (#16898)", async () => {
+    mediaState.phone = true;
+    setLook("settings_view", "short");
+    history.replaceState(null, "", "/settings");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const mobileList = host.querySelector("[data-settings-v2-mobile-list]")!;
+    expect(mobileList.textContent).toContain("More settings");
+    expect(mobileList.textContent).not.toContain("Labs");
+
+    const moreRow = [...mobileList.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("More settings"))!;
+    await act(async () => moreRow.click());
+    await flush();
+    expect(mobileList.textContent).toContain("Labs");
+    expect(mobileList.textContent).not.toContain("More settings");
   });
 });

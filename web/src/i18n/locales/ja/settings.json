@@ -237,5 +237,7 @@
   "cursor_default_permission_mode_title": "権限設定",
   "cursor_default_permission_mode_label": "デフォルトの権限モード",
   "cursor_default_permission_mode_hint": "権限モードを明示せずに新しい Cursor セッションを開始するときに適用されます。既存セッションは再開時に元のモードを維持します。",
-  "cursor_default_permission_mode_saved": "Cursor のデフォルト権限モードを保存しました"
+  "cursor_default_permission_mode_saved": "Cursor のデフォルト権限モードを保存しました",
+  "more_settings": "その他の設定",
+  "more_settings_hint_other": "ほかに {count} 個のカテゴリ"
 }

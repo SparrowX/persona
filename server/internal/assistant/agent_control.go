@@ -14,9 +14,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -83,58 +85,18 @@ func (s *Service) dedicatedTaskWorkspaceTodoScan(ctx context.Context, machineID,
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
 	}
-	todos := s.todosOf(ctx, "*")
+	todos := trackedTodoHeaders(&s.todos, nil)
 	if len(todos) == 0 {
 		return Todo{}, false, nil
 	}
-	effMachine := s.effectiveBoardMachine(machineID)
-	history := s.planHistoryOnce()
-	wantCwd := ""
-	var best Todo
-	bestFound := false
-	bestActive := false
-	var queryErr error
-	for _, t := range todos {
-		p, idx, err := s.currentPlanAssignmentIn(ctx, t, history)
-		if err != nil {
-			// errTaskNotInPlan is ordinary "no dedicated plan"; a real load failure makes ownership Unknown rather than Standalone.
-			if !errors.Is(err, errTaskNotInPlan) && queryErr == nil {
-				queryErr = err
-			}
-			continue
-		}
-		pt := p.Tasks[idx]
-		wsDir, dedicated := pt.dedicatedWorkspaceDir()
-		if !dedicated {
-			continue
-		}
-		if s.effectiveBoardMachine(pt.Machine) != effMachine {
-			continue
-		}
-		if dirKey == nil {
-			dirKey = s.taskDirKey(ctx, machineID)
-		}
-		if wantCwd == "" {
-			wantCwd = dirKey(cwd)
-			if wantCwd == "" {
-				return Todo{}, false, nil
-			}
-		}
-		if dirKey(wsDir) != wantCwd {
-			continue
-		}
-		active := t.DoneAt == nil || t.failedStart()
-		if !bestFound || (active && !bestActive) || (active == bestActive && t.UpdatedAt.After(best.UpdatedAt)) {
-			best = t
-			bestFound = true
-			bestActive = active
-		}
-	}
 	// A best match beats an unrelated candidate query error; the scan error matters only with no match.
-	if bestFound {
-		return best, true, nil
+	best, ok, queryErr := pickDedicatedWorkspaceTodo(ctx, s, todos, machineID, cwd, dirKey)
+	if ok {
+		if full, found, err := s.todo(ctx, best.ID); err == nil && found {
+			best = full
+		}
 	}
-	return best, bestFound, queryErr
+	return best, ok, queryErr
 }
 
 // sessionInOwnedTaskWorkspace reports whether an unlinked runtime session c is running inside a dedicated task
@@ -478,6 +440,7 @@ type adoptionOptions struct {
 	update, quiet bool
 	role          string
 	contract      *taskContract // set by agent_supervise, including when both options were omitted
+	recipient     *outboundonce.Recipient
 }
 
 // adoptAgentFor is adoptAgentAs with the todo's origin and supervisor kept separate (#5732). A side conversation
@@ -498,7 +461,15 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	s.adoptMu.Lock()
 	defer s.adoptMu.Unlock()
 	doneWhen, expect = cleanDoneWhen(doneWhen), max(0, min(expect, 24*60))
-	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
+	// A follow-up must not turn into a new assignment while waiting for approval or the lock.
+	if err := opts.recipient.Check(ctx, am, c); err != nil {
+		return Todo{}, false, err
+	}
+	t, open := s.openTodoOfAgent(am.ID, c.SessionID)
+	if err := opts.recipient.CheckTask(t.ID); err != nil {
+		return Todo{}, false, err
+	}
+	if open {
 		take := opts.govern && supervisorOf(t) != self
 		if take && !s.governsSpaceTask(ctx, self, t) {
 			return Todo{}, false, errors.New("the task is outside this supervisor's authority")
@@ -786,14 +757,14 @@ func (s *Service) adoptedTitle(ctx context.Context, c proto.Session, given, prom
 	return cutRunes(oneLine(cmp.Or(strings.TrimSpace(c.Title), agentLabel(c))), todoTitleMax(s.hello(ctx).Locale)), false
 }
 
-// handTask puts the agent under self's supervision for task before text is sent to it (adoptAgent): text is the new
-func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string) (*handedTask, error) {
+// handTask puts the agent under supervision for task before sending the new instructions.
+func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string, recipient *outboundonce.Recipient) (*handedTask, error) {
 	// Decided under adoptMu (adoptAgent): another hand-off may have put the agent on a task since sendTaskAllowed.
 	supervisor := s.settings(ctx).Main
 	if s.supervisionRoleOf(ctx, self).IsLeader() || s.liveSideSupervisor(ctx, self) && s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
 		supervisor = self
 	}
-	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{govern: true})
+	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{govern: true, recipient: recipient})
 	if err != nil {
 		return nil, fmt.Errorf("%w; nothing was sent", err)
 	}
@@ -942,6 +913,12 @@ func (s *Service) dropAdoption(ctx context.Context, id string, why error) {
 	if err := s.failTodo(ctx, id, i18n.T(s.lang(ctx), "assistant-tasks.adopt_failed", i18n.Args{"reason": why.Error()})); err != nil {
 		s.logf("adopt: close task %s: %v", id, err)
 	}
+}
+
+// The single-Agent handoff stops every active predecessor of a to-do. A batch selection authorizes moving only
+// the Agent named by that row, so a missing, closed or newly shared binding requires a fresh choice.
+func machineHandoffOwnsAgent(todo Todo, machine, session string) bool {
+	return dc.OwnsAgent(todo.DoneAt != nil, settledTodoView(todo).Agents(), machine, session)
 }
 
 // openTodoOfAgent is the open todo agent mid/sid is active on, whoever opened it (taskOf: only an assistant
@@ -1209,6 +1186,24 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	var doneWhen []string
+	if t.Supervision != nil {
+		doneWhen = t.Supervision.DoneWhen
+	}
+	reports, err := cleanCriterionReports(a.Criteria, doneWhen)
+	if err != nil {
+		return "", err
+	}
+	var findings []investigationFinding
+	if a.Findings != nil {
+		if len(*a.Findings) > 0 && (t.Supervision == nil || t.Supervision.Investigation == nil) {
+			return "", errors.New("report_to_supervisor findings require a task started with multi_issue_report: true")
+		}
+		findings, err = cleanInvestigationFindings(*a.Findings)
+		if err != nil {
+			return "", err
+		}
+	}
 	if a.Kind == upReportDone {
 		readonly, err := s.readonlyStage(ctx, t.ID)
 		if err != nil {
@@ -1245,17 +1240,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if a.Watch != nil {
 		return s.parkAgentWatch(ctx, t, machine, session, *a.Watch, text, now)
-	}
-	reports, err := cleanCriterionReports(a.Criteria, t.Supervision.DoneWhen)
-	if err != nil {
-		return "", err
-	}
-	var findings []investigationFinding
-	if a.Findings != nil {
-		findings, err = cleanInvestigationFindings(*a.Findings)
-		if err != nil {
-			return "", err
-		}
 	}
 	allowed, retryAfter := s.upReports.AllowRetry(machine, session, now, reportLimit, reportWindow)
 	if !allowed {
@@ -1676,16 +1660,4 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 	return true
 }
 
-// stoppedAgent: c is an agent that has stopped and is read-only (node stopped.go, #4754): its terminal engine keeps its
-func stoppedAgent(c proto.Session) bool {
-	if c.SourceKind == "codex_history" {
-		return c.Capabilities != nil && !c.Capabilities.Send && c.Capabilities.Read && c.Capabilities.Terminal && !c.IsSubagent
-	}
-	if c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted {
-		return false
-	}
-	if c.SourceKind == "" {
-		return c.Capabilities == nil || !c.Capabilities.Send
-	}
-	return false
-}
+func stoppedAgent(c proto.Session) bool { return outboundonce.StoppedAgent(c) }

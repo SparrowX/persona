@@ -14,20 +14,32 @@ import (
 // cancellation), covering legacy rows whose own cancelled_at marker was never stored.
 func Written(manager assistantwire.TaskManagerID, facts *todoview.Facts, cancelled bool, notes string) assistantwire.TaskWritten {
 	return assistantwire.TaskWritten{
-		ID:          assistantwire.TaskID(facts.ID),
-		Manager:     manager,
-		Title:       assistantwire.TaskTitle(facts.Title),
-		Notes:       notes,
-		CreatedAt:   utcTime(facts.CreatedAt),
-		UpdatedAt:   utcTime(facts.UpdatedAt),
-		DoneAt:      utcPtr(facts.DoneAt),
-		ReopenedAt:  utcPtr(facts.ReopenedAt),
-		SeenAt:      utcPtr(facts.SeenAt),
-		CancelledAt: utcPtr(cancelledAtValue(facts.CancelledAt, facts.DoneAt, cancelled)),
-		DueAt:       utcPtr(facts.DueAt),
-		Project:     facts.Project,
-		Priority:    priorityOf(facts.Priority),
-		Quiet:       facts.Quiet,
-		ExternalRun: ExternalRun(facts.ExternalRun),
+		ID:            assistantwire.TaskID(facts.ID),
+		Manager:       manager,
+		Title:         assistantwire.TaskTitle(facts.Title),
+		Notes:         notes,
+		CreatedAt:     utcTime(facts.CreatedAt),
+		UpdatedAt:     utcTime(facts.UpdatedAt),
+		DoneAt:        utcPtr(doneAtOf(facts, writtenPhase(facts, cancelled))),
+		ReopenedAt:    utcPtr(facts.ReopenedAt),
+		SeenAt:        utcPtr(facts.SeenAt),
+		CancelledAt:   utcPtr(cancelledAtValue(facts.CancelledAt, facts.DoneAt, cancelled)),
+		DueAt:         utcPtr(facts.DueAt),
+		Project:       facts.Project,
+		Priority:      priorityOf(facts.Priority),
+		Quiet:         facts.Quiet,
+		StateRevision: facts.StateRevision,
+		ExternalRun:   ExternalRun(facts.ExternalRun),
 	}
+}
+
+func writtenPhase(facts *todoview.Facts, cancelled bool) assistantwire.CoreTaskPhase {
+	if cancelled || facts.CancelledAt != nil || facts.Canonical != nil && facts.Canonical.Lifecycle == "cancelled" {
+		return assistantwire.CoreTaskPhaseCancelled
+	}
+	if facts.DoneAt != nil && facts.StartError == "" ||
+		facts.Canonical != nil && (facts.Canonical.Lifecycle == "closed" || facts.Canonical.Lifecycle == "delivered") {
+		return assistantwire.CoreTaskPhaseDone
+	}
+	return assistantwire.CoreTaskPhaseIdle
 }

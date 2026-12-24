@@ -147,85 +147,6 @@ requiring a separate owner retry when the check cannot confirm delivery. Discard
 already reached the chat stays there. Messages from a signed-out device can only be discarded. If a request's outcome
 is unclear, list the outbox again before trying an action. See [Messages to an Agent whose computer is away](../assistant/assistant.md#messages-to-an-agent-whose-computer-is-away-10661).
 
-## Team project documents pilot
-
-An operator can run `persona-projects` separately to hand a versioned text document to another project member. Build the pilot from source in the `server` directory with `go build -o persona-projects ./cmd/persona-projects`. Provision a dedicated PostgreSQL database and login that can create tables in it. Set `TEAM_PROJECT_DATABASE_URL` in the operator's environment to that database's connection URL. Use a TLS-verified database connection for a remote database.
-
-Run `./persona-projects serve -listen 127.0.0.1:18082` and keep it running. It accepts local connections. For remote members, put an HTTPS reverse proxy on the same host and give them the HTTPS URL. Configure the proxy to keep authorization headers and document bodies out of its logs.
-
-On the service host, grant each member their project role. The operator assigns stable project and member identifiers. Keep each member identifier bound to the same person so earlier authorship and approvals remain attributable. The first grant can use a new project identifier. Each command prints a secret for one member in one project. Deliver each secret privately to its owner. Granting the same member again rotates their token and sets their role. Use `./persona-projects revoke checkout product` to remove a grant.
-
-~~~sh
-umask 077
-./persona-projects grant checkout product writer > product.token
-./persona-projects grant checkout lead approver > lead.token
-./persona-projects grant checkout engineering reader > engineering.token
-~~~
-
-### Publish and review with the member CLI
-
-On each member's computer, set `TEAM_PROJECT_URL` to the project service URL and `TEAM_PROJECT_TOKEN_FILE` to the file containing that member's token. Use HTTPS for a remote service. For a single-host trial use `http://127.0.0.1:18082`. Each command also accepts `-url` and `-token-file`.
-
-1. The writer publishes the chosen UTF-8 file. Use expected version zero to create the document. To edit it, supply the current published version. The receipt identifies the new revision and its SHA-256.
-
-   ~~~sh
-   persona-projects publish -expected 0 -file refund.md checkout refund
-   ~~~
-
-2. The reviewer saves the numbered revision, then inspects the file. Reading succeeds only after the client verifies the identifier, revision and SHA-256. Standard output contains the exact bytes, including any final newline.
-
-   ~~~sh
-   persona-projects read -revision 1 checkout refund > review.md
-   ~~~
-
-3. After reviewing the text, calculate its digest and approve that version. The command checks the pinned revision against the supplied digest before submitting approval. If the author has already published a new head, review that version separately.
-
-   ~~~sh
-   digest=$(python3 -c 'import hashlib; print(hashlib.sha256(open("review.md", "rb").read()).hexdigest())')
-   persona-projects approve -revision 1 -sha256 "$digest" checkout refund
-   ~~~
-
-The project service returns the approved revision and approver in the receipt. Keep those details with the work that uses the document.
-
-### HTTP API
-
-Each member can use curl with their own token. In the examples below, each member saves their token as `member.token` on their own machine, runs the shared setup and performs their role's step. Use the local URL below for a single-host trial, or the team's HTTPS URL from another machine.
-
-~~~sh
-umask 077
-API=http://127.0.0.1:18082/v1/projects/checkout/documents/refund
-awk '{print "Authorization: Bearer " $0}' member.token > member.header
-~~~
-
-1. The writer selects the text to share in a UTF-8 file called `refund.md`. Publish it with the expected head revision (zero for a new document). The response identifies the author, revision and SHA-256 digest.
-
-   ~~~sh
-   jq -n --rawfile text refund.md '{expected_revision: 0, content: $text}' |
-     curl --fail-with-body -H @member.header -H 'Content-Type: application/json' \
-       --data-binary @- "$API/revisions"
-   ~~~
-
-2. The approver reads the exact revision, then approves that number. If another writer has published a newer head in the meantime, approval returns a conflict. Review the newer text before approving again.
-
-   ~~~sh
-   curl --fail-with-body -H @member.header "$API/revisions/1"
-   curl --fail-with-body -H @member.header -H 'Content-Type: application/json' \
-     --data '{"revision":1}' "$API/approvals"
-   ~~~
-
-3. The reader retrieves the approved document. Record its revision and digest with the work that used it. The pinned URL continues to return that revision when someone publishes a new draft.
-
-   ~~~sh
-   curl --fail-with-body -H @member.header "$API/approved"
-   curl --fail-with-body -H @member.header "$API/revisions/1"
-   ~~~
-
-Members can also discover documents before requesting their text. `GET /v1/projects/{project}/documents` lists one entry per document with an approval, ordered by document identifier in ASCII order. Each entry describes the latest approved revision. `GET /v1/projects/{project}/documents/{document}/approvals` lists that document's approved revisions, newest first. Both return an `items` array containing the project, document, revision, SHA-256 digest, author, approver and approval time. Fetch the numbered revision for the text.
-
-Both lists accept `limit` from 1 to 100 (default 25). When more rows are available, pass the response's `next` string as `after` for documents or `before` for revisions. Each request reads the current approvals. Restart the list to see a document or a new revision that sorts before your cursor.
-
-Publishing and approving are separate actions. A reader may retrieve a published, pending revision by number. Members can distinguish approval from authorship using `approved_by`, `approved_at` and `author`. A later draft leaves the previous approved revision current until an approver accepts the new head. Writers editing the same head receive one success and one conflict. A document holds up to 256 KiB of UTF-8 text per revision. The [team project proposal](../design/proposals/team-project-spaces.md) covers the planned Web experience, attachments and opening a revision in a personal agent.
-
 ## Code
 
 | Package | Content |
@@ -732,7 +653,9 @@ Hub launches node via SSH (`personad node --stdio`), which launches assistant Cl
 - Run `scripts/deploy/node-launchd.sh install` on Mac: installs user LaunchAgent `com.persona.node`, persistent `personad node --attach` after login, listening ~/.persona/node-attach.sock.
 - Hub still SSH-launches `personad node --stdio`; detecting persistent listener, it forwards SSH I/O only (Relay in `internal/node/attach.go`). Persistent node handles connection; its assistant Claude / key helper inherit login session and keychain access. Hub unchanged, cannot distinguish.
 - Without persistent node (not installed, exited, stale socket), stdio handles itself as before, and keeps looking: once a persistent node listens (a Mac's starts only at the desktop sign-in, so after a restart nobody signed in to, the hub's ssh node serves itself until then) and nothing would be cut, it ends its connection as a planned restart and the hub's next one is relayed (#24268, `internal/node/attach_watch.go`). While the socket file is there it announces `resident_pending_v1`, and secret fills say the persistent node was not reached yet rather than to install one.
-- One connection at a time: new hub reconnect replaces old connection's node; waiting hooks ask new one, as with replaced SSH node. Only one persistent node.
+- One connection at a time: new hub reconnect replaces old connection's node; waiting hooks ask new one, as with replaced SSH node. One persistent node per data directory, since each listens on its own directory's `node-attach.sock`:
+  - `~/.persona` (the hub, its built-in manager, SSH and Persona Link): Linux `personad-node.service`, Mac `com.persona.node`, or `com.persona.link.node` when Persona Link.app runs it. `node-launchd.sh install`, `persona-link node install` and `personad manager node install --builtin` set up the same service.
+  - A manager with its own directory (`~/.persona/managers/<id>`): Linux `persona-manager-node-<id>.service`, Mac `com.persona.manager-node.<id>`, running its own copy of the program, `<directory>/bin/node/personad`. Installed by `personad manager node install --dir <directory>` ([managers.md](../assistant/managers.md) "Commands").
 - `deploy.sh` replaces binary then `node-launchd.sh restart`; SSH can control login-session launchd. An ssh node the hub reconnects before the new persistent node listens serves itself, then moves to it (bullet above); a node from before #24268 needs a hub reconnect (restart hub / app Reconnect).
 - Agent runtime `~/.persona/runtime.sock` belongs to persistent process, not individual hub connection (`node/runtimehost.go`). Opens at persistent startup; runtimes such as DSH plugin need not wait for hub. Hub connection replacement does not disconnect runtimes; new connection immediately lists sessions (`docs/protocol/protocol.md`, “Runtime ↔ node”).
 - `scripts/deploy/node-launchd.sh uninstall` returns to SSH-launched node. Log ~/.persona/node-attach.log.
@@ -857,7 +780,7 @@ The built-in manager (the assistant the hub starts) used to keep its state in th
 - **The move, once, at its start, before it serves anything.**
   - It makes or starts its database and checks there is room for the copy. When the free space can be told (a Postgres on this machine, its container's volume), it refuses if there is too little and says so; for a Postgres in a container or on another machine it cannot be told, and the copy goes on.
   - It waits until nothing else uses its tables in the hub's database: every manager running there holds a share of an advisory lock (on a connection of its own, checked every 30 s), and connections of a build from before carry no `application_name`. It waits up to a minute; otherwise it tries again at the next start. Limits: a `database_url` that sets `application_name` hides an older build; an older build with no connection open at that moment is not seen; a pooler in transaction mode (PgBouncer) breaks session advisory locks.
-  - It copies the manager set's tables from one REPEATABLE READ snapshot, in foreign-key order, as COPY text with pg_dump's date and number formats, in one transaction on its own database, which must hold none of the manager's data yet. It logs progress for big tables, checks each table's row count against the snapshot, and sets sequences as they were.
+  - It copies the manager set's tables from one REPEATABLE READ snapshot, in foreign-key order, as COPY text with pg_dump's date and number formats, in one transaction on its own database, which must hold none of the manager's data yet. The rows its migrations write into an empty database (`migrationRows` in `copy.go`) are not data as long as they are unchanged: the source's rows of those tables take their place. It logs progress for big tables, checks each table's row count against the snapshot, and sets sequences as they were.
   - The same transaction records the copy in its own database (`manager_moved` 'in'), so the data and the record go together; then the hub's database records that the data left (`manager_moved` 'out'), and its `manager.json` says so (`moved_to_own_database`).
 - **On a fresh install** the hub's database never gets the manager's tables: the manager starts on its own database, with nothing to copy (unless its own cannot be made at that first start: it then runs on the hub's, and moves at a later one).
 - **When the move cannot happen.** No CREATE DATABASE right, Docker down, too little room, or another process still in the tables: it runs on the hub's database for that start, says so once, and tries again at the next one.
@@ -871,7 +794,7 @@ The built-in manager (the assistant the hub starts) used to keep its state in th
 Adding a migration:
 
 1. Decide whose table it is: the side whose store reads and writes it. A table both sides need is a sign that one side should ask the other over the bus instead (as the manager learns the computers waiting to be confirmed from the hub's handover, `devicewire.Config.Pending`, rather than reading `machine_trust`).
-2. Put the file in exactly that set's directory, named by the UTC second you write it, `YYYYMMDDHHMMSS_what.sql` in lower case: `echo "$(date -u +%Y%m%d%H%M%S)_what.sql"` prints it. Its version is that second as a number (`20261119123000`), so two lines of work adding migrations at once practically never pick the same one, and there is nothing to look up first. Two files of one second in one set can still happen: the runner then refuses the set, applying nothing, so keep the name of the one that merged first (a database may have recorded it) and give the other a second of its own (`scripts/ci/migration_freeze.py` lets one of two such files on the base be renamed). Two files of one second, one in each set, are fine: each records its own part. One file in both sets is not: on a database both sides share it would run once for each, so a backfill would be applied twice. The runner applies every migration a part has not recorded, in name order: the timestamped files sort after the numbered ones (`NNNN_what.sql`, picked by hand up to `0561`, frozen), and one that merges after a later second still runs where that one already has (`docs/lessons/workflow.md`). Hand-picked numbers collided: 421 is in both sets (`hub/0421_hub_settings.sql`, `manager/0421_machine_usage.sql`), frozen in the guard and harmless since each set records its own part, and `db.go` moves the records of the renumbered migrations listed in `renumbered`. Write it idempotently (`IF NOT EXISTS`) where you can.
+2. Put the file in exactly that set's directory, named by the UTC second you write it, `YYYYMMDDHHMMSS_what.sql` in lower case: `echo "$(date -u +%Y%m%d%H%M%S)_what.sql"` prints it. Its version is that second as a number (`20261119123000`), so two lines of work adding migrations at once practically never pick the same one, and there is nothing to look up first. Two files of one second in one set can still happen: the runner then refuses the set, applying nothing, so keep the name of the one that merged first (a database may have recorded it) and give the other a second of its own (`scripts/ci/migration_freeze.py` lets one of two such files on the base be renamed). Two files of one second, one in each set, are fine: each records its own part. One file in both sets is not: on a database both sides share it would run once for each, so a backfill would be applied twice. The runner applies every migration a part has not recorded, in name order: the timestamped files sort after the numbered ones (`NNNN_what.sql`, picked by hand up to `0561`, frozen), and one that merges after a later second still runs where that one already has (`docs/lessons/workflow.md`). Hand-picked numbers collided: 421 is in both sets (`hub/0421_hub_settings.sql`, `manager/0421_machine_usage.sql`), frozen in the guard and harmless since each set records its own part, and `db.go` moves the records of the renumbered migrations listed in `renumbered`. Write it idempotently (`IF NOT EXISTS`) where you can. One in the manager set that inserts a row into an empty database adds that row to `migrationRows` (`internal/db/copy.go`), or the move into the manager's own database is refused on every install that has not moved yet (`TestMigrationRowsAreThoseOfAFreshDatabase`).
 3. Guards: `TestMigrationSets` (`internal/db`) fails for a file in both sets (one name in `hub/` and `manager/`, but the three frozen above) or at the top level, for a number used by both sets outside the frozen exceptions above, for a version used twice in one set, for a name that is neither a frozen number nor a real UTC second from 2026-11-18 00:00:00 UTC to a day after now (`firstStamp`, `stampAhead`), and for a numbered file added after the freeze (`lastNumbered`, `numberedFiles`); the runner refuses a set with two files of one version rather than take one for done. `TestStoresTouchTheirOwnTables` (`internal/hub/storeguard`) fails when a store interface of the hub reaches a table outside the hub set, or one of the managers' (`internal/assistant` with every package below it, devices, extmgr, extension, mailwire, modules/mail, agents) a table outside the manager set; a listed directory with no Go files fails too. `scripts/ci/migration_freeze.py` (from `scripts/ci/guards.sh` on every pull request, and from `scripts/check-fast.sh` when a migration changes) fails when a file already on the base branch is edited, deleted or renamed, or a new one is neither one of the frozen numbered files nor named by a UTC second within the same bounds, whatever the base. A comment-only or whitespace-only edit passes; add a new migration instead.
 
 ## Configuration (hub `~/.persona/`, 0600, never committed)

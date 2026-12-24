@@ -272,6 +272,19 @@ class OwnerReactionsTest(unittest.TestCase):
         backend._client.api.return_value = None
         self.assertEqual(backend.owner_reactions(["m1"]), {"m1": []})
 
+    def test_forward_validation_raises_preparation_error_and_normalize_tracks_deleted(self):
+        from larkx_persona.real import _validate_forward_cid, _validate_forward_id, normalize
+        for bad in ("", "0", "9x"):
+            with self.assertRaises(SendPreparationError):
+                _validate_forward_id(bad, "message_id")
+        with self.assertRaises(SendPreparationError):
+            _validate_forward_cid("bad\ncid")
+        norm = normalize({"msg_id": "9001", "chat_id": "6001", "chat_type": 2, "is_deleted": True}, lambda *_: "")
+        self.assertTrue(norm["deleted"])
+        norm2 = normalize({"msg_id": "9002", "chat_id": "6001", "chat_type": 2, "is_no_trace_removed": True},
+                          lambda *_: "")
+        self.assertTrue(norm2["deleted"])
+
 
 @unittest.skipUnless(UPSTREAM and DEPS, "needs LARKX_UPSTREAM and LARKX_DEPS")
 class RealTest(unittest.TestCase):
@@ -367,12 +380,20 @@ class RealTest(unittest.TestCase):
         backend = RealBackend(ROOT, self.home.name, "test")
         backend._client = mock.Mock()
         for args in (("", "6002"), ("9x", "6002"), ("9001", ""), ("9001", "0"), ("9001", "6002", "bad")):
-            with self.subTest(args=args), self.assertRaises(ValueError):
+            with self.subTest(args=args), self.assertRaises(SendPreparationError):
                 if len(args) == 3:
                     backend.forward_message(args[0], args[1], thread_id=args[2])
                 else:
                     backend.forward_message(args[0], args[1])
         backend._client._gateway_post.assert_not_called()
+
+    def test_forward_message_payloadless_zero_status_is_not_preparation_error(self):
+        backend = RealBackend(ROOT, self.home.name, "test")
+        backend._client = mock.Mock()
+        backend._client._gateway_post.return_value = self.P.Packet(status=0, payload=b"").SerializeToString()
+        with self.assertRaises(ValueError) as raised:
+            backend.forward_message("9001", "6002", cid="cid-fixed")
+        self.assertNotIsInstance(raised.exception, SendPreparationError)
 
     def test_forward_message_transmits_gateway_exception(self):
         backend = RealBackend(ROOT, self.home.name, "test")
@@ -476,6 +497,9 @@ class RealTest(unittest.TestCase):
         response.chats["6001"].userSetting.isMuteAtAll = True
         info = self.gateway.response_to_dict(type(response), response.SerializeToString())["chats"]["6001"]
         self.assertEqual(mute_state(info), "unknown")
+        from larkx_persona.real import _chat_info
+        self.assertEqual(_chat_info({"openChatId": "oc_group_123"})["open_chat_id"], "oc_group_123")
+        self.assertNotIn("open_chat_id", _chat_info({"openChatId": "chat_123"}))
 
     def test_a_text_in_a_group_that_mentions_the_user(self):
         m = self.normalized(self.frame([self.message("9001", 4, self.text("周五开会"))], at_me=["9001"]))[0]

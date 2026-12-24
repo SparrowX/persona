@@ -64,5 +64,10 @@
   "speaker_run_reused": "这个发言人时间线 run id 已经用于另一份时间线。",
   "too_many_speaker_turns": "每次导入最多 {max} 条发言人片段。",
   "bad_attendance": "attendance 必须是 participant（参会）或 listener（旁听）。",
+  "bad_live_explainer": "meeting_live_explainer 必须是 true 或 false。",
+  "bad_explainer_context": "默认场景/过滤说明必须是字符串，且不超过 {max} 个字。",
+  "bad_private_ask_enabled": "meeting_private_ask_enabled 必须是 true 或 false。",
+  "bad_private_ask_mode": "meeting_private_ask_mode 必须是 direct 或 main_chat。",
+  "private_ask_disabled": "会议中私密提问已在设置中关闭。",
   "phone_confirm_sent": "已发到主人手机等确认，继续会议即可，不用等待或重复提交。"
 }

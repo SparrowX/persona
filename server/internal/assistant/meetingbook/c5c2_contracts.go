@@ -62,18 +62,22 @@ const (
 // Assigned model slots. The host maps each to exactly one existing Assistant model purpose; the request cannot name
 // a purpose or candidate model.
 const (
-	ModelSlotMinutes  = "minutes"
-	ModelSlotCompress = "compress"
-	ModelSlotTitle    = "title"
-	ModelSlotAnswer   = "answer"
+	ModelSlotMinutes    = "minutes"
+	ModelSlotCompress   = "compress"
+	ModelSlotTitle      = "title"
+	ModelSlotAnswer     = "answer"
+	ModelSlotExplainer  = "explainer"
+	ModelSlotPrivateAsk = "private_ask"
 )
 
-// Model purpose IDs fixed by the host for the four slots.
+// Model purpose IDs fixed by the host for the assigned slots.
 const (
-	ModelPurposeMinutes  = "meeting.minutes"
-	ModelPurposeCompress = "kb.compress"
-	ModelPurposeTitle    = "meeting.title"
-	ModelPurposeAnswer   = "meeting.answer"
+	ModelPurposeMinutes    = "meeting.minutes"
+	ModelPurposeCompress   = "kb.compress"
+	ModelPurposeTitle      = "meeting.title"
+	ModelPurposeAnswer     = "meeting.answer"
+	ModelPurposeExplainer  = "meeting.explainer"
+	ModelPurposePrivateAsk = "meeting.private_ask"
 )
 
 // AssignedModelPurpose maps a closed slot to the only Assistant model purpose it may use. The bool is false for any
@@ -88,6 +92,10 @@ func AssignedModelPurpose(slot string) (string, bool) {
 		return ModelPurposeTitle, true
 	case ModelSlotAnswer:
 		return ModelPurposeAnswer, true
+	case ModelSlotExplainer:
+		return ModelPurposeExplainer, true
+	case ModelSlotPrivateAsk:
+		return ModelPurposePrivateAsk, true
 	default:
 		return "", false
 	}
@@ -264,12 +272,18 @@ type DayStagingSnapshot = dayStagingSnapshot
 // policySnapshot is one consistent read of the settings the recording rules need. Main is null when the owner has no
 // main conversation on this Manager.
 type policySnapshot struct {
-	Main               *SessionRef         `json:"main,omitempty"`
-	Guard              GuardPolicySnapshot `json:"guard"`
-	DebugSpeakerImport bool                `json:"debug_speaker_import"`
-	RoomReadPolicy     bool                `json:"room_read_policy"`
-	Glossary           []string            `json:"glossary"`
-	DayStaging         DayStagingSnapshot  `json:"day_staging"`
+	Main                   *SessionRef         `json:"main,omitempty"`
+	Guard                  GuardPolicySnapshot `json:"guard"`
+	DebugSpeakerImport     bool                `json:"debug_speaker_import"`
+	RoomReadPolicy         bool                `json:"room_read_policy"`
+	Glossary               []string            `json:"glossary"`
+	DayStaging             DayStagingSnapshot  `json:"day_staging"`
+	LiveExplainerSupported bool                `json:"live_explainer_supported,omitempty"`
+	LiveExplainerEnabled   bool                `json:"live_explainer_enabled"`
+	LiveExplainerContext   string              `json:"live_explainer_context,omitempty"`
+	PrivateAskSupported    bool                `json:"private_ask_supported,omitempty"`
+	PrivateAskEnabled      bool                `json:"private_ask_enabled,omitempty"`
+	PrivateAskMode         string              `json:"private_ask_mode,omitempty"`
 }
 
 // PolicySnapshot is the exported alias of the policy read.

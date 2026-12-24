@@ -349,6 +349,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         // conversations reopen there too since #1666).
         if d.bool(forKey: "openChatsFresh") {
             ChatCache.removeAll()
+            QuestionDockShownCache.shared.forgetAll()
             OpenReports.shared.closeAll()
             let kept = d.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
             for k in kept.keys where k.hasPrefix("chat.read.") { d.removeObject(forKey: k) }
@@ -804,7 +805,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 #endif
                 // A push that names its page (#19126): the module that claims it opens it; else, and from a hub that
                 // doesn't name one, the session the push names, as before.
-                if let pushedLink, ixID == nil, action != UNNotificationDismissActionIdentifier, Modules.registry.handle(pushedLink) {
+                if let pushedLink, ixID == nil, action != UNNotificationDismissActionIdentifier,
+                   let origin = waterOrigin.group(AppModel.shared), origin == AppModel.shared.hub?.group,
+                   Modules.registry.handle(pushedLink) {
                     done()
                     return
                 }

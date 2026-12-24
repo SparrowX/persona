@@ -7,6 +7,7 @@
 // navigation `pages` (lib/sidebar-pages.ts), so every device shows the same; each move is one change.
 import { memo, useRef, useState } from "react";
 import { t } from "../i18n";
+import { useAgentsSidebar } from "../lib/looks";
 import { chosen, getSidebarPrefs, placePage, removePageGroup, resetSidebarPrefs, undoSidebarReset, type PageSection } from "../lib/sidebar-pages";
 import { useFolded } from "../lib/use-folded";
 import { useFinePointer } from "../lib/viewport";
@@ -108,6 +109,18 @@ export function railPageRuns(list: PageArrangement): { runs: NavPage[][]; tucked
 type Naming = { mode: "new"; page?: string } | { mode: "rename"; id: string; title: string };
 type OpenMenu = { at: MenuAt; items: MenuItem[]; header?: string };
 
+/** Removes hidden destinations (New group, More, Top) from a page's context menu in Agents-only mode (#40459). */
+function visiblePageMenuItems(items: MenuItem[], agentsOnly: boolean): MenuItem[] {
+  if (!agentsOnly) return items;
+  return items.flatMap((item) => {
+    if (item.key !== "move" || !Array.isArray(item.children)) return [item];
+    const children = item.children.filter(
+      (child) => child.key !== "new" && child.key !== `to:${MORE_GROUP}` && child.key !== "to:",
+    );
+    return children.length > 1 ? [{ ...item, children }] : [];
+  });
+}
+
 // Every sessions push re-renders the sidebar: memoized (its props are stable: the list is memoized on the pages and
 // the arrangement), and each row keeps one menu function for its life, so a push renders no page row again (NavRow's
 // sameProps) and a badge renders only its own row.
@@ -117,10 +130,16 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
   const [drop, setDrop] = useState<PageDrop | null>(null);
   // a mouse, a trackpad or a pen drags a page; a finger scrolls the list and moves a page from its menu
   const movable = useFinePointer();
+  // Agents-only sidebar (#16898, #40459) hides top-level Pages, More, and custom `u:` groups; omit those hidden
+  // destinations from Move to group so moving an extension page cannot make it disappear from the sidebar.
+  const agentsSidebar = useAgentsSidebar();
+  const agentsSidebarRef = useRef(agentsSidebar);
+  agentsSidebarRef.current = agentsSidebar;
   const latest = useRef(list);
   latest.current = list;
   const openPageMenu = (k: string, at: MenuAt) => {
     const now = latest.current;
+    const hideHiddenTargets = agentsSidebarRef.current;
     const p = [...now.top, ...now.groups.flatMap((g) => g.pages), ...now.more].find((x) => x.k === k);
     if (!p) return;
     const here = groupIn(now, k);
@@ -135,7 +154,7 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
     setMenu({
       at,
       header: p.label,
-      items: [
+      items: visiblePageMenuItems([
         { key: "move-up", label: t("sidebar.move_page_up"), icon: "up", disabled: i <= 0, onSelect: step(-1) },
         { key: "move-down", label: t("sidebar.move_page_down"), icon: "arrowDown", disabled: i < 0 || i >= mates.length - 1, onSelect: step(1) },
         {
@@ -151,7 +170,7 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
           ],
         },
         ...(chosen(getSidebarPrefs()) ? [{ key: "reset", label: t("sidebar.pages_reset"), icon: "undo" as const, divider: true, onSelect: resetPagesWithUndo }] : []),
-      ],
+      ], hideHiddenTargets),
     });
   };
   // a drag: the page lifts (half faded), a line shows where it lands, the drop moves it (Escape or a drop elsewhere: nothing)
@@ -225,7 +244,7 @@ export const SidebarPageList = memo(function SidebarPageList({ list, reg, hover,
   };
   const heading = (id: string) => (movable && drop ? { drop: dragHeading(id), landing: drop.heading === id } : undefined);
   return (
-    <div data-page-list className="mb-1 flex flex-col gap-px">
+    <div data-page-list className="mb-1 flex flex-col gap-px empty:hidden">
       {list.top.map(row)}
       {list.groups.map((g) => (
         <PageFold key={g.id} id={g.id} title={g.title ?? g.id} pages={g.pages} activeKey={activeKey} onMenu={groupMenu(g)} drag={heading(g.id)}>{g.pages.map(row)}</PageFold>

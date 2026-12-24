@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -1005,9 +1006,26 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	}
 	var argv []string
 	var ok bool
-	argv, ok = n.codexLauncher(ctx, st.Launcher)
+	if st.Launcher == "" {
+		return refusal(codexResumeRefused, "Cannot resume Codex thread safely: no verified Codex launcher is available.", nil)
+	}
+	if filepath.IsAbs(st.Launcher) && codexCLIExecutable(st.Launcher) {
+		argv, ok = []string{st.Launcher}, true
+	} else {
+		argv, ok = n.codexLauncher(ctx, st.Launcher)
+	}
 	if !ok {
 		return fmt.Errorf("启动器「%s」不再运行 Codex，没法接着这个会话", st.Launcher)
+	}
+	argv, err = n.codexResumeSafeArgv(argv)
+	if err != nil {
+		return err
+	}
+	if n.codexScriptRemote(st.Launcher, argv) {
+		return refusal(codexResumeRefused, "Cannot resume Codex thread through a wrapper script that sets --remote.", nil)
+	}
+	if st.Visitor {
+		st.AppMode = proto.ModePlan
 	}
 	if st.AppMode == "" && stockOrcaCodexArgv(st.Launcher, argv) {
 		// Orca's own Codex launch profile, as a new start of the stock launcher there runs it: the resumed Codex
@@ -1048,9 +1066,15 @@ var codexResumeWait = 60 * time.Second
 // directory) in a new tab and waits until the engine shows that Codex in it. In a pane it was given (adoptedPane: a
 // switch between engines, engine_switch.go) it runs there once its shell is at rest.
 func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string, st sessionState, argv []string, prompt, ws, tabName string) error {
+	if st.Visitor {
+		if codexOnRemote(argv) || n.codexScriptRemote(st.Launcher, argv) {
+			return errors.New("cannot resume a visitor on a remote Codex server")
+		}
+		argv = insertBeforeDashDash(argv, agentexec.VisitorCodexArgs(n.bin, n.dir, id, false))
+	}
 	var reportToken string
 	keepReports := false
-	if n.readonlyReportsReasonOn(runtime.GOOS, st.Launcher, argv, st.AppMode) == "" {
+	if !st.Visitor && n.readonlyReportsReasonOn(runtime.GOOS, st.Launcher, argv, st.AppMode) == "" {
 		var err error
 		reportToken, err = n.issueReadonlyReports()
 		if err != nil {
@@ -1063,7 +1087,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 			}
 		}()
 	}
-	if codexOnRemote(argv) {
+	if codexOnRemote(argv) || n.codexScriptRemote(st.Launcher, argv) {
 		argv = append(argv, "-C", st.Cwd)
 	}
 	thread := id
@@ -1080,7 +1104,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 	// In an Orca terminal the resumed Codex keeps that terminal's hooks, as a new start there does (codex_start.go).
 	owner, _ := launch.(interface{ Kind() string })
 	isolateHooks := owner != nil && owner.Kind() == host.Orca
-	b, _ := json.Marshal(codexStartFile{Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, ReadonlyReportToken: reportToken})
+	b, _ := json.Marshal(codexStartFile{Visitor: st.Visitor, Source: sourceSession(st.ModelSource, id), SourceHosts: sourceHostsFor(st.ModelSource), Argv: argv, Prompt: prompt, Agent: herdrAgentFor(launch, "codex"), IsolateHooks: isolateHooks, Dir: st.Cwd, ReadonlyReportToken: reportToken})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return err
 	}

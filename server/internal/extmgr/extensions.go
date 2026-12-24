@@ -97,8 +97,11 @@ type ExtensionView struct {
 	// now ("market_removed": its market is no longer registered; "disabled": the extension is switched off; the switch
 	// is kept either way), the market it upgrades from (kept after that market is removed, so removing a market can say
 	// which extensions stop upgrading), its newer version and what happened last with an upgrade.
-	AutoUpgrade       *bool                 `json:"auto_upgrade,omitempty"`
-	AutoUpgradePaused string                `json:"auto_upgrade_paused,omitempty"`
+	AutoUpgrade       *bool  `json:"auto_upgrade,omitempty"`
+	AutoUpgradePaused string `json:"auto_upgrade_paused,omitempty"`
+	// SkipWriteApproval is the owner's opt-in to skip per-call approval cards for this extension's non-outward
+	// mcp_tools writes (extension_write_approval.go); nil when the extension declares no eligible write tools.
+	SkipWriteApproval *bool                 `json:"skip_write_approval,omitempty"`
 	Market            string                `json:"market,omitempty"`
 	Upgrade           *ExtensionUpgrade     `json:"upgrade,omitempty"`
 	UpgradeNote       *ExtensionUpgradeNote `json:"upgrade_note,omitempty"`
@@ -198,6 +201,10 @@ type hubExtension struct {
 	// the voice upstreams' restart check reads it while a start may be setting it.
 	standIn     atomic.Bool
 	speechReady atomic.Bool
+
+	// sandboxRetry is set, before it is published, when it did not start only because the sandbox's probe was cut short
+	// or is slow: retrySandboxed starts it once the probe settles (sandboxState.retry).
+	sandboxRetry func() bool
 
 	// gateCommands are the commands of its assistant gates (the gate files' command), read when it starts, for an enabled
 	// extension without a problem whether or not it runs a program (the ones assistantGates reads): which writes the
@@ -337,6 +344,7 @@ type extensions struct {
 	// separate queues so a flood of one does not push out another's.
 	events     extensionEvents
 	todoEvents extensionEvents
+	hubEvents  extensionEvents
 	larkEvents extensionEvents
 	// filtersSent are the agent filters last handed to the nodes, as JSON (agent_filters.go); nil before the first.
 	filtersSent []byte
@@ -346,6 +354,9 @@ type extensions struct {
 	nodes extensionNodes
 	// sandboxes are the owner's sandbox choices and the egress proxy (extension_sandbox.go).
 	sandboxes extensionSandboxes
+	// writeApprovals holds the owner's per-extension skip-approval preferences for non-outward mcp_tools writes
+	// (extension_write_approval.go).
+	writeApprovals extensionWriteApprovals
 	// eventGrants are the implied event grants of the extensions installed before their topics needed a scope
 	// (event_scope_grants.go).
 	eventGrants extensionEventGrants
@@ -559,6 +570,7 @@ func (ps *extensions) view(ctx context.Context, p *extension.Extension) Extensio
 	v.manifest = p.Full
 	if ps.h != nil {
 		ps.h.extensionUpgrades().decorate(ctx, &v, p)
+		ps.decorateWriteApproval(ctx, &v, p)
 		ps.h.decorateMarketMetadata(ctx, &v, p)
 		v.MarketSignature = ps.h.marketSignatureOf(ctx, p)
 		v.ShadowedMarket = ps.h.shadowedMarketOf(ctx, p)
@@ -836,7 +848,7 @@ func (ps *extensions) changed(c extension.Change) {
 	if c.Kind == "rolled_back" && c.Old != nil {
 		rollbackFrom = c.Old
 	}
-	p, hp := ps.reconcileRuntime(ctx, c.ID, rollbackFrom)
+	p, hp := ps.reconcileRuntime(ctx, c.ID, rollbackFrom, nil)
 	if ps.h != nil && (hasUIPlaces(c.Old) || hasUIPlaces(p)) {
 		ps.h.broadcast(assistantwire.ChangedEvent{Type: assistantwire.AssistantPagesChanged})
 	}
@@ -950,6 +962,7 @@ func (ps *extensions) changed(c extension.Change) {
 		if c.Old.Record.StorageKey() != c.ID {
 			ps.forgetSandbox(ctx, c.Old.Record.StorageKey())
 		}
+		ps.forgetWriteApproval(ctx, c.Old.Record.StorageKey())
 		ps.h.extensionUpgrades().forget(ctx, c.Old.Record.StorageKey()) // installed again later, it starts afresh (extension_autoupgrade.go)
 	}
 	if (c.Kind == "upgraded" || c.Kind == "renamed") && c.Old != nil && p != nil && p.Record.Source == extension.SourceInstalled {
@@ -988,6 +1001,9 @@ const (
 // upgrade goes back with the old version (extension_upgrade_backup.go).
 func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, hp *hubExtension, backup *pendingBackup, auto bool) (int, string) {
 	if p == nil || hp == nil {
+		return watchSuperseded, ""
+	}
+	if hp = ps.afterSandboxRetry(ctx, p, hp); hp == nil {
 		return watchSuperseded, ""
 	}
 	if hp.proc == nil {
@@ -1096,23 +1112,32 @@ func (ps *extensions) runtimeContext(fallback context.Context) context.Context {
 // apply makes plugin id run as the registry says: whatever ran of it stops (its connectors leave the registry), and
 // it starts again if it is there, switched on, compatible and set up. The started process and its setup belong to the
 // manager's lifecycle (runtimeContext), never to a short-lived caller request context.
-func (ps *extensions) apply(ctx context.Context, id string) {
+func (ps *extensions) apply(ctx context.Context, id string) { ps.applyOver(ctx, id, nil) }
+
+// applyOver is apply, for a caller that decided on what it saw of old: nothing happens (nil) unless old, when given, is
+// still id's runtime, or it would stop the one that a restart, a setting or an upgrade started meanwhile.
+func (ps *extensions) applyOver(ctx context.Context, id string, old *hubExtension) (*extension.Extension, *hubExtension) {
 	restart := id == imessageExtensionID && ps.h != nil && ps.h.imessageProvider.Load() != nil
-	ps.reconcileRuntime(ctx, id, nil)
+	p, hp := ps.reconcileRuntime(ctx, id, nil, old)
 	// Role and connector restarts have no registry change to resync the Mac.
 	if !restart {
-		return
+		return p, hp
 	}
 	if r := ps.h.imessageProvider.Load(); r != nil {
 		if m := ps.h.machineByID(r.Machine()); m != nil {
 			go ps.h.syncExtensionNodes(ps.runtimeContext(ctx), m)
 		}
 	}
+	return p, hp
 }
 
-func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackFrom *extension.Extension) (*extension.Extension, *hubExtension) {
+// reconcileRuntime is applyRuntime under id's runtime lock, which also covers the check of old (applyOver).
+func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackFrom *extension.Extension, old *hubExtension) (*extension.Extension, *hubExtension) {
 	unlock := ps.lockRuntime(id)
 	defer unlock()
+	if old != nil && (ctx.Err() != nil || ps.runtimeAt(id) != old) {
+		return nil, nil
+	}
 	if id == imessageExtensionID && ps.h != nil && ps.h.connectors != nil {
 		h := ps.h
 		_ = h.imessageSettingsMu.lock(context.Background())
@@ -1126,7 +1151,7 @@ func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackF
 	return ps.applyRuntime(ctx, id, rollbackFrom)
 }
 
-// recordingRuntimeEnabled applies the default legacy seal even when the stored row says enabled.
+// recordingRuntimeEnabled applies the legacy-selection seal even when the stored row says enabled.
 func recordingRuntimeEnabled(id string, storedEnabled bool) bool {
 	return recordingRuntimeEnabledFor(id, storedEnabled, false)
 }
@@ -1271,6 +1296,9 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		if err != nil {
 			ps.logf("plugin %s: %v", id, err)
 			hp.status, hp.err = host.StateError, err.Error()
+			if hp.sandboxRetry != nil {
+				hp.status = host.StateStarting
+			}
 			break
 		}
 		// Wave C2c: the approved recording run gets its per-instance transcription bridge grant injected into its
@@ -1343,6 +1371,9 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	ps.mu.Lock()
 	ps.byID[id] = hp
 	ps.mu.Unlock()
+	if hp.sandboxRetry != nil {
+		go ps.retrySandboxed(ctx, id, hp)
+	}
 	if published != nil {
 		close(published)
 	}
@@ -1825,8 +1856,8 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		case "hub.context":
 			return ps.h.runtimeInfo(), nil
 		case "notify.compat":
-			if !ps.h.healthFormalCallAllowed(ctx, p, true) {
-				return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "Health provider is not active"}
+			if !ps.h.moduleCallAllowed(ctx, p, true) {
+				return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "module provider is not active"}
 			}
 			return ps.notifyCompat(ctx, p, hubToken.current(), params)
 		case assistantwire.MethodAppointmentsAvailability, assistantwire.MethodAppointmentsBook,

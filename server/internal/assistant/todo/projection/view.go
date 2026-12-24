@@ -54,7 +54,7 @@ func View(f Facts, now time.Time) assistantwire.TodoSummary {
 // place is f's placement at now, next_change_at included.
 func place(f *Facts, now time.Time) placement {
 	p := read(f, now).place()
-	if f.Canonical == nil && p.Reason != assistantwire.TodoReasonQueued {
+	if (f.Canonical == nil || f.hasCanonicalFollowUpStartFailure()) && p.Reason != assistantwire.TodoReasonQueued {
 		p.NextChangeAt = nextChange(f, now, p.TodoSummary)
 	}
 	if until := f.DecisionLaterUntil; until.After(now) {
@@ -63,8 +63,30 @@ func place(f *Facts, now time.Time) placement {
 	return p
 }
 
+func (f *Facts) hasCanonicalFollowUpStartFailure() bool {
+	return f.Canonical != nil && f.Canonical.Lifecycle == "open" && f.Canonical.ExecutionState == "start_failed" &&
+		f.HasPriorAgentRound() && !f.Superseded && !f.cancelledStart()
+}
+
+func boardSectionForLegacy(p placement) string {
+	switch p.Section {
+	case assistantwire.TodoListSectionJustFinished:
+		return string(assistantwire.TodoBoardSectionKeyPendingReview)
+	case assistantwire.TodoListSectionCanWait:
+		return "needs_you"
+	default:
+		return string(p.Section)
+	}
+}
+
 // place is used when rendering a related row without its next change.
 func (r *reading) place() placement {
+	p := r.placeRow()
+	p.CloseGuard = closeGuard(r.f)
+	return p
+}
+
+func (r *reading) placeRow() placement {
 	if wait := r.f.StartWait; wait != nil && !r.f.closed() {
 		p := r.at(assistantwire.TodoPhaseWaiting, assistantwire.TodoListSectionWaiting, assistantwire.TodoReasonParked)
 		p.wait, p.Since, p.boardSection = copyWait(*wait), wait.Since, "waiting"
@@ -78,6 +100,18 @@ func (r *reading) place() placement {
 			facts := *r.f
 			facts.Canonical = nil
 			return read(&facts, r.now).legacyPlace()
+		}
+		// A follow-up or retry start failure on a task that already ran a prior agent round must not
+		// overwrite the task's headline status to start_failed: project from the prior round's completed/live
+		// state while keeping start_error/start_failure available as a follow-up retry error (#39513).
+		if r.f.hasCanonicalFollowUpStartFailure() {
+			facts := *r.f
+			facts.Canonical = nil
+			p := read(&facts, r.now).legacyPlace()
+			if p.boardSection == "" {
+				p.boardSection = boardSectionForLegacy(p)
+			}
+			return p
 		}
 		return r.canonicalPlace()
 	}
@@ -140,7 +174,7 @@ func (r *reading) legacyOwn() placement {
 	if p, ok := r.closedWork(); ok { // rows 6, 7
 		return p
 	}
-	if r.f.StartError != "" { // row 1, then 12 to 14
+	if r.f.StartError != "" && !r.f.HasPriorAgentRound() { // row 1, then 12 to 14
 		return r.failedStart()
 	}
 	for _, row := range []func() (placement, bool){
@@ -266,20 +300,43 @@ func (r *reading) outcome() (assistantwire.TodoReason, *assistantwire.TodoLine) 
 	return assistantwire.TodoReasonCompleted, line(assistantwire.TodoLineKeyCompleted, "by", f.DoneBy)
 }
 
-// cancelNote is why the to-do was cancelled: the first line of the cancelling review's note, else its
-// cancelled_reason. Never its done_reason, which leads with the hub's own word for a cancellation.
+// ReviewCancelApplies reports whether a cancelled supervision review at reviewAt belongs to the current
+// cancellation round rather than an earlier round superseded by a reopen.
+// Ordinary supervised cancellations stamp DoneAt slightly after review.At, so reviewAt < doneAt is expected.
+func ReviewCancelApplies(reviewAt time.Time, reopenedAt *time.Time) bool {
+	if reviewAt.IsZero() {
+		return true
+	}
+	return reopenedAt == nil || !reviewAt.Before(*reopenedAt)
+}
+
+// DirectCancelOverride reports whether a stored cancellation's done_reason came from a non-review cancellation
+// (such as direct HTTP cancel or merge) rather than task_review, which stores an empty reason or a prefixed one.
+func DirectCancelOverride(doneBy, doneReason string) bool {
+	return doneBy == doneByCancelled && doneReason != "" && !strings.HasPrefix(doneReason, "取消：") // i18n-ignore: matches task_review's stored done_reason prefix
+}
+
+// cancelNote is why the to-do was cancelled: for explicit direct cancellations its own cancelled_reason, else the first
+// line of the current cancelling review's note, falling back to cancelled_reason.
 func cancelNote(f *Facts) string {
+	if f.DirectCancel || DirectCancelOverride(f.DoneBy, f.CancelledReason) {
+		return firstLine(f.CancelledReason)
+	}
 	if v := f.Supervision; v != nil {
 		for i := len(v.Reviews) - 1; i >= 0; i-- {
-			if v.Reviews[i].Verdict == reviewCancelled {
-				if n := firstLine(v.Reviews[i].Note); n != "" {
+			r := v.Reviews[i]
+			if r.Verdict == reviewCancelled {
+				if !ReviewCancelApplies(r.At, f.ReopenedAt) {
+					break
+				}
+				if n := firstLine(r.Note); n != "" {
 					return n
 				}
 				break
 			}
 		}
 	}
-	return f.CancelledReason
+	return firstLine(f.CancelledReason)
 }
 
 // ---- row 1: a failed start ----
@@ -971,7 +1028,7 @@ func (r *reading) rest() placement {
 
 func (r *reading) markInactive(p *placement) {
 	f := r.f
-	failed := f.Canonical == nil && f.StartError != "" || f.Canonical != nil && f.Canonical.ExecutionState == "start_failed"
+	failed := !f.HasPriorAgentRound() && (f.Canonical == nil && f.StartError != "" || f.Canonical != nil && f.Canonical.ExecutionState == "start_failed")
 	linked := slices.ContainsFunc(f.Agents, func(a Agent) bool { return a.DismissedAt == nil })
 	if f.Unreached || !failed && (f.Kind == kindConcern || !linked && f.Origin == "") {
 		return

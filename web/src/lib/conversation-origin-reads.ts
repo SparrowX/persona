@@ -13,10 +13,10 @@ import type { AssistantInfo, Item, Session } from "./types";
 export const AUTO_ORIGINS = ["inbox", "task", "lark_agent", "spawned", "extension", "other"] as const;
 export type AutoOrigin = (typeof AUTO_ORIGINS)[number];
 
-/** What "All chats" can be filtered to: everything, the user's own, one group of automatic ones, or every chat an
- *  external source opened (`external`: Lark /agent's and other extensions', EXTERNAL_ORIGINS; the phone tab bar's
- *  Channel chats, lib/phone-nav.ts). */
-export type OriginFilter = "all" | "mine" | "external" | AutoOrigin;
+/** What "All chats" can be filtered to: everything, the user's own, active directions, one group of automatic ones,
+ *  or every chat an external source opened (`external`: Lark /agent's and other extensions', EXTERNAL_ORIGINS; the
+ *  phone tab bar's Channel chats, lib/phone-nav.ts). */
+export type OriginFilter = "all" | "mine" | "directions" | "external" | AutoOrigin;
 
 const USER_ORIGINS = new Set(["", "user", "channel"]);
 
@@ -254,4 +254,9 @@ export function unlistedConversations(
     return rowBelongsToAssistant(assistant, s) && s.session_id !== assistant.main && s.session_id !== assistant.background_supervisor &&
       !listed.has(key(machine, s.session_id));
   }).map((s) => s.session_id);
+}
+
+export function isContinuation(s: Pick<Session, "continued_from" | "title">): boolean {
+  // Older hubs only identify these chats by their generated titles.
+  return Boolean(s.continued_from) || /^(接上旧主对话|旧主对话(?:\s*·|$))/.test(s.title?.trim() ?? ""); // i18n-ignore
 }

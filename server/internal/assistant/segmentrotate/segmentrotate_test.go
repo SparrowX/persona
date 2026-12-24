@@ -610,6 +610,41 @@ func TestBoundAndRenderBoundedHandoffPreserveLargeMultibyteCore(t *testing.T) {
 	}
 }
 
+func TestSegmentHistoryFitsHandoffBudget(t *testing.T) {
+	h := prompts.SegmentHandoff{
+		Previous:  prompts.EngineHandoffTranscript{Engine: "agy", Session: "newest", Path: "/" + strings.Repeat("x", 512)},
+		Recent:    []prompts.HandoffTurn{{Role: "user", Text: "real request"}},
+		OpenTodos: "todo-open", WorkflowProtocols: "loaded protocol", Text: "Next",
+	}
+	for i := range 8 {
+		h.Older = append(h.Older, prompts.EngineHandoffTranscript{Engine: "codex", Session: fmt.Sprintf("thread-%d", i), Path: "/" + strings.Repeat("x", 511)})
+	}
+	for _, language := range []string{"en", "zh-Hans", "ja"} {
+		h.Language = language
+		got := RenderSegment(h)
+		if strings.Count(got, "thread-") != 4 || !strings.Contains(got, "thread-3") || strings.Contains(got, "thread-4") || strings.Contains(got, h.Previous.Path) {
+			t.Fatalf("invalid session list: %s", got)
+		}
+		for _, want := range []string{"newest", "conversation_read", "real request", "todo-open", "loaded protocol", h.Older[0].Path} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s missing %q", language, want)
+			}
+		}
+		full := h
+		full.Summary = strings.Repeat("s", SummaryMaxBytes)
+		full.OpenTodos = strings.Repeat("t", OpenTodosMaxBytes)
+		full.WorkflowProtocols = strings.Repeat("p", WorkflowProtocolMaxBytes)
+		full.Recent = []prompts.HandoffTurn{}
+		for range 5 {
+			full.Recent = append(full.Recent, prompts.HandoffTurn{Role: "user", Text: strings.Repeat("q", 1180)})
+		}
+		got = RenderSegment(full)
+		if !utf8.ValidString(got) || len(strings.TrimSuffix(got, h.Text)) > BlockMaxBytes || !strings.HasSuffix(got, h.Text) || !strings.Contains(got, "newest") {
+			t.Fatalf("%s over budget or lost latest session: %d bytes", language, len(got))
+		}
+	}
+}
+
 func TestHandoffComponentBudgetsFitStoredDatabaseEnvelope(t *testing.T) {
 	// Mirrors conversation_switches.handoff's CHECK (octet_length(handoff) <= 262144)
 	// and PutConversationHandoff's serialized-JSON limit.
@@ -794,5 +829,92 @@ func TestStalledContextHandoffKeepsWorkWithoutTimeoutNoise(t *testing.T) {
 	if !NeedsTrailingToolHandoff(proto.Session{TurnErrorCode: proto.TurnErrorContextStalled}) ||
 		len(tail) != 1 || tail[0].Text != "Report saved" || len(summary) != 2 {
 		t.Fatalf("tail = %+v, summary = %+v", tail, summary)
+	}
+}
+
+func TestSanitizeTextStripsUnclosedPersonaContextFragments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unclosed block at start of text",
+			in:   "<persona-context kind=\"context\" title=\"Continuing conversation\">\n<summary>old summary</summary>\n<truncated 45520 bytes>",
+			want: "",
+		},
+		{
+			name: "unclosed block inside numbered user request item",
+			in:   "User prefix\n1. <persona-context kind=\"context\" title=\"Continuing conversation\">\n<summary>\nold summary\n<truncated 12000 bytes>",
+			want: "User prefix\n1.",
+		},
+		{
+			name: "escaped unclosed block inside numbered user request item",
+			in:   "User prefix\n1. &lt;persona-context kind=\"context\" title=\"Continuing conversation\"&gt;\n<summary>\nold summary\n<truncated 12000 bytes>",
+			want: "User prefix\n1.",
+		},
+		{
+			name: "escaped opening tag truncated before closing bracket",
+			in:   "User prefix\n1. &lt;persona-context kind=\"context\" title=\"Contin",
+			want: "User prefix\n1.",
+		},
+		{
+			name: "inline unclosed tag with attributes",
+			in:   "Keep prefix <persona-context kind=\"context\" title=\"Old\">leaked inline handoff",
+			want: "Keep prefix",
+		},
+		{
+			name: "bare tag starting a truncated multiline block",
+			in:   "Keep prefix <persona-context>\nStart\n<truncated 123 bytes>",
+			want: "Keep prefix",
+		},
+		{
+			name: "uppercase unclosed context tag",
+			in:   "Keep prefix <PERSONA-CONTEXT kind=\"context\">\nleaked body",
+			want: "Keep prefix",
+		},
+		{
+			name: "legitimate inline prose mentioning persona-context stays intact",
+			in:   "Keep the <persona-context> documentation accurate.",
+			want: "Keep the <persona-context> documentation accurate.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeText(tc.in)
+			if got != tc.want {
+				t.Fatalf("SanitizeText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBoundHandoffRejectsTruncatedAgyCheckpointSummary(t *testing.T) {
+	smallTruncated := "# Resuming from a compaction\n\n" +
+		"# User Requests\n" +
+		"1. <persona-context kind=\"context\" title=\"Continuing\">\n" +
+		"<summary>\nOld stale summary.\n" +
+		"<truncated 12000 bytes>\n" +
+		"2. Follow-up request\n" +
+		"<truncated 45520 bytes>\n"
+
+	_, _, outSummary, _, partial := BoundHandoff("agy", "model-x", smallTruncated, nil, false)
+	if outSummary != "" || !partial {
+		t.Fatalf("expected truncated AGY checkpoint to be rejected with partial=true, got summary=%q partial=%v", outSummary, partial)
+	}
+
+	validCore := "<summary>\n## Decisions\n- Real new summary.\n</summary>"
+	midTruncatedWithReal := "# Resuming from a compaction\n\n" +
+		"# User Requests\n" +
+		"1. <persona-context kind=\"context\" title=\"Continuing\">\n" +
+		"<summary>\nOld stale summary.\n" +
+		"<truncated 2048 bytes>\n" +
+		"2. Follow-up request\n\n" +
+		validCore + "\n"
+
+	_, _, outValid, _, _ := BoundHandoff("agy", "model-x", midTruncatedWithReal, nil, false)
+	if outValid != validCore {
+		t.Fatalf("expected valid trailing summary to survive BoundHandoff, got %q, want %q", outValid, validCore)
 	}
 }

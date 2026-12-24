@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TaskDetailRow, TaskSummary } from "../features/tasks/types";
+import { taskInConversation } from "./task-cards";
 import {
-  directionOriginFallback,
   enrichDomainTaskRows,
   isPersonalDomainRow,
   mergeDomainTodoRows,
@@ -15,6 +15,7 @@ import {
   taskDomainBackboneEnabled,
   taskSummaryToTodo,
 } from "./todo-domain-wire";
+import { failedToStart, todoStatus } from "./todos";
 
 const summary = (over: Partial<TaskSummary> = {}): TaskSummary =>
   ({
@@ -84,6 +85,13 @@ describe("taskSummaryToTodo", () => {
     expect(plain.supervision).toBeUndefined();
   });
 
+  it("reads a finished task that waits for the owner's check as that check (#40216)", () => {
+    const todo = taskSummaryToTodo(summary({ phase: "pending_review", effective_direction_id: "dir-a" as never }));
+    expect(todo.supervision).toEqual({ supervisor: "dir-a", state: "user_check" });
+    expect(taskSummaryToTodo(summary({ phase: "pending_review" })).supervision).toEqual({ supervisor: "", state: "user_check" });
+    expect(taskSummaryToTodo(summary({ phase: "needs_you" })).supervision).toBeUndefined();
+  });
+
   it("writes the Core wait in the To-dos wait's words", () => {
     const wait = (w: NonNullable<TaskSummary["wait"]>) => taskSummaryToTodo(summary({ phase: "waiting", wait: w })).wait;
     expect(wait({ kind: "external", reason: "Fix the layout" })).toEqual({ kind: "external_event", reason: "Fix the layout" });
@@ -134,6 +142,56 @@ describe("taskDetailToTodoRow", () => {
     expect(todo?.origin).toBe("dir-a");
   });
 
+  it("keeps follow-up diagnostics without replacing the prior round's headline status (#39513)", () => {
+    const narrow = summary({ phase: "idle", idle: { reason: "finished" } });
+    const detail = taskDetailToTodoRow({
+      ...narrow,
+      created_at: "2026-12-01T00:00:00Z",
+      done_at: null,
+      notes: "",
+      quiet: false,
+      agents: [
+        { machine_id: "box", session_id: "round-1", linked_at: "2026-12-01T00:00:00Z" },
+        { machine_id: "box", session_id: "round-2", linked_at: "2026-12-01T00:02:00Z", start_error: "readonly_unsupported" },
+      ],
+      start_error: "readonly_unsupported: follow-up launch failed",
+      start_failure: { code: "readonly_unsupported", retry: true },
+      retry_with: ["claude", "codex"],
+    });
+    expect(detail).toMatchObject({
+      start_error: "readonly_unsupported: follow-up launch failed",
+      start_failure: { code: "readonly_unsupported", retry: true },
+      retry_with: ["claude", "codex"],
+    });
+    expect(failedToStart(detail!)).toBe(false);
+    expect(failedToStart({ ...detail!, idle: { reason: "stopped" } })).toBe(false);
+    const live = { ...detail!, phase: "working" as const, idle: undefined, working: { reason: "reviewing" as const } };
+    expect(failedToStart(live)).toBe(false);
+    expect(failedToStart(taskSummaryToTodo(narrow))).toBe(false);
+    expect(todoStatus(detail!)).toBe(todoStatus(taskSummaryToTodo(narrow)));
+    expect(todoStatus(detail!)).not.toBe("failed");
+  });
+
+  it("keeps a genuine initial Core start failure aligned with its narrow row", () => {
+    const narrow = summary({ phase: "idle", idle: { reason: "start_failed" }, failed_start_superseded: false });
+    const detail = taskDetailToTodoRow({
+      ...narrow,
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:01:00Z",
+      done_at: "2026-12-01T00:01:00Z",
+      notes: "",
+      quiet: false,
+      agents: [],
+      start_error: "launcher_missing",
+    });
+    expect(failedToStart(detail!)).toBe(true);
+    expect(failedToStart({ ...detail!, phase: "needs_you", idle: undefined, needs: { kind: "retry" } })).toBe(true);
+    expect(failedToStart({ ...detail!, phase: "needs_you", idle: undefined, needs: { kind: "retry" }, failed_start_superseded: undefined })).toBe(true);
+    expect(failedToStart(taskSummaryToTodo(narrow))).toBe(true);
+    expect(todoStatus(detail!)).toBe("failed");
+    expect(todoStatus(taskSummaryToTodo(narrow))).toBe("failed");
+  });
+
   it("returns undefined for a malformed detail", () => {
     expect(taskDetailToTodoRow(undefined)).toBeUndefined();
     expect(taskDetailToTodoRow({ id: "" } as TaskDetailRow)).toBeUndefined();
@@ -147,35 +205,6 @@ describe("narrowWaitingFallback", () => {
     expect(narrowWaitingFallback({ phase: "needs_you", effective_direction_id: "dir-a" as never }))
       .toEqual({ supervision: { supervisor: "dir-a", state: "needs_user" } });
     expect(narrowWaitingFallback({ phase: "needs_you" }).supervision?.supervisor).toBe("");
-  });
-});
-
-describe("directionOriginFallback", () => {
-  it("stamps the resolved direction onto origin when detail has neither origin nor supervisor", () => {
-    expect(directionOriginFallback({ effective_direction_id: "dir-a" as never }, { id: "t" } as never))
-      .toEqual({ origin: "dir-a" });
-  });
-
-  it("prefers the detail's own effective direction over the summary's", () => {
-    expect(directionOriginFallback(
-      { effective_direction_id: "summary-dir" as never },
-      { id: "t", effective_direction_id: "detail-dir" } as never,
-    )).toEqual({ origin: "detail-dir" });
-  });
-
-  it("does not override a real origin or supervision supervisor", () => {
-    expect(directionOriginFallback(
-      { effective_direction_id: "dir-a" as never },
-      { id: "t", origin: "main" } as never,
-    )).toBeUndefined();
-    expect(directionOriginFallback(
-      { effective_direction_id: "dir-a" as never },
-      { id: "t", supervision: { supervisor: "sup" } } as never,
-    )).toBeUndefined();
-  });
-
-  it("stays undefined when no direction is known", () => {
-    expect(directionOriginFallback({}, { id: "t" } as never)).toBeUndefined();
   });
 });
 
@@ -195,17 +224,36 @@ describe("enrichDomainTaskRows", () => {
     expect(byId.get("r1")?.supervision).toBeUndefined();
   });
 
-  it("homes a detail row lacking origin/supervisor via the summary effective direction", () => {
-    const details = new Map([["w1", { id: "w1", ask: { outcome: "decide" } } as never]]);
-    const rows = enrichDomainTaskRows([waiting], details);
-    expect(rows[0].origin).toBe("dir-a");
+  it("does not keep a summary's check on a task whose detail has moved on (#40216)", () => {
+    const [row] = enrichDomainTaskRows([verify], new Map([["v1", { id: "v1", phase: "working", working: { reason: "running" } } as never]]));
+    expect(row).toMatchObject({ phase: "working" });
+    expect(row?.supervision).toBeUndefined();
   });
 
-  it("lets a detail's own home win over the summary's direction", () => {
+  it("preserves effective_direction_id without forging origin when detail lacks origin/supervisor", () => {
+    const details = new Map([["w1", { id: "w1", ask: { outcome: "decide" } } as never]]);
+    const rows = enrichDomainTaskRows([waiting], details);
+    expect(rows[0].origin).toBeUndefined();
+    expect(rows[0].effective_direction_id).toBe("dir-a");
+    expect(taskInConversation(rows[0], "dir-a")).toBe(true);
+    expect(taskInConversation(rows[0], "dir-other")).toBe(false);
+  });
+
+  it("prefers the detail's own effective_direction_id and keeps real origin/supervisor intact", () => {
     const supervised = enrichDomainTaskRows([waiting], new Map([["w1", { id: "w1", supervision: { supervisor: "dir-b" } } as never]]));
     expect(supervised[0].origin).toBeUndefined();
-    const origin = enrichDomainTaskRows([waiting], new Map([["w1", { id: "w1", origin: "conv-main" } as never]]));
+    expect(supervised[0].effective_direction_id).toBe("dir-a");
+    expect(taskInConversation(supervised[0], "dir-a")).toBe(true);
+    expect(taskInConversation(supervised[0], "dir-b")).toBe(true);
+
+    const origin = enrichDomainTaskRows(
+      [waiting],
+      new Map([["w1", { id: "w1", origin: "conv-main", effective_direction_id: "dir-detail" } as never]]),
+    );
     expect(origin[0].origin).toBe("conv-main");
+    expect(origin[0].effective_direction_id).toBe("dir-detail");
+    expect(taskInConversation(origin[0], "conv-main")).toBe(true);
+    expect(taskInConversation(origin[0], "dir-detail")).toBe(true);
   });
 });
 

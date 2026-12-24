@@ -56,7 +56,14 @@ func NewHub(base, token string, scopes []string) *Hub {
 		base:   base,
 		token:  token,
 		scopes: scopes,
-		http:   &http.Client{Timeout: 10 * time.Second, Transport: http.DefaultTransport},
+		http: &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: http.DefaultTransport,
+			// Never follow a redirect: the request carries the Hub bearer token, and Go keeps
+			// that header across a same-host port change. A 3xx is returned as the last response
+			// and reported as an error by call instead of replaying the credential elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 

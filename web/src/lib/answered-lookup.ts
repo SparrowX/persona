@@ -5,13 +5,10 @@
 // at once, and so does a needs_you the hub sent after the answer (a second card still on its way, a TUI dialog).
 // A deny shows "Working" too until the next push: the agent goes on either way. A card handed back to the computer is not
 // an answer (the agent waits there), and a needs_you pushed before the hub withdrew the card is the old one (#4877).
-import { foldedState } from "./child-sessions";
-import { homeKey } from "./folded-rows";
+import { foldedState, homeSessionKey, sessionKey } from "./child-sessions";
 import { makeSessionLookup, withInteractionLookup, type SessionLookup } from "./todos";
 import type { AnsweredCard } from "./store";
 import type { Interaction, Session } from "./types";
-
-const key = (mid: string, sid: string) => `${mid}/${sid}`;
 
 // One answered copy per session object: store selectors compare what they return, so the same session gives back the
 // same copy until the hub sends a new one.
@@ -41,7 +38,7 @@ function answeredBy(answered: Record<string, AnsweredCard>): Map<string, Answere
   for (const a of Object.values(answered)) {
     if (a.handedBack) continue;
     // a child session's card is its parent's to answer and to count (#5120): answered, the parent's row stops waiting
-    const k = homeKey(a.ix);
+    const k = homeSessionKey(a.ix);
     const cur = out.get(k);
     out.set(k, { at: Math.max(cur?.at ?? 0, a.at ?? 0), pending: Boolean(cur?.pending) || !a.withdrawn });
   }
@@ -50,7 +47,7 @@ function answeredBy(answered: Record<string, AnsweredCard>): Map<string, Answere
 
 /** Whether an agent's needs_you is only the hub not having caught up with a card answered here. */
 export function answeredHere(s: Session, waiting: ReadonlySet<string>, answered: ReadonlyMap<string, AnsweredMark>): boolean {
-  const k = key(s.machine_id, s.session_id);
+  const k = sessionKey(s.machine_id, s.session_id);
   const mark = answered.get(k);
   if (mark === undefined || foldedState(s) !== "needs_you" || waiting.has(k)) return false;
   // Until the hub withdraws the card, a push saying needs_you comes from before the answer took, whatever its time:
@@ -67,7 +64,7 @@ export function answeredLookup(sessions: Session[] | Record<string, Session[]> |
   const base = typeof sessions === "function" ? sessions : makeSessionLookup(sessions);
   const done = answeredBy(answered);
   if (!done.size) return withInteractionLookup(base, interactions);
-  const waiting = new Set(interactions.map(homeKey));
+  const waiting = new Set(interactions.map(homeSessionKey));
   const lookup = (mid: string, sid: string) => {
     const s = base(mid, sid);
     return s && answeredHere(s, waiting, done) ? answeredCopy(s) : s;
@@ -80,7 +77,7 @@ export function answeredLookup(sessions: Session[] | Record<string, Session[]> |
 export function answeredSessions(sessions: Session[], interactions: Interaction[], answered: Record<string, AnsweredCard>): Session[] {
   const done = answeredBy(answered);
   if (!done.size) return sessions;
-  const waiting = new Set(interactions.map(homeKey));
+  const waiting = new Set(interactions.map(homeSessionKey));
   let changed = false;
   const out = sessions.map((s) => {
     if (!answeredHere(s, waiting, done)) return s;
@@ -94,16 +91,16 @@ export function answeredSessions(sessions: Session[], interactions: Interaction[
  *  one of its cards (ms), undefined for none; `pending`: the hub has yet to withdraw one of them (answerPending). */
 export function answeredSession(s: Session, waiting: boolean, answeredAt: number | undefined, pending = false): Session {
   if (answeredAt === undefined) return s;
-  const k = key(s.machine_id, s.session_id);
+  const k = sessionKey(s.machine_id, s.session_id);
   return answeredHere(s, waiting ? new Set([k]) : new Set(), new Map([[k, { at: answeredAt, pending }]])) ? answeredCopy(s) : s;
 }
 
 /** When this page last answered one of a session's cards (ms), for answeredSession. */
 export function lastAnsweredAt(answered: Record<string, AnsweredCard>, mid: string, sid: string): number | undefined {
-  return answeredBy(answered).get(key(mid, sid))?.at;
+  return answeredBy(answered).get(sessionKey(mid, sid))?.at;
 }
 
 /** Whether the hub has yet to withdraw a card this page answered for a session, for answeredSession. */
 export function answerPending(answered: Record<string, AnsweredCard>, mid: string, sid: string): boolean {
-  return answeredBy(answered).get(key(mid, sid))?.pending ?? false;
+  return answeredBy(answered).get(sessionKey(mid, sid))?.pending ?? false;
 }

@@ -26,9 +26,6 @@ func (s *Service) followHandoffOn(ctx context.Context) bool {
 	return s.followAcrossAgents(ctx) && s.segmentsEnabled(ctx)
 }
 
-// FollowAcrossAgents tells Switch all models whether a conversation on another kind of agent can follow the defaults.
-func (h modelsHost) FollowAcrossAgents(ctx context.Context) bool { return h.s.followHandoffOn(ctx) }
-
 // followHandoff hands conversation sid on machine off to its defaults' launcher when they run another kind of agent.
 func (s *Service) followHandoff(ctx context.Context, machine, sid string, p map[string]any) bool {
 	if !s.followHandoffOn(ctx) || s.isConfirmedVisitor(ctx, machine, sid) {
@@ -37,7 +34,7 @@ func (s *Service) followHandoff(ctx context.Context, machine, sid string, p map[
 	var c *db.LogicalConversation
 	if st, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		var err error
-		if c, err = st.LogicalConversation(ctx, machine, sid); err != nil {
+		if _, c, err = s.logicalHistory().SwitchSource(ctx, st, machine, sid); err != nil {
 			return false
 		}
 	}

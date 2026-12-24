@@ -215,3 +215,45 @@ func TestReclaimClosedPreservesLaunchDuringSkip(t *testing.T) {
 	c = New(startingWorkspaceHost{host})
 	check("worktree_in_use")
 }
+
+func TestReclaimInspectWorkspaceDriftSkipsReclaimAndDeadLetters(t *testing.T) {
+	ctx := t.Context()
+	var inspectCalls, reclaimCalls int
+	c, st := workspaceFixture(t, func(_ context.Context, _, method string, params any) (any, error) {
+		req := params.(taskworkspace.Request)
+		switch method {
+		case "task.workspace.prepare":
+			return readyReceipt(req), nil
+		case "task.workspace.inspect":
+			inspectCalls++
+			r := readyReceipt(req)
+			r.Error = taskworkspace.Failure("workspace_drift", "inspect", req.OperationID, "web", req.Plan.RootPath)
+			return r, nil
+		case "task.workspace.reclaim":
+			reclaimCalls++
+			t.Fatalf("unexpected reclaim call after inspect workspace_drift")
+			return taskworkspace.Record{}, nil
+		default:
+			t.Fatalf("unexpected Node call %s", method)
+			return taskworkspace.Record{}, nil
+		}
+	})
+	ready := prepareReclaimFixture(t, c)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	setReclaimRetention(t, c, st, taskworkspace.RetentionImmediate, now.Add(-time.Hour))
+	setReclaimClosed(t, st, true, now)
+
+	for range 12 {
+		c.ReclaimClosed(ctx, now.Add(time.Minute))
+	}
+	if reclaimCalls != 0 {
+		t.Fatalf("reclaimCalls = %d, want 0", reclaimCalls)
+	}
+	if inspectCalls != 8 {
+		t.Fatalf("inspectCalls = %d, want 8 (dead-letter after reclaimFailureLimit)", inspectCalls)
+	}
+	r, err := st.TaskWorkspace(ctx, testTodoID, ready.OperationID)
+	if err != nil || r == nil || !r.ReclaimPaused(now) || r.ReclaimError == nil || r.ReclaimError.Code != "workspace_drift" {
+		t.Fatalf("expected paused workspace_drift record, got %+v %v", r, err)
+	}
+}

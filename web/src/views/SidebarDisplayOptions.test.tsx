@@ -224,12 +224,12 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     const recentRow = () => host.querySelector<HTMLAnchorElement>('a[href="/persona/recent-1"]')!;
     const trigger = () => host.querySelector<HTMLButtonElement>("[data-sidebar-row-display-btn]")!;
 
-    // Default untouched state matches main: machine capsules, fork/origin icons, timestamps, and direction hints all visible
-    expect(mainRow().querySelector("[data-execution-machine]")).not.toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    // Default untouched state: machine capsules start hidden (#40229), while fork/origin icons, timestamps, and direction hints are visible
+    expect(mainRow().querySelector("[data-execution-machine]")).toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(leadRow().textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
-    expect(recentRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(recentRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(recentRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
 
@@ -246,15 +246,15 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(menuCheckbox(t("sidebar-display.todo_tag"))!.getAttribute("aria-checked")).toBe("false");
     expect(JSON.parse(localStorage.getItem(ROW_DISPLAY_KEY)!)).toEqual({ todoTag: false });
 
-    // 1. Toggle Machine badge off independently
+    // 1. Toggle Machine badge on independently
     const machineItem = menuCheckbox(t("sidebar-display.machine_badge"))!;
-    expect(machineItem.getAttribute("aria-checked")).toBe("true");
+    expect(machineItem.getAttribute("aria-checked")).toBe("false");
     act(() => machineItem.click());
     await flush();
-    expect(menuCheckbox(t("sidebar-display.machine_badge"))!.getAttribute("aria-checked")).toBe("false");
-    expect(mainRow().querySelector("[data-execution-machine]")).toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
-    expect(recentRow().querySelector("[data-execution-machine]")).toBeNull();
+    expect(menuCheckbox(t("sidebar-display.machine_badge"))!.getAttribute("aria-checked")).toBe("true");
+    expect(mainRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(recentRow().querySelector("[data-execution-machine]")).not.toBeNull();
     // Other metadata stays visible
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
@@ -288,7 +288,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     act(() => root.unmount());
     root = createRoot(host);
     await mountSidebar();
-    expect(host.querySelector("[data-execution-machine]")).toBeNull();
+    expect(host.querySelector("[data-execution-machine]")).not.toBeNull();
     expect(host.querySelector('[data-origin-mark="spawned"]')).toBeNull();
     expect(host.querySelector<HTMLAnchorElement>('a[href="/persona/recent-1"]')?.querySelector("time")).toBeNull();
 
@@ -299,7 +299,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     act(() => resetBtn.click());
     await flush();
     expect(localStorage.getItem(ROW_DISPLAY_KEY)).toBeNull();
-    expect(leadRow().querySelector("[data-execution-machine]")).not.toBeNull();
+    expect(leadRow().querySelector("[data-execution-machine]")).toBeNull();
     expect(leadRow().querySelector('[data-origin-mark="spawned"]')).not.toBeNull();
     expect(recentRow().querySelector("time")).not.toBeNull();
 
@@ -309,7 +309,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(undoBtn).toBeDefined();
     act(() => undoBtn.click());
     await flush();
-    expect(host.querySelector("[data-execution-machine]")).toBeNull();
+    expect(host.querySelector("[data-execution-machine]")).not.toBeNull();
     expect(host.querySelector('[data-origin-mark="spawned"]')).toBeNull();
   });
 
@@ -396,7 +396,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
 
     expect(group().querySelector("[data-group-title]")?.textContent).toBe(t("sidebar-display.nav_header"));
     // every page has its check, on by default, and nothing to reset yet
-    expect(check("review-center").getAttribute("aria-checked")).toBe("true");
+    expect(check("routines").getAttribute("aria-checked")).toBe("true");
     expect(check(extKey).getAttribute("aria-checked")).toBe("true");
     expect(check(extKey).textContent).toContain("Demo Board");
     expect(resetButton()).toBeUndefined();
@@ -405,7 +405,7 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     const heading = [...group().querySelectorAll("h3")].find((h) => h.textContent === t("sidebar-display.extensions_group"))!;
     expect(heading).toBeDefined();
     expect(heading.compareDocumentPosition(check(extKey)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(heading.compareDocumentPosition(check("review-center")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(heading.compareDocumentPosition(check("routines")) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
 
     // Settings is required: checked, disabled, says so, and a click changes nothing
     expect(check("settings").getAttribute("aria-checked")).toBe("true");
@@ -416,37 +416,37 @@ describe("sidebar display options (#27527): the rows' button in the sidebar, the
     expect(check("settings").getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toBeNull();
 
-    // External Reviews and the extension's page are under More by default
+    // Routines and the extension's page are under More by default
     act(() => moreFold()!.querySelector<HTMLButtonElement>(":scope > button[aria-expanded]")!.click());
     await flush();
-    expect(moreLinks()).toContain("/review-center");
+    expect(moreLinks()).toContain("/routines");
     expect(moreLinks()).toContain(extHref);
 
     // unchecking them in Settings takes them out of the sidebar at once
-    act(() => check("review-center").click());
+    act(() => check("routines").click());
     act(() => check(extKey).click());
     await flush();
-    expect(check("review-center").getAttribute("aria-checked")).toBe("false");
+    expect(check("routines").getAttribute("aria-checked")).toBe("false");
     expect(check(extKey).getAttribute("aria-checked")).toBe("false");
-    expect(moreLinks()).not.toContain("/review-center");
+    expect(moreLinks()).not.toContain("/routines");
     expect(moreLinks()).not.toContain(extHref);
     // ⌘K Quick Search and direct routes still have them
-    expect(latestNav!.all.some((p) => p.k === "review-center")).toBe(true);
+    expect(latestNav!.all.some((p) => p.k === "routines")).toBe(true);
     expect(latestNav!.all.some((p) => p.k === extKey)).toBe(true);
     // the same browser storage as before the move
-    expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain("review-center");
+    expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain("routines");
     expect(localStorage.getItem(HIDDEN_NAV_PAGES_KEY)).toContain(extKey);
     expect(resetButton()).toBeDefined();
 
     // with Settings moved to the list and the rest of More hidden, More goes away
     act(() => setPageShown("settings", true));
     await flush();
-    for (const k of ["routines", "kb", "machines"]) act(() => check(k).click());
+    for (const k of ["kb", "machines"]) act(() => check(k).click());
     await flush();
     expect(moreFold()).toBeNull();
 
     // checking one again brings More back
-    act(() => check("review-center").click());
+    act(() => check("routines").click());
     await flush();
     expect(moreFold()).not.toBeNull();
 

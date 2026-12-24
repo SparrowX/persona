@@ -42,11 +42,12 @@ const (
 	ToolRoleLeader     ToolVisibilityRole = "leader"
 	ToolRoleBackground ToolVisibilityRole = "background"
 	ToolRoleOrdinary   ToolVisibilityRole = "ordinary"
+	ToolRoleRouter     ToolVisibilityRole = "router"
 )
 
 func (r ToolVisibilityRole) Valid() bool {
 	switch r {
-	case ToolRoleMain, ToolRoleLeader, ToolRoleBackground, ToolRoleOrdinary:
+	case ToolRoleMain, ToolRoleLeader, ToolRoleBackground, ToolRoleOrdinary, ToolRoleRouter:
 		return true
 	default:
 		return false
@@ -126,6 +127,9 @@ func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(st
 // VisibilityOnly skips catalog work on an attributed local call whose decision needs to be checked.
 type MCPToolsQuery struct {
 	CatalogOnly bool `json:"catalog_only,omitempty"` // Request just the visible catalog digest and discovery metadata.
+	// IdleSendCheck marks the CatalogOnly query a node makes before each message to an idle process (#40169). For it,
+	// the phones' tools the hub listed moments ago are recent enough; the rest of the catalog is still worked out.
+	IdleSendCheck bool `json:"idle_send_check,omitempty"`
 	// These caller fields are explicit on the wire, including for an unattributed non-assistant caller.
 	SessionID       wireids.SessionID `json:"session_id"`
 	Assistant       bool              `json:"assistant"`
@@ -144,6 +148,13 @@ type MCPToolsQuery struct {
 	// New nodes overwrite both from local state before sending; neither a runtime nor a model tool argument supplies them.
 	ModelSourceKnown   bool   `json:"model_source_known,omitempty"`
 	ModelSourceRoutine string `json:"model_source_routine,omitempty"`
+	// SessionProfile, RouterStartOpID, and RouterPreassignedSession are the node's attestation of its own
+	// router session state. New nodes overwrite all three from local state before sending so neither a
+	// runtime nor a model can forge or strip router isolation, allowing the manager to verify and durably
+	// recover finalID != preassignedID bindings after an outcome-unknown start RPC.
+	SessionProfile           SessionProfile    `json:"session_profile,omitempty"`
+	RouterStartOpID          proto.StartOpID   `json:"router_start_op_id,omitempty"`
+	RouterPreassignedSession wireids.SessionID `json:"router_preassigned_session,omitempty"`
 }
 
 type MCPToolsReply struct {
@@ -166,6 +177,9 @@ type MCPToolsReply struct {
 	// advertises the local code_exec aggregation tool only for such replies.
 	// Absent (older manager) reads as false.
 	CodeMode bool `json:"code_mode,omitempty"`
+	// CodeModeLevel is the V2 capability projection. Older peers ignore it and
+	// continue using CodeMode's boolean compatibility projection.
+	CodeModeLevel CodeModeLevel `json:"code_mode_level,omitempty"`
 	// SOTABudgets carries the manager's saved compact-surface byte budgets; absent keeps the shipped defaults.
 	SOTABudgets    *SOTAToolBudgets        `json:"sota_budgets,omitempty"`
 	Error          MCPDiscoveryFailure     `json:"error,omitempty"`

@@ -93,6 +93,9 @@ class HubLinksTest {
         assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Labs)), page("$hub/settings/labs"))
         assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Labs)), page("persona://open/settings/labs"))
         assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Labs)), page("persona://settings/labs"))
+        assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Templates)), page("$hub/settings?tab=general&template=default"))
+        assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Templates)), page("persona://open/settings?tab=general&template=default"))
+        assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Templates)), page("persona://settings/templates"))
         assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Managers)), page("$hub/settings?tab=managers"))
         assertEquals(HubPage.Screen(SettingsPageRoute(SettingsPage.Devices)), page("$hub/settings?tab=devices"))
     }
@@ -346,6 +349,10 @@ class HubLinksTest {
         assertTrue(
             "AndroidManifest.xml is missing persona:// hosts handled by HubLinks: $missing (declared: $declared)",
             missing.isEmpty(),
+        )
+        assertTrue(
+            "AndroidManifest.xml must declare open and settings hosts for external template deep links (declared: $declared)",
+            setOf("open", "settings").all { it in declared },
         )
     }
 

@@ -30,10 +30,14 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 		"archive_settings", "archive_refs", "archive_parts", "archive_sweeps",
 		"strength_exercises", "strength_sets", "strength_workouts",
 		"strength_plans", "strength_drafts", "strength_receipts",
-		"devices_tells", "devices_clients", "devices_workouts",
+		"devices_tells", "devices_clients", "devices_workouts", "devices_workout_parts",
 	}
-	if len(permissions) != 1 || len(records) != len(wantRecords) {
-		t.Fatalf("package root record grants = %+v, want %v", permissions, wantRecords)
+	hub, _ := permissions["hub"].([]any)
+	if len(permissions) != 2 || len(hub) != 2 || hub[0] != "device.relay:health-read" || hub[1] != "notify" {
+		t.Fatalf("package permissions = %+v, want storage plus device.relay:health-read and notify", permissions)
+	}
+	if len(records) != len(wantRecords) {
+		t.Fatalf("record grants = %+v, want %v", records, wantRecords)
 	}
 	for i, want := range wantRecords {
 		if records[i] != want {

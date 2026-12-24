@@ -137,6 +137,7 @@ GET /api/v1/sessions/{mid}/{sid}/items/{iid}/visualization
 GET /api/v1/sessions/{mid}/{sid}/screen
 GET /api/v1/sessions/{mid}/{sid}/swarm
 GET /api/v1/settings/account-language # account-wide assistant/hub language, full credentials only (locale_http.go)
+GET /api/v1/settings/device-prefs # live connected browser/desktop device-local preferences catalog & targets, full owner credentials only (httpauth/device_prefs_handlers.go)
 GET /api/v1/settings/fleet-autonomy # the owner's own switch in the built-in manager's manager.json, owner's signed-in device only (settings_fleet_autonomy.go)
 GET /api/v1/skills
 GET /api/v1/ws
@@ -169,6 +170,12 @@ POST /api/v1/admin/machines/{mid}/link-switch # admin relay to the computer's ma
 POST /api/v1/admin/nodes/{id}/revoke # loopback CLI compromised-node revocation (admin.go)
 POST /api/v1/admin/nodes/{id}/unrevoke # loopback CLI compromised-node unrevoke (admin.go)
 POST /api/v1/admin/password
+GET /api/v1/admin/webauthn/credentials
+POST /api/v1/admin/webauthn/register/begin
+POST /api/v1/admin/webauthn/register/finish
+DELETE /api/v1/admin/webauthn/credentials/{id}
+POST /api/v1/admin/webauthn/login/begin
+POST /api/v1/admin/webauthn/login/finish
 POST /api/v1/admin/peers
 POST /api/v1/admin/peers/code
 POST /api/v1/admin/peers/{hub_id}/center
@@ -299,6 +306,7 @@ PUT /api/v1/pins
 PUT /api/v1/push/ln-mode # push grading switch, legacy alias (push_grading.go)
 PUT /api/v1/push/grading # push grading switch, neutral alias of ln-mode (push_grading.go)
 PUT /api/v1/settings/account-language # account-wide assistant/hub language, full credentials only (locale_http.go)
+POST /api/v1/settings/device-prefs # live connected browser/desktop device-local preferences get/set/reset relay, full owner credentials only (httpauth/device_prefs_handlers.go)
 PUT /api/v1/settings/fleet-autonomy # the owner's own switch in the built-in manager's manager.json, audited, owner's signed-in device only (settings_fleet_autonomy.go)
 
 # Phone write delivery receipts (full credentials only).

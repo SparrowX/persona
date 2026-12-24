@@ -395,12 +395,15 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 			}, machine, now, false, pruneOpt)
 			didRecover := shrunk || recorded || pruned
 			out := keep(didRecover)
+			successAt := at
+			if !r.At.IsZero() {
+				successAt = r.At.UTC()
+			}
 			if didRecover {
-				successAt := at
-				if !r.At.IsZero() {
-					successAt = r.At.UTC()
-				}
 				c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(launcher), r.Model, successAt, c.hostLogf())
+			}
+			if r.Model != "" {
+				c.ClearModelCapacityCooldown(ctx, machine, launcher, cmp.Or(r.Scope, out.QuotaScope), r.Model, successAt)
 			}
 			return out
 		}
@@ -637,12 +640,21 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		b.wakeForRecovery()
 	}
 	b.Mu.Unlock()
-	if r.Ok && out.State == HealthOK {
+	if r.Ok {
 		successAt := at
 		if !r.At.IsZero() {
 			successAt = r.At.UTC()
 		}
-		c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(launcher), r.Model, successAt, c.hostLogf())
+		if out.State == HealthOK {
+			c.purposeHealth.RecordObservedProviderSuccess(LauncherProvider(launcher), r.Model, successAt, c.hostLogf())
+		}
+		if r.Model != "" {
+			clearScope := cmp.Or(r.Scope, out.QuotaScope)
+			if target.multiProto && target.protocol != "" {
+				clearScope = r.Scope
+			}
+			c.ClearModelCapacityCooldown(ctx, machine, launcher, clearScope, r.Model, successAt)
+		}
 	}
 	if healthChangeDue(before, old, out) {
 		c.healthChanged(ctx, out, before)
@@ -928,7 +940,7 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 					return
 				}
 			}
-			c.ObserveSessionTurn(ctx, machine, sess, "", assistantwire.TriageConfig{}, time.Now())
+			c.ObserveSessionTurn(ctx, machine, sess, "", assistantwire.TriageConfig{}, c.purposeHealth.clock())
 			if agy && h.Kind == ErrKindUsageLimit {
 				if matchedKey, _, blocked := c.agyModelQuotaMatch(ctx, machine, sess.Launcher, sess.Model, h, false); blocked && sess.UpdatedAt.After(h.agyModelCooldown(matchedKey).CheckedAt) {
 					c.RecordHealth(ctx, machine, sess.Launcher, HealthResult{Ok: true, Agent: "agy", Model: sess.Model, Scope: cmp.Or(sess.QuotaScope(), h.QuotaScope), Source: HealthSourceSession, At: sess.UpdatedAt, Observed: &h})
@@ -937,13 +949,15 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 			return
 		}
 	}
-	if errText, _ := c.host.LatestTurnError(sess); sess.Model != "" && IsCapacityUnavailableSession(sess, errText) {
-		c.RecordModelCapacityCooldown(ctx, machine, sess.Launcher, sess.QuotaScope(), sess.Model, sess.SessionID, errText, sess.UpdatedAt)
-		return
+	errText, _ := c.host.LatestTurnError(sess)
+	if observedModel := sessionObservedModel(&sess); observedModel != "" {
+		if kind, detail, ok := shortCooldownSessionFailure(sess, errText); ok {
+			c.recordModelCapacityCooldownAtWithKind(ctx, machine, sess.Launcher, sess.QuotaScope(), observedModel, sess.SessionID, kind, detail, sess.UpdatedAt, c.purposeHealth.clock())
+			return
+		}
 	}
 	if TransientRateLimited(sess) {
-		errText, _ := c.host.LatestTurnError(sess)
-		c.ObserveSessionTurn(ctx, machine, sess, errText, assistantwire.TriageConfig{}, time.Now())
+		c.ObserveSessionTurn(ctx, machine, sess, errText, assistantwire.TriageConfig{}, c.purposeHealth.clock())
 		return
 	}
 	c.RecordLauncherSessionLimit(ctx, machine, sess)
@@ -1046,7 +1060,7 @@ var startRequestErr = lazyre.New(`^directory .* does not exist$|^invalid launche
 var startRefusalCodes = []string{"bad_request", "codex_needs_prompt", "codex_resume", "codex_read_only", "orca_resume", "open_elsewhere", "runtime_session",
 	"native_archive_failed", "native_archive_busy", "native_archive_live",
 	proto.CodeResumeUnknown, "identity_conflict", "ultracode_unsupported", "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeNodeOutdated,
-	"visitor_ownership_unavailable", "visitor_unsupported", "visitor_session_mismatch",
+	"visitor_ownership_unavailable", "visitor_unsupported", "visitor_session_mismatch", "visitor_start_unconfirmed",
 	proto.CodeLauncherKindMissing, proto.CodeLauncherIncompatible, proto.CodeAgyCompanionOffline,
 	proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout,
 	proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive}

@@ -35,7 +35,9 @@ func sensitive(key string) bool {
 func protected(key string) bool {
 	switch strings.ToLower(key) {
 	case "internal_fleet_autonomy", "orchestration_policy", "confirm_autonomous", "auto_approve_reversible_settings",
-		"standing_authorizations", "permission_defaults", "default_permission_mode", "readonly_mode", "leader_acceptance_prompt", "auto_review_focus_prompt":
+		"standing_authorizations", "permission_defaults", "default_permission_mode", "readonly_mode", "leader_acceptance_prompt", "auto_review_focus_prompt",
+		"owner_reply_approval", "persistent_owner_action_cards", "owner_reply_approval_phrases", "approval_mirror_tools",
+		"workspace_cleanup_retention", "dispatch_policy", "start_defaults", "spending_cap", "workflow_budget":
 		return true
 	}
 	return sensitive(key)
@@ -52,7 +54,7 @@ func labGroup(key string) string {
 	case "visual_answers_density", "intelligent_ui_v1", "visual_answers_lane2b":
 		return "Visual answers"
 	case "work_guide", "agents_highlights", "timeline_highlights", "readable_work_rows", "collaboration_roles",
-		"covered_by_task", "worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav", "workspace_checkpoint_rewind":
+		"covered_by_task", "switch_reference_handoff", "worktree_build_cache", "health_strength_atlas", "sidebar_derived_nav", "workspace_checkpoint_rewind":
 		return "Assistant"
 	case "tasks_kernel":
 		return "Graduated"
@@ -68,7 +70,7 @@ func access(key string, v any) string {
 		return "read-only"
 	}
 	switch key {
-	case "manager", "cwd", "notes_effective", "conversation_groups_conditional", "conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated", "workspace_naming_version",
+	case "manager", "cwd", "notes_effective", "direction_limit", "conversation_groups_conditional", "conversation_pins_supported", "conversation_pins_orthogonal", "pinned_conversations", "pinned_directions_migrated", "workspace_naming_version",
 		"background_supervisor", "background_supervisor_announced", "background_supervisor_at", "background_supervisor_machine_id",
 		"chat_reply_hinted", "dictation_transcription_ready", "meeting_transcription_ready", "former_main", "limit_fallbacks_off",
 		"machine_handoffs", "main_machine_id", "main_rotated_from", "orchestration_policy_notice", "settings_revision":

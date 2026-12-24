@@ -19,12 +19,14 @@ var _ TodoReader = (*db.DB)(nil)
 // TodoHistory keeps only the identifiers of closed rows whose details are
 // absent from the book. The book lock protects membership, never database I/O.
 type TodoHistory[T any] struct {
-	reader  TodoReader
-	decode  func(db.TodoSupervisionRow) *T
-	cutoff  time.Time
-	cold    map[string]bool
-	written map[string]bool // notes published independently of the ledger
+	reader   TodoReader
+	decode   func(db.TodoSupervisionRow) *T
+	cutoff   time.Time
+	cold     map[string]bool
+	written  map[string]bool // notes published independently of the ledger
+	handoffs map[string]*T   // minimal retained handoff records for cold parents, keyed by parent id
 	historyCache[todoDetail[T]]
+	states historyCache[todoState] // every to-do's, open ones too (States)
 }
 
 type todoDetail[T any] struct {
@@ -38,7 +40,7 @@ func NewTodoHistory[T any](store any, decode func(db.TodoSupervisionRow) *T) *To
 		return nil
 	}
 	return &TodoHistory[T]{reader: reader, decode: decode, cutoff: time.Now().Add(-7 * 24 * time.Hour), cold: map[string]bool{},
-		historyCache: historyCache[todoDetail[T]]{limit: todoHistoryBytes}}
+		historyCache: historyCache[todoDetail[T]]{limit: todoHistoryBytes}, states: historyCache[todoState]{limit: briefHistoryBytes}}
 }
 
 // Index is called for terminal rows only. A failed start can still be open.
@@ -56,7 +58,35 @@ func (h *TodoHistory[T]) Promote(id string) {
 	if h != nil {
 		delete(h.cold, id)
 		delete(h.written, id)
+		delete(h.handoffs, id)
 		h.drop(id)
+	}
+}
+
+// SetHandoff stores a minimal handoff record for a cold parent under the book lock.
+func (h *TodoHistory[T]) SetHandoff(id string, v *T) {
+	if h == nil {
+		return
+	}
+	if v == nil {
+		delete(h.handoffs, id)
+		return
+	}
+	if h.handoffs == nil {
+		h.handoffs = map[string]*T{}
+	}
+	h.handoffs[id] = v
+}
+
+// VisitHandoffs iterates retained cold-parent handoff records under the caller's book lock.
+func (h *TodoHistory[T]) VisitHandoffs(fn func(parentID string, v *T)) {
+	if h == nil {
+		return
+	}
+	for id, v := range h.handoffs {
+		if v != nil {
+			fn(id, v)
+		}
 	}
 }
 

@@ -66,7 +66,6 @@ import {
   AGENTS_LAUNCH_EMPTY_START,
   AGENTS_LAUNCH_ENGINE_HOST,
   AGENTS_LAUNCH_MACHINE,
-  AGENTS_LAUNCH_PROJECT_DOCUMENT,
   AGENTS_LAUNCH_RECENT_SETUPS,
   AGENTS_LAUNCH_WORKSPACE,
   AGENTS_LAUNCH_WORKTREE,
@@ -270,12 +269,23 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     expect(q('[data-testid="new-agent-folder-trigger"]')?.textContent).not.toContain("Feature Worktree");
   });
 
-  it("renders recent setups on empty open, fills fields without auto-starting, and opens Options popover", async () => {
+  it("renders recent setups on empty open, fills fields without auto-starting, and opens Options popover when secondary controls are enabled", async () => {
     const recent: RecentSetup = {
       machine: "server", cwd: "/srv/code/app", launcher: "claude",
       model: "", agent_type: "claude", mode: "", effort: "", at: "2026-12-20T00:00:00Z",
     };
     localStorage.setItem(recentSetupsKey(), JSON.stringify([recent]));
+    state.placements = makeSnapshot([
+      makeBucket(AGENTS_LAUNCH_BAR_REGION, [
+        [AGENTS_LAUNCH_MACHINE, "pinned"],
+        [AGENTS_LAUNCH_WORKSPACE, "pinned"],
+        [AGENTS_LAUNCH_EMPTY_START, "pinned"],
+        [AGENTS_LAUNCH_RECENT_SETUPS, "pinned"],
+        [AGENTS_LAUNCH_WORKTREE, "more"],
+        [AGENTS_LAUNCH_COMPARE_RUNS, "more"],
+        [AGENTS_LAUNCH_ENGINE_HOST, "more"],
+      ]),
+    ]);
 
     act(() => root.render(<StagedNewAgentPage open onClose={() => {}} />));
     await flush();
@@ -349,7 +359,6 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
         [AGENTS_LAUNCH_EMPTY_START, "hidden"],
         [AGENTS_LAUNCH_RECENT_SETUPS, "hidden"],
         [AGENTS_LAUNCH_COMPARE_RUNS, "hidden"],
-        [AGENTS_LAUNCH_PROJECT_DOCUMENT, "hidden"],
       ]),
     ]);
 
@@ -401,7 +410,6 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
         [AGENTS_LAUNCH_RECENT_SETUPS, "hidden"],
         [AGENTS_LAUNCH_WORKTREE, "hidden"],
         [AGENTS_LAUNCH_COMPARE_RUNS, "hidden"],
-        [AGENTS_LAUNCH_PROJECT_DOCUMENT, "hidden"],
         [AGENTS_LAUNCH_ENGINE_HOST, "hidden"],
       ]),
     ]);
@@ -450,7 +458,6 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
         [AGENTS_LAUNCH_RECENT_SETUPS, "hidden"],
         [AGENTS_LAUNCH_WORKTREE, "hidden"],
         [AGENTS_LAUNCH_COMPARE_RUNS, "hidden"],
-        [AGENTS_LAUNCH_PROJECT_DOCUMENT, "hidden"],
         [AGENTS_LAUNCH_ENGINE_HOST, "hidden"],
       ]),
     ]);
@@ -475,6 +482,17 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
   });
 
   it("renders frameless ghost config strip triggers and compact frameless MoreOptions rows", async () => {
+    state.placements = makeSnapshot([
+      makeBucket(AGENTS_LAUNCH_BAR_REGION, [
+        [AGENTS_LAUNCH_MACHINE, "pinned"],
+        [AGENTS_LAUNCH_WORKSPACE, "pinned"],
+        [AGENTS_LAUNCH_EMPTY_START, "pinned"],
+        [AGENTS_LAUNCH_RECENT_SETUPS, "pinned"],
+        [AGENTS_LAUNCH_WORKTREE, "more"],
+        [AGENTS_LAUNCH_COMPARE_RUNS, "more"],
+        [AGENTS_LAUNCH_ENGINE_HOST, "more"],
+      ]),
+    ]);
     vi.useFakeTimers();
     try {
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -526,15 +544,6 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
       act(() => wtSwitch.click());
       expect(wtSection.querySelector("[data-worktree-branch]")).not.toBeNull();
       expect(wtSection.querySelector("[data-worktree-path]")).not.toBeNull();
-
-      // Project document row in More renders in compact mode without outer mx-2 mt-2 offset.
-      const docContainer = popover.querySelector<HTMLElement>(`[data-ui-placement="${AGENTS_LAUNCH_PROJECT_DOCUMENT}"]`)!;
-      expect(docContainer).not.toBeNull();
-      expect(docContainer.innerHTML).not.toContain("mx-2 mt-2");
-      const docBtn = docContainer.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-      expect(docBtn.getAttribute("aria-expanded")).toBe("false");
-      act(() => docBtn.click());
-      expect(docBtn.getAttribute("aria-expanded")).toBe("true");
     } finally {
       vi.useRealTimers();
     }
@@ -565,7 +574,7 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
             excluded_count: 0,
             machines: [],
             auto_machine_id: "mac",
-            hub_fallback: true,
+            hub_fallback: false,
             recommendations: [
               { machine_id: "mac", name: "MacBook", eligible: true, rank: 1, is_hub: true, summary: "14 GiB free RAM" },
             ],
@@ -619,14 +628,12 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     await flush();
     expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
 
-    // 2. Hub fallback shows frameless warning text (without Pill badge).
+    // 2. Hub auto-selection stays silent like any other healthy computer (headroom on trigger tooltip).
     dispatchMode = "fallback";
     act(() => root.render(<StagedNewAgentPage open key="fallback" onClose={() => {}} />));
     await flush();
-    const fallbackNotice = q<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
-    expect(fallbackNotice).not.toBeNull();
-    expect(fallbackNotice.className).not.toContain("bg-inset");
-    expect(fallbackNotice.textContent).toContain("14 GiB free RAM");
+    expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
+    expect(q<HTMLButtonElement>('[data-testid="new-agent-machine-trigger"]')?.title).toContain("14 GiB free RAM");
 
     // 3. No matching machine shows frameless warning text.
     dispatchMode = "none";

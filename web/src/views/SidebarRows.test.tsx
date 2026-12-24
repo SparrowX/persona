@@ -12,6 +12,7 @@ import { when } from "../lib/format";
 import { stateCount, stateName } from "../lib/state-labels";
 import type { RowHoverDetail } from "./SidebarRowHover";
 import { AgentRow, PersonaRow, SessionRow } from "./shell/navigation/Sidebar";
+import { ROW_TITLE_MIN } from "./SidebarParts";
 import { InSidebarRoot, isSplitStagePath, unreadShown } from "./shell/navigation/SidebarRows";
 import { conversationMenuItems } from "./ConversationMenuItems";
 
@@ -119,6 +120,38 @@ describe("an agent's row", () => {
       expect(link(html)).not.toContain("pr-8");
     }
     expect(activeHtml).toContain('data-row-active=""');
+  });
+});
+
+describe("a herdr tab and its Agent session in the running-now list (#16898)", () => {
+  const named: Session = { ...session, slot_id: "w1:t1", slot_name: "bugfix-codex-fork-home-isolation", pane_id: "w1:p1" };
+  const props = { ...rowProps, s: named, prefix: "bugfix-codex-fork-home-isolation", prefixClass: "min-w-0 truncate text-ink-3" };
+
+  it("gives each name its own line when stacked, and draws each once", () => {
+    const html = renderToStaticMarkup(<SessionRow {...props} stackPrefix active={false} />);
+    expect(html).toContain("data-herdr-tab-line");
+    expect(html).toContain('title="bugfix-codex-fork-home-isolation"');
+    expect(html.match(/>bugfix-codex-fork-home-isolation</g)).toHaveLength(1);
+    expect(html.match(/>整理文档</g)).toHaveLength(1);
+    expect(html).not.toContain("标签页 bugfix-codex-fork-home-isolation");
+  });
+
+  it("keeps the default's inline prefix and minimum title width", () => {
+    const html = renderToStaticMarkup(<SessionRow {...props} active={false} />);
+    expect(html).not.toContain("data-herdr-tab-line");
+    expect(html).toContain(ROW_TITLE_MIN);
+    expect(html.match(/>bugfix-codex-fork-home-isolation</g)).toHaveLength(1);
+    expect(html.match(/>整理文档</g)).toHaveLength(1);
+  });
+
+  it("preserves UltraMark on prefixed rows in both default inline and stacked modes (#16898)", () => {
+    const ultraSession: Session = { ...named, ultracode: true };
+    const inlineHtml = renderToStaticMarkup(<SessionRow {...props} s={ultraSession} active={false} />);
+    const stackedHtml = renderToStaticMarkup(<SessionRow {...props} s={ultraSession} stackPrefix active={false} />);
+    expect(inlineHtml).toContain('data-ultracode-mark="true"');
+    expect(inlineHtml).toContain(">bugfix-codex-fork-home-isolation<");
+    expect(stackedHtml).toContain('data-ultracode-mark="true"');
+    expect(stackedHtml).toContain("data-herdr-tab-line");
   });
 });
 

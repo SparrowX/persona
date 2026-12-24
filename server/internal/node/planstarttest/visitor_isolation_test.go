@@ -65,6 +65,16 @@ type visitorNodeHarness struct {
 	mu          sync.Mutex
 	savedStates map[string]json.RawMessage
 	statePuts   []string
+	bindings    map[string]string
+}
+
+func (h *visitorNodeHarness) checkBinding(key, id string) {
+	h.t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.bindings[key] != id {
+		h.t.Fatalf("manager did not bind %s before start returned: %v", id, h.bindings)
+	}
 }
 
 func (h *visitorNodeHarness) logs() string {
@@ -229,8 +239,26 @@ func newVisitorNodeHarness(t *testing.T, existingHome string, initialStates map[
 	}()
 
 	peer := rpc.New("hub", cHub)
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+	peer.OnRequest = func(_ context.Context, method string, data json.RawMessage) (any, error) {
 		switch method {
+		case "visitor.bind":
+			var q struct {
+				Start   string `json:"start"`
+				Runtime string `json:"runtime_id"`
+			}
+			if err := json.Unmarshal(data, &q); err != nil {
+				return nil, err
+			}
+			if q.Start == "refused" {
+				return nil, errors.New("ownership unavailable")
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.bindings == nil {
+				h.bindings = map[string]string{}
+			}
+			h.bindings[q.Start] = q.Runtime
+			return true, nil
 		case "state.load":
 			h.mu.Lock()
 			out := map[string]json.RawMessage{}
@@ -868,6 +896,45 @@ type fakeAgyRecord struct {
 	Params map[string]any `json:"params"`
 }
 
+// fakeAgyWorkerEnv is the environment of the test's process the fake companion runs as its worker ("" a sleep).
+const fakeAgyWorkerEnv = "PERSONA_FAKE_AGY_WORKER"
+
+// plantFakeAgy puts a fake built-in agy companion in home, and returns the file it logs its requests to.
+func plantFakeAgy(t *testing.T, home string) string {
+	t.Helper()
+	binDir := filepath.Join(home, ".local", "bin")
+	// Plant fake agy binary so RuntimeHost detects agy and spawns the built-in companion.
+	fakeAgyBin := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'agy 1.0.0'; exit 0; fi\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fakeAgyBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyLog := filepath.Join(home, "agy-rpc.jsonl")
+	fakeNode := "#!/bin/sh\nif [ \"$1\" = \"-v\" ] || [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-e\" ]; then echo '22.14.0'; exit 0; fi\nPERSONA_FAKE_AGY_COMPANION=1 PERSONA_FAKE_AGY_LOG=" + strconvQuote(agyLog) + " exec " + strconvQuote(exe) + " \"$@\"\n"
+	fakeNodePath := filepath.Join(binDir, "node")
+	if err := os.WriteFile(fakeNodePath, []byte(fakeNode), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Plant a minimal runtime package directory under PERSONA_RUNTIME_PACKAGES so RuntimeHost spawns our
+	// fake built-in agy companion via PERSONA_NODEJS with real PID + instance + caps.guest_isolation verification.
+	pkgDir := filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "antigravity")
+	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "companion.mjs"), []byte("// test fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "package.json"), []byte(`{"name":"persona-antigravity-runtime","version":"1.0.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERSONA_RUNTIME_PACKAGES", filepath.Join(home, "runtime-pkgs"))
+	t.Setenv("PERSONA_NODEJS", fakeNodePath)
+	return agyLog
+}
+
 // runFakeAgyCompanion acts as a real built-in Antigravity companion child process spawned by RuntimeHost
 // via PERSONA_NODEJS: it spawns a real descendant worker PID, advertises caps.guest_isolation=true, runs
 // session.attest_guest whenever guest_token/guest_policy is present, and logs every RPC to PERSONA_FAKE_AGY_LOG.
@@ -886,6 +953,10 @@ func runFakeAgyCompanion(args []string) int {
 	}
 	logPath := os.Getenv("PERSONA_FAKE_AGY_LOG")
 	worker := exec.Command("sleep", "30")
+	if env := os.Getenv(fakeAgyWorkerEnv); env != "" { // a process of the test's instead
+		worker = exec.Command(os.Args[0])
+		worker.Env = append(os.Environ(), strings.Split(env, "\n")...)
+	}
 	if err := worker.Start(); err != nil {
 		_, _ = os.Stderr.WriteString("fake-agy worker start: " + err.Error() + "\n")
 		return 2
@@ -1062,35 +1133,7 @@ func TestVisitorAgyFullSessionGuestIsolation(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Plant fake agy binary so RuntimeHost detects agy and spawns the built-in companion.
-	fakeAgyBin := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'agy 1.0.0'; exit 0; fi\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fakeAgyBin), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	agyLog := filepath.Join(home, "agy-rpc.jsonl")
-	fakeNode := "#!/bin/sh\nif [ \"$1\" = \"-v\" ] || [ \"$1\" = \"--version\" ] || [ \"$1\" = \"-e\" ]; then echo '22.14.0'; exit 0; fi\nPERSONA_FAKE_AGY_COMPANION=1 PERSONA_FAKE_AGY_LOG=" + strconvQuote(agyLog) + " exec " + strconvQuote(exe) + " \"$@\"\n"
-	fakeNodePath := filepath.Join(binDir, "node")
-	if err := os.WriteFile(fakeNodePath, []byte(fakeNode), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// Plant a minimal runtime package directory under PERSONA_RUNTIME_PACKAGES so RuntimeHost spawns our
-	// fake built-in agy companion via PERSONA_NODEJS with real PID + instance + caps.guest_isolation verification.
-	pkgDir := filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "antigravity")
-	if err := os.MkdirAll(pkgDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "companion.mjs"), []byte("// test fixture\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "runtime-pkgs", "persona-antigravity-runtime", "package.json"), []byte(`{"name":"persona-antigravity-runtime","version":"1.0.0"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PERSONA_RUNTIME_PACKAGES", filepath.Join(home, "runtime-pkgs"))
-	t.Setenv("PERSONA_NODEJS", fakeNodePath)
+	agyLog := plantFakeAgy(t, home)
 
 	h := newVisitorNodeHarness(t, home, nil)
 	assistantCwd := filepath.Join(h.dir, "assistant")
@@ -1146,6 +1189,7 @@ func TestVisitorAgyFullSessionGuestIsolation(t *testing.T) {
 		"cwd":            assistantCwd,
 		"launcher":       "agy",
 		"text":           "hello from feishu visitor",
+		"visitor_bind":   "conversation",
 		"new_session_id": "77777777-7777-4777-8777-777777777777",
 		"visitor":        true,
 		"origin_known":   true,
@@ -1161,6 +1205,7 @@ func TestVisitorAgyFullSessionGuestIsolation(t *testing.T) {
 		t.Fatalf("empty session_id from agy visitor start: %s", string(resRaw))
 	}
 
+	h.checkBinding("conversation", startRes.SessionID)
 	recs := readRecords()
 	var startRec, sendRec *fakeAgyRecord
 	for i := range recs {
@@ -1284,6 +1329,26 @@ func TestVisitorAgyFullSessionGuestIsolation(t *testing.T) {
 	if strings.Contains(string(h.state(ownerRes.SessionID)), `"visitor":true`) {
 		t.Fatalf("owner agy session unexpectedly marked visitor: %s", string(h.state(ownerRes.SessionID)))
 	}
+
+	// A refused claim must fail session.attest_guest before the first send.
+	beforeRefusal := len(readRecords())
+	if _, err := h.call("assistant.send", map[string]any{
+		"cwd": assistantCwd, "launcher": "agy", "text": "should not reach a turn",
+		"visitor": true, "visitor_bind": "refused", "origin_known": true,
+		"new_session_id": "88888888-8888-4888-8888-888888888888",
+	}); err == nil {
+		t.Fatal("visitor started without a manager acknowledgement")
+	}
+	var attempted bool
+	for _, r := range readRecords()[beforeRefusal:] {
+		attempted = attempted || r.Method == "session.start"
+		if r.Method == "session.send" {
+			t.Fatal("first turn delivered despite failed binding")
+		}
+	}
+	if !attempted {
+		t.Fatal("did not exercise guest attestation")
+	}
 }
 
 // MF-3: a visitor-spawned Agent on built-in agy (session.start, launcher=agy, caps.guest_isolation)
@@ -1370,6 +1435,7 @@ func TestVisitorAgyAgentStartSendAndResumeIsolated(t *testing.T) {
 	startRaw, err := h.call("session.start", map[string]any{
 		"cwd": h.cwd, "launcher": "agy", "host": "agy",
 		"prompt": "do agent work", "permission_mode": "bypassPermissions", "visitor": true,
+		"session_id": "66666666-6666-4666-8666-666666666666", "visitor_bind": "agent",
 	})
 	if err != nil {
 		t.Fatalf("visitor agy Agent session.start failed: %v", err)
@@ -1388,6 +1454,7 @@ func TestVisitorAgyAgentStartSendAndResumeIsolated(t *testing.T) {
 	if sid == "" {
 		t.Fatalf("empty session_id from agy Agent start: %s", string(startRaw))
 	}
+	h.checkBinding("agent", sid)
 	starts := readRecords("session.start")
 	if len(starts) != 1 {
 		t.Fatalf("expected 1 session.start on agy, got %d", len(starts))
@@ -1790,6 +1857,8 @@ func runFakeCodexSpaceServer(record string) int {
 		switch m.Method {
 		case "initialize":
 			result = map[string]any{"codexHome": os.Getenv("CODEX_HOME")}
+		case "config/read":
+			result = map[string]any{"config": map[string]any{"mcp_servers": map[string]any{}}}
 		case "thread/resume", "thread/start":
 			if m.Params.ThreadID != "" {
 				thread = m.Params.ThreadID
@@ -1803,7 +1872,7 @@ func runFakeCodexSpaceServer(record string) int {
 					[]byte(`{"timestamp":"2026-12-22T00:00:00Z","type":"session_meta","payload":{"id":"`+thread+`","cwd":"/tmp","originator":"codex_cli_rs"}}`+"\n"), 0o600)
 				threadObj["path"] = rolloutPath
 			}
-			result = map[string]any{"thread": threadObj}
+			result = map[string]any{"thread": threadObj, "approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly"}}
 		case "thread/read":
 			result = map[string]any{"thread": map[string]any{"id": thread, "status": map[string]any{"type": "idle"}, "turns": []any{}}}
 		case "thread/backgroundTerminals/list":
@@ -2010,6 +2079,7 @@ func TestVisitorCodexSpaceToolsExemption(t *testing.T) {
 			p := map[string]any{"cwd": spaceDir, "launcher": "codex", "text": "one", "origin": "channel", "origin_known": true}
 			if visitor {
 				p["visitor"] = true
+				p["new_session_id"] = "00000000-0000-4000-8000-000000000022"
 			}
 			_, err = h.call("assistant.send", p)
 			b, _ := os.ReadFile(record)

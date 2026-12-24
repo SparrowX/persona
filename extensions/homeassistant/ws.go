@@ -66,8 +66,17 @@ func (h *ha) dialWS(ctx context.Context) (*wsConn, error) {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(dctx, h.wsURL(), &websocket.DialOptions{HTTPClient: &http.Client{Transport: h.http.Transport}})
+	// Never follow a redirect on the handshake: the WebSocket upgrade itself carries no token,
+	// but the first auth message sends the long-lived access_token to whatever host the
+	// handshake lands on. A 3xx answer is returned as a dial error below.
+	c, resp, err := websocket.Dial(dctx, h.wsURL(), &websocket.DialOptions{HTTPClient: &http.Client{
+		Transport:     h.http.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}})
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, fmt.Errorf("连不上 Home Assistant 的 WebSocket（%s）：%w", h.host(), unwrapURL(err))
 	}
 	c.SetReadLimit(64 << 20) // the entity registry of a big home is a few MB

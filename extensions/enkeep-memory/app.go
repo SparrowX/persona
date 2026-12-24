@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/overview"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/portrait"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/recall"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/rulebook"
@@ -102,6 +103,8 @@ type app struct {
 	selfCardFreezeMu       sync.Mutex
 	selfCardFreezeCache    *selfCardFreezeCacheEntry
 	lastFast               time.Time          // the correction fast path's last look (curate.RunFast)
+	fastFailures           int                // consecutive scheduled fast-path failures; a success resets it
+	fastBackoffUntil       time.Time          // do not start another scheduled fast look before this time
 	fastRunning            bool               // true while RunFast executes concurrently with Daily/Weekly
 	fastScheduled          bool               // true while an async first run waits for its startup delay or starts
 	fastCancel             context.CancelFunc // cancels the scheduled or running fast path
@@ -214,6 +217,8 @@ type app struct {
 	histSeams *historyRunSeams
 	// dailyBackoff tracks per-day consecutive non-paused daily failure backoff under a.mu (0.7.8).
 	dailyBackoff map[string]dailyBackoffState
+	// suspended holds, under a.mu, the passes host pressure suspended (pressure_retry.go), by their triedKey.
+	suspended map[string]suspendedPass
 	// draining is set by DrainBackground (extension.drain): no background pass starts until it is cleared.
 	draining bool
 	// wirePlaces keeps the persisted wire-places-cache.json copy and singleflight
@@ -398,6 +403,11 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		// Four calls at once in the daily pass: what the project's limit allows (model.LimitConcurrent);
 		// every call still waits for a turn of the shared limiter, reruns behind the scheduled passes.
 		Workers: model.LimitConcurrent}
+	if hub != nil {
+		// The daily pass gives way to the hub's foreground through the typed Hub.HostPressure; a hub without
+		// host.pressure reads as no pressure (fail-open L0).
+		a.c.Pressure = pressure.NewClient(hub.HostPressure, func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) })
+	}
 	overview.SetExitApplicabilityMerge(a.applicabilityMergeMode())
 	a.c.SetPauseBackground(cfg.PauseBackground)
 	a.c.OnKBProjects = a.noteKBProjectsFetched
@@ -992,7 +1002,62 @@ func (a *app) schedule(ctx context.Context) {
 const (
 	fastRunDefaultTimeout = 5 * time.Minute
 	fastStartupDailyYield = 30 * time.Second
+	fastBackoffMax        = time.Hour
 )
+
+// fastFailureBackoff grows the pause after each consecutive failed fast look: twice the regular cadence after
+// the first failure, then 4x, 8x, ... capped at one hour. A slow or unavailable knowledge base therefore does
+// not get rescanned from the beginning every regular interval.
+func fastFailureBackoff(base time.Duration, failures int) time.Duration {
+	if base <= 0 || failures <= 0 {
+		return 0
+	}
+	d := base
+	for i := 0; i < failures; i++ {
+		if d >= fastBackoffMax/2 {
+			return fastBackoffMax
+		}
+		d *= 2
+	}
+	return min(d, fastBackoffMax)
+}
+
+// fastScheduleNow is the scheduler's clock: tests can pin it through Curator.Now.
+func (a *app) fastScheduleNow() time.Time {
+	if a.c != nil && a.c.Now != nil {
+		return a.c.Now()
+	}
+	return time.Now()
+}
+
+func (a *app) recordFastResult(err error, cancelled bool) {
+	now := a.fastScheduleNow()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cancelled {
+		return // shutdown, drain and hot-pause cancellation neither penalize nor clear the streak
+	}
+	if err == nil {
+		a.fastFailures = 0
+		a.fastBackoffUntil = time.Time{}
+		return
+	}
+	a.fastFailures++
+	base := time.Duration(0)
+	if a.c != nil {
+		base = time.Duration(a.c.Config().FastMinutes) * time.Minute
+	}
+	wait := fastFailureBackoff(base, a.fastFailures)
+	if wait > 0 {
+		a.fastBackoffUntil = now.Add(wait)
+		log.Printf("enkeep-memory: fast path backoff: failure #%d, next look in %s", a.fastFailures, wait)
+	}
+}
+
+// fastDueLocked reports whether the cadence and the failure backoff both allow a new run.
+func (a *app) fastDueLocked(now time.Time, every time.Duration) bool {
+	return now.Sub(a.lastFast) >= every && !now.Before(a.fastBackoffUntil)
+}
 
 // fast runs the correction fast path synchronously (tests and direct callers). Scheduled ticks use scheduleFast so
 // a slow hub read cannot hold up daily scheduling.
@@ -1001,7 +1066,7 @@ func (a *app) fast(ctx context.Context) {
 		return
 	}
 	defer a.endFast()
-	a.executeFast(ctx)
+	_ = a.executeFast(ctx)
 }
 
 func (a *app) beginFast() bool {
@@ -1020,7 +1085,7 @@ func (a *app) endFast() {
 	a.mu.Unlock()
 }
 
-func (a *app) executeFast(ctx context.Context) {
+func (a *app) executeFast(ctx context.Context) error {
 	a.ensureLiveDeltaHooks()
 	var err error
 	if a.fastRun != nil {
@@ -1031,6 +1096,7 @@ func (a *app) executeFast(ctx context.Context) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("enkeep-memory: fast path: %v", err)
 	}
+	return err
 }
 
 // scheduleFast launches at most one delayed async fast run. The context is cancelled by Close and DrainBackground,
@@ -1081,7 +1147,10 @@ func (a *app) scheduleFast(ctx context.Context, delay time.Duration) {
 		}
 		runCtx, stop := context.WithTimeout(fctx, timeout)
 		defer stop()
-		a.executeFast(runCtx)
+		err := a.executeFast(runCtx)
+		// Shutdown, drain and a hot pause cancel the parent context; they are not downstream failures and
+		// must not push the next scheduled run into backoff.
+		a.recordFastResult(err, fctx.Err() != nil || errors.Is(err, context.Canceled))
 	}()
 }
 
@@ -1498,7 +1567,7 @@ func (a *app) tick(ctx context.Context) {
 		a.mu.Lock()
 		due := false
 		if !draining && !a.draining && !a.isDraining() && !a.runClosed {
-			due = nowFn().Sub(a.lastFast) >= every
+			due = a.fastDueLocked(nowFn(), every)
 			if due {
 				a.lastFast = nowFn()
 			}
@@ -1534,7 +1603,9 @@ func (a *app) tick(ctx context.Context) {
 		return
 	}
 	if next := a.backfillNext(); next != "" && !a.attempted("backfill@"+next) {
-		a.startPass(ctx, "backfill", next)
+		if !a.pressureHeld(tickCtx, "backfill@"+next, nowFn()) {
+			a.startPass(ctx, "backfill", next)
+		}
 		return
 	}
 	dailyAtStr, weeklyAtStr := a.scheduleTimes()
@@ -1542,13 +1613,20 @@ func (a *app) tick(ctx context.Context) {
 	// pass, which the next start runs alone (daily_checkpoint.go).
 	if dailyAt, dailyEnabled := curate.ParseScheduleTime(dailyAtStr, now, c.Loc); dailyEnabled && !now.Before(dailyAt) &&
 		(!a.ran("daily", yesterday) || a.hasPendingDailyCheckpoint(yesterday)) {
-		if !a.dailyInBackoff(yesterday, nowFn()) {
+		if !a.dailyInBackoff(yesterday, nowFn()) && !a.pressureHeld(tickCtx, yesterday, nowFn()) {
 			a.startPass(ctx, "daily", yesterday)
 		}
 		return
 	}
 	for _, day := range a.committedDailyCheckpointDays() {
-		if day != yesterday && !a.attempted(day) {
+		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
+			a.startPass(ctx, "daily", day)
+			return
+		}
+	}
+	// A scheduled daily pass suspended on host pressure is still owed after midnight.
+	for _, day := range a.owedDays() {
+		if day != yesterday && !a.attempted(day) && !a.pressureHeld(tickCtx, day, nowFn()) {
 			a.startPass(ctx, "daily", day)
 			return
 		}
@@ -1616,13 +1694,17 @@ func (a *app) tick(ctx context.Context) {
 	// Days queued with force (enkeep_rerun force) run first, although they carry the current prompt's marker.
 	for _, day := range forced {
 		if day < today && !a.attempted(day) {
-			a.startPass(ctx, "daily", day)
+			if !a.pressureHeld(tickCtx, day, nowFn()) {
+				a.startPass(ctx, "daily", day)
+			}
 			return
 		}
 	}
 	for _, day := range days {
 		if !a.reran(day) && !a.attempted(day) {
-			a.startPass(ctx, "daily", day)
+			if !a.pressureHeld(tickCtx, day, nowFn()) {
+				a.startPass(ctx, "daily", day)
+			}
 			return
 		}
 	}
@@ -2127,6 +2209,13 @@ func (a *app) start(ctx context.Context, kind, period string) bool {
 			if errors.Is(err, curate.ErrBackgroundPaused) {
 				log.Printf("enkeep-memory %s %s: paused cleanly at checkpoint boundary", kind, period)
 				err = nil
+			}
+			if errors.Is(err, pressure.ErrSuspended) {
+				// The host stayed under high pressure: not a try and not a failure; the tick runs it again later.
+				a.suspendLocked(kind, period, nowFn(), scheduledDaily)
+				err = nil
+			} else if rawErr == nil {
+				delete(a.suspended, triedKey(kind, period))
 			}
 			if errors.Is(err, curate.ErrModelDown) {
 				a.paused = append(a.paused, triedKey(kind, period)) // tried again after the pause, not only at the next start

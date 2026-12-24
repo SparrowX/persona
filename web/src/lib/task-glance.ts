@@ -10,9 +10,10 @@ import { modelDisplayName } from "./model-display";
 import { reviewState, type Supervision } from "./supervision";
 import { checklist } from "./supervision-more";
 import { waitSummary } from "./state-label-more";
+import { stateName } from "./state-labels";
 import type { CoreTaskNeedsKind, TaskPlannedRun } from "./task-core-wire";
 import { taskWait } from "./task-wait-info";
-import { isCancelled, todoDueBy, todoDueDay, type Todo, type TodoAgent, type TodoStatus } from "./todos";
+import { isCancelled, isClosedForHistory, todoDueBy, todoDueDay, type Todo, type TodoAgent, type TodoStatus } from "./todos";
 import type { Machine, Session } from "./types";
 
 export type GlanceTone = "working" | "attention" | "danger" | "success" | "idle";
@@ -138,7 +139,9 @@ const WORDED: Readonly<Record<CoreTaskNeedsKind, boolean>> = {
   question: true, plan: true, tool: true, secret: true, form: true, decision: true, signin: true, steps_proposed: true, duplicate: true, verify: false, retry: false,
 };
 
-const needsWords = (ask: GlanceAsk) => t(`task-glance.needs_${(ask && WORDED[ask] ? ask : "other") as Exclude<CoreTaskNeedsKind, "verify" | "retry"> | "other"}`);
+const needsWords = (ask: GlanceAsk) => ask && WORDED[ask]
+  ? t(`task-glance.needs_${ask as Exclude<CoreTaskNeedsKind, "verify" | "retry">}`)
+  : stateName("needs_you"); // the state's own name (lib/state-labels.ts), never a word of this card's
 
 /** The sentence and its small line. */
 export function glanceStatus(state: GlanceState, progress: GlanceProgress, now: number): GlanceStatus {
@@ -281,7 +284,7 @@ export function todoGlanceState(todo: Todo, facts: TodoGlanceFacts): GlanceState
   if (facts.superseded) return { kind: "superseded", text: facts.superseded };
   if (isCancelled(todo)) return { kind: "cancelled", at: todo.cancelled_at ?? todo.done_at ?? undefined };
   if (status === "failed" || facts.failure || !todo.done_at && view?.reason === "failed_start") return { kind: "start_failed", reason: facts.failure, at: todo.done_at ?? undefined };
-  if (todo.done_at) return { kind: "done", at: todo.done_at };
+  if (isClosedForHistory(todo)) return { kind: "done", at: todo.done_at ?? undefined };
   if (reviewState(todo) === "user_check") return { kind: "verify" };
   const ask = view?.asks?.[0];
   if (view?.section === "needs_you" || view?.section === "can_wait" || status === "needs_you") {

@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
 func stageFixtureManager(t *testing.T, dir, letter, script string) *DevelopmentImage {
@@ -187,5 +189,82 @@ exit 0
 	ok, loadErr := update.Load(developmentStatePath(dir), &s)
 	if err != nil || !ok || loadErr != nil || count != 2 || s.Current != nil || s.Tried != bad.Target.Version {
 		t.Fatalf("wrong identity advanced state: %+v, run %v, load %v", s, err, loadErr)
+	}
+}
+
+// A manager that keeps its own build starts the installed program although an earlier follow staged a worker, and goes
+// back to that worker once the switch is off. A completed database migration still needs the staged worker.
+func TestDevelopmentManagerKeepsItsOwnBuild(t *testing.T) {
+	dir := t.TempDir()
+	build := update.Build{Version: "own", Number: 1}
+	staged := stageFixtureManager(t, dir, "a", `echo ran >> "$4/staged-ran"
+`)
+	conf := filepath.Join(dir, managerconf.ManagerFile)
+	run := func(raw string, s developmentState) (installed, worker bool) {
+		t.Helper()
+		if err := os.WriteFile(conf, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := update.Save(developmentStatePath(dir), s); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(dir, "staged-ran"))
+		if err := RunDevelopment(t.Context(), dir, build, io.Discard, func(context.Context) error { installed = true; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(dir, "staged-ran"))
+		return installed, err == nil
+	}
+	state := developmentState{Launcher: launcherIdentity(build), Current: staged}
+	if installed, worker := run(`{"keep_own_build":true}`, state); !installed || worker {
+		t.Fatalf("keep_own_build: installed %v, staged worker %v; want only the installed program", installed, worker)
+	}
+	var kept developmentState
+	if ok, err := update.Load(developmentStatePath(dir), &kept); !ok || err != nil || kept.Current == nil || *kept.Current != *staged {
+		t.Fatalf("keep_own_build changed the recorded worker: %+v, %v", kept, err)
+	}
+	for _, raw := range []string{`{}`, `{"keep_own_build":false}`} {
+		if installed, worker := run(raw, state); installed || !worker {
+			t.Fatalf("%s: installed %v, staged worker %v; want the staged worker", raw, installed, worker)
+		}
+	}
+	state.RequiresCurrent = true
+	if installed, worker := run(`{"keep_own_build":true}`, state); installed || !worker {
+		t.Fatalf("migrated database: installed %v, staged worker %v; want the staged worker", installed, worker)
+	}
+
+	// An interrupted cutover is recovered with the followed build; the installed program must not start on a database
+	// held partway. Once that is settled, keep_own_build applies again.
+	state.RequiresCurrent = false
+	next := stageFixtureManager(t, dir, "b", "exit 1\n")
+	pending, candidate := managerInstallState(dir), upgrade.NewCandidateID()
+	intent, err := upgrade.NewSwitchIntent(candidate, pending.BackupPath(candidate, time.Now()), []string{"manager"}, []string{staged.binary(dir)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := pending.Begin(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only a live database yields a cutover plan, so the journal gets the followed build's part here.
+	journal := map[string]any{}
+	if _, err := update.Load(pending.DiagnosticPath(), &journal); err != nil {
+		t.Fatal(err)
+	}
+	journal["candidate_build"] = next.Target.Build
+	journal["cutover"] = []map[string]any{{"part": "manager", "identity": "database", "from_generation": 1}}
+	journal["standalone_manager"] = map[string]any{"path": next.binary(dir), "sha256": next.SHA256, "commit": next.Target.Commit,
+		"from_version": build.Version, "to_version": next.Target.Version}
+	if err := update.Save(pending.DiagnosticPath(), journal); err != nil {
+		t.Fatal(err)
+	}
+	if installed, worker := run(`{"keep_own_build":true}`, state); installed || !worker {
+		t.Fatalf("interrupted cutover: installed %v, staged worker %v; want the staged worker", installed, worker)
+	}
+	if status, err := pending.Inspect(); err != nil || status.AttemptID() == id && status.Phase() == upgrade.Prepared() {
+		t.Fatalf("the interrupted cutover was not recovered: %v, %v", status.Phase(), err)
+	}
+	if installed, worker := run(`{"keep_own_build":true}`, state); !installed || worker {
+		t.Fatalf("after recovery: installed %v, staged worker %v; want only the installed program", installed, worker)
 	}
 }

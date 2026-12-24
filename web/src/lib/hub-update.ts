@@ -53,6 +53,9 @@ export interface HubUpdateStatus {
     why?: string;
     branch: string;
     current_commit?: string;
+    /** Git committer time of current_commit; absent on older hubs and builds without injected metadata. */
+    current_commit_at?: string;
+    /** When this installation confirmed the update; not the commit time. */
     current_updated_at?: string;
     /** The snapshot folder in effect, the recommended one, and how many are kept. */
     backup_directory?: string;
@@ -92,6 +95,8 @@ export interface HubUpdateStatus {
   auto_update_nodes?: boolean;
   auto_notice: boolean;
   hide_update_notice?: boolean;
+  /** Effective background check interval in minutes. Absent from an older hub. */
+  check_interval_minutes?: number;
   last_check?: string;
   confirmed: boolean;
   image?: { name: string; tag: string; pinned: boolean };
@@ -247,6 +252,7 @@ export const setHubUpdateSettings = (s: {
   auto_notice_seen?: boolean;
   auto_update_nodes?: boolean;
   hide_update_notice?: boolean;
+  check_interval_minutes?: number;
   source?: "release" | "beta" | "web-dev";
   /** Declarative snapshot settings; "" restores the recommended folder. */
   development_backup_directory?: string;

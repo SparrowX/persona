@@ -51,6 +51,50 @@ const flush = async (times = 10) => {
   }
 };
 
+const automationFoldAnchors = ["workspace-naming", "agents", "advanced-automation", "auto-compaction"] as const;
+
+function automationGroup(anchor: string) {
+  const group = host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`);
+  expect(group, anchor).not.toBeNull();
+  return group!;
+}
+
+function automationGroupToggle(anchor: string) {
+  const toggle = automationGroup(anchor).querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]');
+  expect(toggle, anchor).not.toBeNull();
+  return toggle!;
+}
+
+function expectAutomationGroupOpen(anchor: string, open: boolean) {
+  expect(automationGroupToggle(anchor).getAttribute("aria-expanded"), anchor).toBe(String(open));
+  const body = automationGroup(anchor).querySelector(".rounded-card");
+  expect(body, anchor).not.toBeNull();
+  expect(body!.closest("[inert]") !== null, anchor).toBe(!open);
+}
+
+async function expandAutomationGroup(anchor: string) {
+  const toggle = automationGroupToggle(anchor);
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    await act(async () => toggle.click());
+    await flush();
+  }
+  expectAutomationGroupOpen(anchor, true);
+}
+
+async function settleAutomationFold() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  await flush();
+}
+
+async function renderAutomation(path = "/settings?tab=automation") {
+  history.replaceState(null, "", path);
+  await act(async () => root.render(<Suspense fallback={null}><SettingsV2Shell onToggleSidebar={() => {}} /></Suspense>));
+  await act(async () => vi.dynamicImportSettled());
+  await flush();
+}
+
 function installMockObservers(scrollerWidth = 1080) {
   class FakeResizeObserver {
     private cb: ResizeObserverCallback;
@@ -366,6 +410,7 @@ describe("Settings v2 prerequisites", () => {
     const writes: Record<string, unknown>[] = [];
     installApiMock((_path, patch) => { writes.push(patch); }, { inboxTwinEnabled: false });
     await open();
+    await expandAutomationGroup("agents");
     const child = namedToggle("settings-assistantsettings.inbox_signals");
     expect(child.disabled).toBe(false);
     expect(child.getAttribute("aria-checked")).toBe("true");
@@ -386,6 +431,7 @@ describe("Settings v2 prerequisites", () => {
   it.each(["idle-auto-compact", "agy-idle-auto-compact"])("softens the two fields below %s while keeping release available", async (anchor) => {
     installApiMock();
     await open();
+    await expandAutomationGroup("auto-compaction");
     const minutes = row(anchor).nextElementSibling!;
     const threshold = minutes.nextElementSibling!;
     const release = row("idle-release").querySelector("input")!;
@@ -408,6 +454,7 @@ describe("Settings v2 prerequisites", () => {
   it("explains why routine briefings and batching are inactive outside All without clearing either choice", async () => {
     installApiMock(undefined, { profile: { ...fullAssistantProfile, supervision_triage: true, supervision_digest_enabled: true } });
     await open();
+    await expandAutomationGroup("advanced-automation");
     const mode = row("auto-supervision-mode").querySelector("select")!;
     const switches = [toggle("supervision-triage"), toggle("supervision-digest")];
     for (const value of ["outcomes", "off", "all"]) {
@@ -486,12 +533,14 @@ describe("Settings v2 AutomationPage", () => {
     expect(host.querySelector('[data-settings-row="task-trust"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="agents"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="advanced-automation"]')).not.toBeNull();
+    await expandAutomationGroup("advanced-automation");
     expect(host.querySelector('[data-settings-row="stale-todo-enabled"]')).not.toBeNull();
     expect(host.querySelector<HTMLInputElement>('[data-settings-row="stale-todo-after-minutes"] input')?.value).toBe("1440");
     expect(host.querySelector<HTMLInputElement>('[data-settings-row="stale-todo-brief-after-minutes"] input')?.value).toBe("4320");
     expect(host.querySelector<HTMLInputElement>('[data-settings-row="stale-todo-owner-after-minutes"] input')?.value).toBe("10080");
     expect(host.querySelector('[data-settings-group="triage"]')).not.toBeNull();
     expect(host.querySelector('[data-settings-group="auto-compaction"]')).not.toBeNull();
+    await expandAutomationGroup("auto-compaction");
 
     // No legacy AssistantSettings leakage (About me / Memory / Permissions / Meetings)
     expect(host.querySelector('[data-settings-group="knows"]')).toBeNull();
@@ -600,6 +649,7 @@ describe("Settings v2 AutomationPage", () => {
     });
     await act(async () => vi.dynamicImportSettled());
     await flush();
+    await expandAutomationGroup("advanced-automation");
 
     const seg = host.querySelector('[data-testid="orchestration-policy-segmented"]');
     expect(seg).not.toBeNull();
@@ -694,7 +744,8 @@ describe("Settings v2 AutomationPage", () => {
     expect(host.querySelector('[data-settings-row="workspace-cleanup-retention"] select')).not.toBeNull();
     const namingGroup = host.querySelector<HTMLElement>('[data-settings-group="workspace-naming"]');
     expect(namingGroup).not.toBeNull();
-    expect(namingGroup?.querySelector(".workspace-naming-toggle")?.textContent?.trim()).toBe(t("workspace-naming.title"));
+    expect(namingGroup?.querySelector(".workspace-naming-toggle")).toBeNull();
+    expect(namingGroup?.querySelector(".workspace-naming-field input")?.closest("[inert]")).toBeNull();
     expect(namingGroup?.querySelector("[data-group-title]")?.textContent?.trim()).toBe(t("workspace-naming.title"));
     expect(Boolean(host.querySelector('[data-settings-row="task-workspace-moved"]'))).toBe(moduleActive);
   });
@@ -1324,5 +1375,170 @@ describe("Settings v2 PermissionsPage", () => {
     expect(host.querySelector('[data-testid="delivery-gate-github-auth-status"]')?.getAttribute("data-github-auth-state")).toBe("ready");
     expect(host.querySelector('[data-testid="delivery-gate-github-auth-warning"]')).toBeNull();
     expect(authReads).toHaveLength(1);
+  });
+});
+
+describe("Settings v2 Automation expert folds", () => {
+  it("keeps everyday groups direct, folds expert groups by default, and supports manual round trips", async () => {
+    installApiMock();
+    await renderAutomation();
+
+    for (const anchor of ["proactive", "conversation-flow", "dispatch-tasks"]) {
+      const group = automationGroup(anchor);
+      expect(group.querySelector('[data-group-title] button[aria-expanded]'), anchor).toBeNull();
+      expect(group.querySelector(".rounded-card")!.closest("[inert]"), anchor).toBeNull();
+    }
+    for (const anchor of automationFoldAnchors) {
+      expectAutomationGroupOpen(anchor, false);
+      await expandAutomationGroup(anchor);
+      await act(async () => automationGroupToggle(anchor).click());
+      await settleAutomationFold();
+      expectAutomationGroupOpen(anchor, false);
+    }
+  });
+
+  it("reveals Workspace naming fields with one outer click", async () => {
+    installApiMock();
+    await renderAutomation();
+    const group = automationGroup("workspace-naming");
+    expect(group.querySelector(".workspace-naming-toggle")).toBeNull();
+    expectAutomationGroupOpen("workspace-naming", false);
+
+    await expandAutomationGroup("workspace-naming");
+    const input = group.querySelector<HTMLInputElement>(".workspace-naming-field input")!;
+    expect(input).not.toBeNull();
+    expect(input.closest("[inert]")).toBeNull();
+    expect(input.disabled).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "tasks");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(input.value).toBe("tasks");
+    expect(group.querySelector(".workspace-naming-toggle")).toBeNull();
+  });
+
+  it("shows Workspace naming fields directly from its deep link", async () => {
+    installApiMock();
+    await renderAutomation("/settings?tab=automation#workspace-naming");
+    expectAutomationGroupOpen("workspace-naming", true);
+    const group = automationGroup("workspace-naming");
+    const input = group.querySelector<HTMLInputElement>(".workspace-naming-field input")!;
+    expect(input).not.toBeNull();
+    expect(input.closest("[inert]")).toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(group.querySelector(".workspace-naming-toggle")).toBeNull();
+  });
+
+  it.each(automationFoldAnchors)("reveals the folded group for a direct #%s link", async (anchor) => {
+    installApiMock();
+    await renderAutomation(`/settings?tab=automation#${anchor}`);
+    expectAutomationGroupOpen(anchor, true);
+  });
+
+  it("reveals Supervision from a Settings search result", async () => {
+    await initI18n("zh-Hans");
+    installApiMock();
+    await renderAutomation("/settings");
+    const search = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, t("settings-assistantsettings.supervision_digest"));
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+      .find((button) => button.textContent?.includes(t("settings-assistantsettings.supervision_digest")));
+    expect(result).not.toBeUndefined();
+    await act(async () => result!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    expect(location.search + location.hash).toBe("?tab=automation#supervision-digest");
+    expectAutomationGroupOpen("advanced-automation", true);
+    expect(automationGroup("advanced-automation").querySelector('[data-settings-row="supervision-digest"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals every expert fold when Modified only selects Automation", async () => {
+    installApiMock();
+    Object.assign(getState(), { assistant: { ...fullAssistantProfile, stale_todo_enabled: false } });
+    await renderAutomation();
+    for (const anchor of automationFoldAnchors) expectAutomationGroupOpen(anchor, false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("true");
+    for (const anchor of automationFoldAnchors) expectAutomationGroupOpen(anchor, true);
+  });
+
+  it("reveals a Supervision load error and respects a later manual fold during unrelated updates", async () => {
+    const baseFetch = installApiMock();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).split("?")[0].endsWith("/assistant/rework-escalation")) return json({ error: "read failed" }, 503);
+      return baseFetch(input, init);
+    }));
+    await renderAutomation();
+    expectAutomationGroupOpen("advanced-automation", true);
+    const alert = automationGroup("advanced-automation").querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain("read failed");
+    expect(alert.closest("[inert]")).toBeNull();
+
+    await act(async () => automationGroupToggle("advanced-automation").click());
+    await settleAutomationFold();
+    expectAutomationGroupOpen("advanced-automation", false);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-row="quiet-tasks"] [role="switch"]')!.click());
+    await flush();
+    expectAutomationGroupOpen("advanced-automation", false);
+  });
+
+  it("reveals an actionable delivery authentication warning without changing its shared status semantics", async () => {
+    installApiMock(undefined, {
+      profile: {
+        ...fullAssistantProfile,
+        delivery_gate: "merged",
+        github_auth_status: { state: "missing", reason: "no token" },
+      } as typeof fullAssistantProfile,
+    });
+    await renderAutomation();
+    expectAutomationGroupOpen("advanced-automation", true);
+    const warning = automationGroup("advanced-automation").querySelector('[data-testid="delivery-gate-github-auth-warning"]')!;
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(warning.closest("[inert]")).toBeNull();
+
+    await act(async () => automationGroupToggle("advanced-automation").click());
+    await settleAutomationFold();
+    expectAutomationGroupOpen("advanced-automation", false);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-row="quiet-tasks"] [role="switch"]')!.click());
+    await flush();
+    expectAutomationGroupOpen("advanced-automation", false);
+    expect(warning.getAttribute("role")).toBe("status");
+  });
+
+  it("marks compaction validation failures as alerts and reveals a newly invalid folded draft", async () => {
+    installApiMock();
+    await renderAutomation();
+    await expandAutomationGroup("auto-compaction");
+    const input = automationGroup("auto-compaction").querySelector<HTMLInputElement>('[data-settings-row="main-compact-window"] input')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = async (value: string) => {
+      await act(async () => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush();
+    };
+
+    await type("1");
+    const hint = automationGroup("auto-compaction").querySelector('[data-settings-row="main-compact-window"] [role="alert"]')!;
+    expect(hint.textContent).toContain(t("settings-autocompact.number_invalid", { range: "" }).trim());
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    await type("400000");
+    expect(automationGroup("auto-compaction").querySelector('[data-settings-row="main-compact-window"] [role="alert"]')).toBeNull();
+    await act(async () => automationGroupToggle("auto-compaction").click());
+    await settleAutomationFold();
+    expectAutomationGroupOpen("auto-compaction", false);
+
+    await type("1");
+    expectAutomationGroupOpen("auto-compaction", true);
+    expect(hint.closest("[inert]")).toBeNull();
   });
 });

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,8 +18,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// A start a visitor's tree makes (a conversation, an Agent, a scheduled run, a child of any of them) runs under the
-// session id the hub gives it, kept in a book of its own as that visitor's before its computer is asked; a start that
+// A start a visitor's tree makes (a conversation, an Agent, a scheduled run, a child of any of them) is given a
+// session id by the hub, kept in a book of its own as that visitor's before its computer is asked; a start that
 // cannot be kept so is not made (KeepStart), and one a node answers under another id is kept under that one too, or
 // stopped, unless that id names a session the hub knows, when the start is refused with nothing kept (KeepAnswer).
 // The book keeps each id for good: an id the hub gives names no other session, so nothing is guessed of the sessions a
@@ -33,10 +32,11 @@ const startsKey = "assistant.larkx_dm_visitor_starts"
 const ownersKey = "assistant.larkx_dm_owner_starts"
 
 type visitorStarts struct {
-	mu     sync.Mutex
-	loaded bool
-	book   map[string]string // the root of the visitor's tree, by session id
-	read   bool              // the owner's book was read (readOwners)
+	mu      sync.Mutex
+	loaded  bool
+	pending map[string]*visitorBinding
+	book    map[string]string // the root of the visitor's tree, by session id
+	read    bool              // the owner's book was read (readOwners)
 	ownerBook
 }
 
@@ -126,8 +126,12 @@ func made[K comparable, V any](m *map[K]V) map[K]V {
 }
 
 // give notes id as given to a start now; gave says whether it was, within givenFor.
-func (b *visitorStarts) give(h Host, id string) {
-	b.owners(h, func(now time.Time) bool { return b.noteGiven(now, id) })
+func (b *visitorStarts) give(h Host, id string) (reserved bool) {
+	b.owners(h, func(now time.Time) bool {
+		reserved = now.Sub(b.Given[id]) <= givenFor || now.Sub(b.Stopped[id]) <= givenFor
+		return b.noteGiven(now, id)
+	})
+	return reserved
 }
 
 func (b *ownerBook) noteGiven(now time.Time, id string) bool {
@@ -213,33 +217,29 @@ func (b *ownerBook) hubStart(now time.Time, machine string, ref assistantwire.St
 	return map[bool]int{true: key}[n == 1 && (ref != "" || id == "" || !given || now.Sub(at) > givenFor)]
 }
 
-// ownerUnderWay says whether an owner's start sent to machine has not answered yet, or why that cannot be told.
-func (b *visitorStarts) ownerUnderWay(h Host, machine string) (bool, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	err := b.readOwners(h)
-	return slices.ContainsFunc(slices.Collect(maps.Values(b.Owners)), func(o ownerStart) bool {
-		return o.Machine == machine && time.Since(o.At) <= ownerStartingFor
-	}), err
+// Only fresh conversations and terminal Agents bind a Codex thread.
+// In particular, opening an aside does not use the visitor handshake.
+func codexStartMethod(method string) bool {
+	return method == assistantwire.DeviceAssistantSend || method == assistantwire.DeviceSessionStart || method == "session.start.work"
 }
 
-// wasStopped notes session as stopped now, a visitor's start's answer that could not be told from an owner's start's.
-func (b *visitorStarts) wasStopped(h Host, session string) {
-	b.owners(h, func(now time.Time) bool {
-		maps.DeleteFunc(made(&b.Stopped), func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
-		b.Stopped[session] = now
-		return true
-	})
+// startIDField identifies the placeholder and whether the response carries
+// a nested Agent session. Asides use session_id but cannot bind a runtime.
+func startIDField(method string) (key string, agentStart bool) {
+	if method == assistantwire.DeviceAssistantSend {
+		return "new_session_id", false
+	}
+	return "session_id", method == assistantwire.DeviceSessionStart
 }
 
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
 // conversation), when root's tree makes it ("" none): it names the id the hub gives the session (session_id,
 // new_session_id), kept as root's before the computer is asked, and answers the root it is kept under ("" none: no
-// visitor's start). Only a start that runs under that id is made: Claude Code in a terminal or a headless
-// conversation, on a node that says it takes the id (runs: the agent launcher runs on machine, the machine's engine,
-// and whether the launch picks its own id there: Claude's desktop app, an external or a runtime's launcher, a node
-// from before nodeproto.StartSessionID), never in a runtime engine. Another, or one whose record cannot be saved, is
-// refused with nothing started. A resume makes no session, and a guest's start is held by the guest's own record.
+// visitor's start). Claude Code takes that id. Pi starts empty and takes its first input
+// only after the id it returns is kept too. Built-in Codex on a capable node uses the
+// assigned id for tools until KeepAnswer can also verify and keep the native thread.
+// The verified Antigravity companion must bind its native ID before loading tools.
+// A resume makes no session, and a guest's start is held by the guest's own record.
 //
 // While whose tree it is cannot be told (root Unsure: the books cannot be read), a start that comes from somewhere
 // (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, and
@@ -254,10 +254,10 @@ func (b *visitorStarts) wasStopped(h Host, session string) {
 func (s *Service) KeepStart(ctx context.Context, root, from, machine, method string, p map[string]any,
 	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool),
 	before func(ctx context.Context, machine string) (func(id string) (bool, error), error)) (string, func(string) (bool, error), error) {
-	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
-	if id, _ := p[key].(string); id != "" {
-		s.starts.give(s.host, id)
-	}
+	delete(p, "visitor_bind")
+	key, agentStart := startIDField(method)
+	id, _ := p[key].(string)
+	reserved := id != "" && (root == "" || !piLauncher(p)) && s.starts.give(s.host, id)
 	if resume, _ := p["resume_session_id"].(string); resume != "" || p["guest"] != nil {
 		return "", nil, nil
 	} else if root == "" { // the owner's: under way on machine until it answers (KeepAnswer), or is not sent ("")
@@ -265,42 +265,99 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		which := func(time.Time) int { return k }
 		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, which, id), nil }, nil
 	} else if p == nil || root == Unsure && from == "" {
-		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
+		return "", nil, refusedAs(ErrOwnershipUnavailable.Code, "whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
 	launcher, _ := p["launcher"].(string)
 	kind, _ := p["agent_type"].(string)
 	agent, engine, ownID := runs(ctx, machine, launcher)
-	if host, _ := p["host"].(string); method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) {
+	host, _ := p["host"].(string)
+	if method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) {
 		launcher, ownID = cmp.Or(host, engine), true
 	}
-	if kind = cmp.Or(kind, agent, launcher, "claude"); (kind != "claude" || ownID) && root == Unsure {
-		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
-			"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
-	} else if kind != "claude" || ownID {
-		return "", nil, refused("a visitor's conversations and Agents start only where they run under the session id the hub gives "+
-			"them (Claude Code in a terminal, or a conversation, on a computer whose Persona takes it); %s picks its own, so "+
-			"nothing was started", cmp.Or(launcher, kind))
+	kind = cmp.Or(kind, agent, launcher, "claude")
+	codex := kind == "codex" && agent == "codex" && launcher == "codex" && !ownID &&
+		codexStartMethod(method)
+	bind := kind == "agy" && agent == "agy" && !ownID && root != Unsure && !strings.HasPrefix(root, startedFrom) &&
+		(method == assistantwire.DeviceAssistantSend || agentStart && (host == "" || host == proto.HostAgy) && stringField(p, "in_pane") == "")
+	needsBinding := kind != "claude" || ownID || agent == "codex" || launcher == "codex" || agent == "agy"
+	if root != Unsure && (piLauncher(p) || kind == "pi" || agent == "pi") {
+		if kind != "pi" || agent != "pi" || !ownID || !piStartRoute(method, launcher) {
+			return "", nil, refusedAs(codeVisitorUnsupported, "this Pi route cannot prepare a visitor session safely; nothing was started")
+		}
+	} else if needsBinding && !bind && (!codex || root == Unsure) {
+		if root == Unsure {
+			return "", nil, refusedAs(ErrOwnershipUnavailable.Code, "whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
+				"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
+		}
+		return "", nil, refusedAs(codeVisitorUnsupported, "a visitor's conversations and Agents need a launcher that takes the hub's session id or prepares "+
+			"a safely bound session before its first input; %s picks its own, so nothing was started", cmp.Or(launcher, kind))
 	}
 	known, err := before(ctx, machine)
 	if err != nil {
-		return "", nil, refused("what the hub knows of the sessions on %s cannot be read (%v), so a session a visitor's start makes "+
+		return "", nil, refusedAs(ErrOwnershipUnavailable.Code, "what the hub knows of the sessions on %s cannot be read (%v), so a session a visitor's start makes "+
 			"there could not be told from one already there; nothing was started, try again shortly", machine, err)
 	}
-	id, _ := p[key].(string)
 	if id == "" {
 		id = s.nextSessionID()
+	}
+	if codex {
+		// A thread allocated later cannot be distinguished from an existing session if even
+		// one of the sources consulted at answer time is unavailable now.
+		if known == nil {
+			return "", nil, ErrOwnershipUnavailable
+		}
+		seen, missing := known(id)
+		kept, unread := s.VisitorKept(ctx, id)
+		_, owners := s.starts.gave(s.host, id)
+		if missing != nil || unread != nil || owners != nil {
+			return "", nil, ErrOwnershipUnavailable
+		}
+		if reserved || kept != "" && kept != root || seen {
+			return "", nil, unconfirmed("the assigned session is already known")
+		}
+	}
+	if agent == "pi" {
+		if known == nil {
+			return "", nil, ErrOwnershipUnavailable
+		}
+		existing, unread := known(id)
+		kept, bookErr := s.VisitorKept(ctx, id)
+		// A full DM already reserved its own origin under this ID before calling us.
+		if unread != nil || bookErr != nil || kept != "" && kept != root || existing && !(method == assistantwire.DeviceAssistantSend && kept == id && id == root) {
+			return "", nil, ErrOwnershipUnavailable
+		}
+		if err := s.starts.reservePi(ctx, s.host, root, id); err != nil {
+			return "", nil, err
+		}
 		p[key] = id
+		return root, known, nil
+	}
+	p[key] = id
+	if bind {
+		if reserved || known == nil {
+			return "", nil, ErrOwnershipUnavailable
+		}
+		if err := s.beginBinding(ctx, p, agentStart, &visitorBinding{machine: machine, root: root, given: id, known: known}); err != nil {
+			return "", nil, err
+		}
+		if agentStart {
+			p["host"] = proto.HostAgy
+		}
+		return root, known, nil
 	}
 	if root == Unsure {
 		root = startedFrom + from
 	}
 	if err := s.keepStart(ctx, root, id); err != nil {
-		return "", nil, refused("a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
+		return "", nil, refusedAs(ErrOwnershipUnavailable.Code, "a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
 	}
 	return root, known, nil
 }
 
-// KeepAnswer is res and err, the answer to a start kept under root (KeepStart; "" none), once a session it names under
+// Attested starts must return the exact bound ID. They never adopt or stop
+// a session named only by an unexpected answer.
+//
+// For other starts, KeepAnswer is res and err, the answer to a start kept under root (KeepStart; "" none), once a session it names under
 // another id than the one p gave it is kept as root's too, before the start's caller hears of it: a runtime that picks
 // its own id answers so, and the session the start made is the visitor's whatever its id, also when its computer
 // listed it, or the hub noted it, while the start was under way. That holds only for an id the hub did not know before
@@ -320,12 +377,14 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 	known func(id string) (bool, error)) (json.RawMessage, error) {
 	p, _ := params.(map[string]any)
 	var a struct {
+		Existed bool   `json:"existed"`
 		ID      string `json:"session_id"`
 		Session struct {
 			ID string `json:"session_id"`
 		} `json:"session"`
 	}
-	given, _ := p[map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]].(string)
+	field, agentStart := startIDField(method)
+	given, _ := p[field].(string)
 	if re := (*rpc.Error)(nil); root == "" && known != nil && err != nil && (!errors.As(err, &re) || re.Code == proto.CodeStartOutcomeUnknown ||
 		re.Message == rpc.ErrClosed.Error()) { // its answer lost (as agent_start tells: startResultUnknown)
 		_, _ = known(ownerLost)
@@ -345,37 +404,122 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		}
 		return res, err
 	}
-	if err != nil || json.Unmarshal(res, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
+	if key, _ := p["visitor_bind"].(string); key != "" {
+		if err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(res, &a) != nil || a.Existed || a.Session.ID != "" && a.ID != "" && a.ID != a.Session.ID {
+			return nil, unconfirmed("invalid visitor start answer")
+		}
+		id := a.ID
+		if agentStart {
+			id = a.Session.ID
+		}
+		if !s.boundAnswer(key, machine, root, given, id) {
+			return nil, unconfirmed("the runtime did not confirm this visitor start")
+		}
+		return res, nil
+	}
+	pi := piLauncher(p)
+	if err != nil {
+		if pi { // no input has been released
+			return nil, piFailure(given == root, err, "Pi could not prepare the visitor session; no input was sent")
+		}
 		return res, err
 	}
+	decodeErr := json.Unmarshal(res, &a)
 	id := cmp.Or(a.Session.ID, a.ID)
+	if p["launcher"] == "codex" && (decodeErr != nil || a.Existed || strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) ||
+		a.ID != "" && a.Session.ID != "" && a.ID != a.Session.ID) {
+		return nil, unconfirmed("Codex did not answer with a unique fresh thread id")
+	}
+	if pi && (decodeErr != nil || a.Existed || given == "" || id == given || strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id ||
+		method != assistantwire.DeviceAssistantSend && a.ID != "" || method == assistantwire.DeviceAssistantSend && a.Session.ID != "") {
+		return nil, unconfirmed("Pi did not return a fresh session")
+	}
+	if decodeErr != nil || id == "" || id == given {
+		return res, nil
+	}
 	kept, unread := s.VisitorKept(ctx, id)
 	knew := known == nil
 	if !knew {
-		k, err := known(id)
-		knew, unread = k, errors.Join(unread, err)
+		k, e := known(id)
+		knew, unread = k, errors.Join(unread, e)
 	}
-	gave, err := s.starts.gave(s.host, id)
-	if unread = errors.Join(unread, err); knew || kept != "" || gave {
+	taken, err := s.starts.claim(ctx, s.host, root, machine, id, knew || kept != "", unread)
+	if taken {
 		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows; refused, nothing kept", root, id, machine)
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
+		return nil, unconfirmed("a visitor's start was answered under another session id than the one it was given, which names a " +
 			"session already known; nothing was kept as theirs or stopped")
 	}
-	under, err := s.starts.ownerUnderWay(s.host, machine)
-	if err = errors.Join(unread, err); err == nil && under { // it may be that one's (whose, the visitor is not told)
-		err = errors.New("another start there had not answered yet")
-	} else if err == nil {
-		err = s.keepStart(ctx, root, id)
+	if err == nil && pi {
+		if err = s.sendPiInput(ctx, machine, method, root, given, id, p); err != nil && given == root {
+			err = piMade{err}
+		}
 	}
 	if err != nil {
-		s.starts.wasStopped(s.host, id) // an owner's start answered under it later is refused
-		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
-			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be told of or kept, or stopped: %v", id, machine, err)
+		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(context.WithoutCancel(ctx), machine, id) {
+			s.host.Logf("larkx dm: could not stop a failed visitor start on %s: %v", machine, err)
 		}
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which could not be told of "+
+		if pi {
+			return nil, piFailure(given == root, err, "Pi could not confirm the visitor session or its first turn; its computer was asked to stop it")
+		}
+		return nil, refusedAs(refusalCode(err), "a visitor's start was answered under another session id than the one it was given, which could not be told of "+
 			"or kept as theirs (%v); it was not on its computer before the start, which was asked to stop it", err)
 	}
 	return res, nil
+}
+
+// claim checks and records an answer in the same critical section as ownerAnswered.
+// A concurrent start can neither take a settled ID nor miss a decision to stop it.
+func (b *visitorStarts) claim(ctx context.Context, h Host, root, machine, id string, taken bool, unread error) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err := errors.Join(unread, b.load(ctx, h), b.readOwners(h))
+	now := time.Now()
+	if taken || b.book[id] != "" || now.Sub(b.Given[id]) <= givenFor || now.Sub(b.Stopped[id]) <= givenFor {
+		return true, nil
+	}
+	if err == nil && b.ownerStartingOn(machine) {
+		err = unconfirmed("another start there had not answered yet")
+	} else {
+		if err == nil {
+			err = b.keep(ctx, h, root, id)
+		}
+		err = RecordsUnavailable(err)
+	}
+	if err != nil {
+		maps.DeleteFunc(made(&b.Stopped), func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
+		b.Stopped[id] = now
+		if b.read {
+			err = errors.Join(err, h.Store().PutSetting(context.WithoutCancel(ctx), ownersKey, b.ownerBook))
+		}
+	}
+	return false, err
+}
+
+// KnownBefore snapshots the complete node list before dispatch. An attestation
+// and a final answer must also account for a switch that happened in the meantime.
+func (s *Service) KnownBefore(todos map[string]bool, todosRead, originsRead bool,
+	list func() ([]proto.Session, bool, bool), recorded func(string) (bool, error)) (func(string) (bool, error), error) {
+	listed, read, whole := list()
+	if !read || !whole || !todosRead {
+		return nil, fmt.Errorf("its list %v, the to-dos %v", read && whole, todosRead)
+	}
+	_, switching := s.Carries(listed, true)("")
+	known := make(map[string]bool, len(listed))
+	for _, c := range listed {
+		known[c.SessionID] = true
+	}
+	return func(id string) (bool, error) {
+		noted, err := recorded(id)
+		if !originsRead {
+			err = cmp.Or(err, errors.New("the origins could not be read before it was sent"))
+		}
+		rows, read, whole := list()
+		carried, untold := s.Carries(rows, read && whole)(id)
+		return id == "" || known[id] || todos[id] || noted || carried, cmp.Or(err, untold, switching)
+	}, nil
 }
 
 // Carries is KeepAnswer's look at a computer's sessions as the hub lists them now (rows; read: whether they could be
@@ -686,8 +830,10 @@ func ValidateGuestTools(tools []string, maxTools int, allowed func(name string) 
 }
 
 // RunStartGuest executes the private-DM visitor start sequence (full session or narrow guest with pre-registration,
-// rollback on start error, and session-ID verification).
-func RunStartGuest(fullSession bool, tools []string, startFull func() (string, error), register func([]string) error, startNarrow func([]string) (string, error), drop func(), expectID string) (string, error) {
+// rollback on start error, and session-ID verification). A verified guest-isolated runtime may return its own runtime
+// session ID (such as agy-...) once durably adopted onto expectID in the guest ledger (GuestRuntimeAdopted); any
+// empty or unadopted mismatch drops the placeholder before failing.
+func RunStartGuest(fullSession bool, tools []string, startFull func() (string, error), register func([]string) error, startNarrow func([]string) (string, error), drop func(), machine, key, expectID string, lookup GuestSessionLookup) (string, error) {
 	if fullSession {
 		return startFull()
 	}
@@ -702,8 +848,13 @@ func RunStartGuest(fullSession bool, tools []string, startFull func() (string, e
 		drop()
 		return "", err
 	}
-	if sid != expectID {
-		return "", errors.New("guest session id changed")
+	if sid == "" {
+		drop()
+		return "", unconfirmed("guest session id is empty")
+	}
+	if sid != expectID && !GuestRuntimeAdopted(machine, key, expectID, sid, tools, lookup) {
+		drop()
+		return "", unconfirmed("guest session id changed")
 	}
 	return sid, nil
 }
@@ -716,10 +867,23 @@ func SessionReusableCheck(archivedDirect, archivedEff, deleted bool, liveErr, mi
 	return SessionLiveReusable(liveErr, missing, present, sessArchived, sessDeleted)
 }
 
-// refused is a start this book does not let be made: the request's fault, not its launcher's (startfailure counts a
-// bad_request as the one attempt's).
-func refused(format string, a ...any) error {
-	return &rpc.Error{Code: "bad_request", Message: fmt.Sprintf(format, a...)}
+// refused is an owner's start this book does not let be made: the request's fault, not its launcher's (startfailure
+// counts a bad_request, and a visitor's codes below, as the one attempt's).
+func refused(format string, a ...any) error { return refusedAs("bad_request", format, a...) }
+
+// codeVisitorUnsupported is also the node's: a visitor's session cannot be had that way (startfailure reads it as refused's).
+const codeVisitorUnsupported = "visitor_unsupported"
+
+// codeVisitorUnconfirmed is also the node's (nodekit.CheckAttestedGuestStart): a visitor's start that could not be
+// confirmed as made for them alone. A code of its own: bad_request also says a setting is wrong, which is not that.
+const codeVisitorUnconfirmed = "visitor_start_unconfirmed"
+
+func unconfirmed(format string, a ...any) error {
+	return refusedAs(codeVisitorUnconfirmed, format, a...)
+}
+
+func refusedAs(code, format string, a ...any) error {
+	return &rpc.Error{Code: code, Message: fmt.Sprintf(format, a...)}
 }
 
 // startedFrom marks a kept start whose tree could not be told when it was made: the rest is the session it came from.
@@ -757,9 +921,23 @@ func (s *Service) keepStart(ctx context.Context, root, session string) error {
 	if err := b.load(ctx, s.host); err != nil || b.book[session] == root {
 		return err
 	}
+	if b.book[session] != "" {
+		return errors.New("session already belongs to a visitor")
+	}
+	return b.keep(ctx, s.host, root, session)
+}
+
+// keep is called with the visitor book loaded and locked.
+func (b *visitorStarts) keep(ctx context.Context, h Host, root, session string) error {
+	previous := b.book[session]
 	b.book[session] = root
-	err := s.host.Store().PutSetting(context.WithoutCancel(ctx), startsKey, b.book)
+	err := h.Store().PutSetting(context.WithoutCancel(ctx), startsKey, b.book)
 	if err != nil {
+		if previous == "" {
+			delete(b.book, session)
+		} else {
+			b.book[session] = previous
+		}
 		b.loaded = false // read again
 	}
 	return err

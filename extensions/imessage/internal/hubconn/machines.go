@@ -10,6 +10,7 @@ package hubconn
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -18,6 +19,15 @@ import (
 
 // machineNameTTL is how long a resolved name is reused before asking the hub again.
 const machineNameTTL = 10 * time.Minute
+
+// rejectRedirects is the CheckRedirect policy for the hub machines client: a 3xx answer is returned to the
+// caller untouched instead of being followed. Every machines request carries the hub Bearer token, and Go's
+// default redirect handling replays Authorization onto the redirect target when the host name matches even
+// across ports (two local httptest listeners are exactly that case), which would leak the token. The caller
+// treats the returned 3xx status as a non-2xx failure and closes the response body.
+func rejectRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
 
 // HTTPDoer is the subset of *http.Client the namer needs (tests inject an httptest client or a fake).
 type HTTPDoer interface {
@@ -67,7 +77,7 @@ func NewMachineNamer(baseURL, token string, opts ...NamerOption) *MachineNamer {
 	n := &MachineNamer{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		doer:    &http.Client{Timeout: 10 * time.Second},
+		doer:    &http.Client{Timeout: 10 * time.Second, CheckRedirect: rejectRedirects},
 		now:     time.Now,
 		cache:   map[string]machineNameEntry{},
 	}
@@ -103,8 +113,8 @@ func (n *MachineNamer) Resolve(ctx context.Context, id string) string {
 	if n.baseURL == "" || n.token == "" {
 		return id
 	}
-	name, ok := n.fetchName(ctx, id)
-	if !ok || strings.TrimSpace(name) == "" {
+	name, err := n.fetchName(ctx, id)
+	if err != nil || strings.TrimSpace(name) == "" {
 		return id
 	}
 	n.mu.Lock()
@@ -130,31 +140,36 @@ type machinesResponse struct {
 	} `json:"machines"`
 }
 
-func (n *MachineNamer) fetchName(ctx context.Context, id string) (string, bool) {
+// fetchName asks the hub machines API once. It returns the matching display name; an empty name with a nil
+// error means the id is absent from the list. Every transport, non-2xx (including an un-followed 3xx) or decode
+// failure is returned as an error so callers and tests can see why the lookup failed. The error text carries
+// only the status code or transport URL: the Bearer token lives in the request header and is never formatted
+// into an error.
+func (n *MachineNamer) fetchName(ctx context.Context, id string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.baseURL+"/api/v1/machines", nil)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+n.token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := n.doer.Do(req)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", false
+		return "", fmt.Errorf("hub machines API returned status %d", resp.StatusCode)
 	}
 	var list machinesResponse
 	// Decode with a bounded body: the machines list is small, and a misbehaving hub must not grow memory.
 	dec := json.NewDecoder(http.MaxBytesReader(nil, resp.Body, 1<<20))
 	if err := dec.Decode(&list); err != nil {
-		return "", false
+		return "", err
 	}
 	for _, m := range list.Machines {
 		if m.ID == id {
-			return m.Name, true
+			return m.Name, nil
 		}
 	}
-	return "", false
+	return "", nil
 }

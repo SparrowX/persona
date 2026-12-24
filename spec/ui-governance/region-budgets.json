@@ -122,6 +122,14 @@
       }
     },
     {
+      "region": "core/composer.draft-tools",
+      "tier": "core-high-density",
+      "pinned_budget": {
+        "web:compact": 0,
+        "web:regular": 0
+      }
+    },
+    {
       "region": "core/composer.input-and-delivery",
       "tier": "core-high-density",
       "pinned_budget": {
@@ -838,6 +846,21 @@
         "android:regular": 1,
         "harmony:compact": 5,
         "harmony:regular": 5,
+        "macos:regular": 0
+      }
+    },
+    {
+      "region": "core/tasks.direction-okr",
+      "tier": "standalone-low-density",
+      "pinned_budget": {
+        "web:compact": 1,
+        "web:regular": 1,
+        "ios:compact": 0,
+        "ios:regular": 0,
+        "android:compact": 0,
+        "android:regular": 0,
+        "harmony:compact": 0,
+        "harmony:regular": 0,
         "macos:regular": 0
       }
     },

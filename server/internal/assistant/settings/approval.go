@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -33,6 +34,39 @@ func NewPreview(before, after, note string) *Preview {
 // NewDetailsPreview keeps exact values in Original without offering a line diff.
 func NewDetailsPreview(details json.RawMessage) *Preview {
 	return &Preview{details: details}
+}
+
+// EffectiveProposalDigest returns the explicit digest, the before/after preview digest, or the card text digest.
+func EffectiveProposalDigest(key, action, explicit string, hasPreview bool, before, after, cardText string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if hasPreview {
+		return ProposalDigest(key, action, before, after)
+	}
+	return ProposalDigest(key, action, cardText, "")
+}
+
+// BuildApprovalPreview turns a setting change's non-sensitive before/after values and optional diff into its card Preview.
+func BuildApprovalPreview(l i18n.Lang, title, footer string, sensitive, hasPreview bool, before, after, note string, details json.RawMessage, diff *CardDiff) *Preview {
+	if sensitive {
+		return nil
+	}
+	var p *Preview
+	if hasPreview && details != nil {
+		p = NewDetailsPreview(details)
+	} else if hasPreview {
+		p = NewPreview(before, after, note)
+	}
+	// The groups already name the setting. Keep the title in the plain summary for older clients.
+	_, context, _ := strings.Cut(strings.TrimSpace(footer), "\n")
+	if diff != nil {
+		return WithCardDiff(p, diff, context)
+	}
+	if hasPreview {
+		return WithCardDiff(p, CompactCardDiff(l, title, before, after, note), context)
+	}
+	return p
 }
 
 const maxSettingPreviewBytes = 64 * 1024
@@ -286,7 +320,8 @@ func ApplyReversibleWith(ctx context.Context, writer decisionHistory, ix proto.I
 	now := time.Now().UTC()
 	resolution := &proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant,
 		Reason: a.switchKey + "; exactly reversible; restore with " + a.restoreTool + " " + string(a.restoreArgs)}
-	ix.Kind, ix.ToolName, ix.SessionTitle = proto.IxPermission, a.toolName, "Persona"
+	ix = ix.WithOwnTitle("Persona")
+	ix.Kind, ix.ToolName = proto.IxPermission, a.toolName
 	if a.decisionClass.Valid() {
 		ix.DecisionClass = a.decisionClass
 	}

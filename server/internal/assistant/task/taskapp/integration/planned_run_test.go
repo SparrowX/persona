@@ -34,6 +34,10 @@ func (plansUnreadable) TaskPlan(context.Context, string) (*db.TaskPlanRow, error
 	return nil, errors.New("synthetic: plans cannot be read")
 }
 
+func (plansUnreadable) TaskPlansByID(context.Context, []string) ([]db.TaskPlanRow, error) {
+	return nil, errors.New("synthetic: plans cannot be read")
+}
+
 // A task's page says who its plan names until an Agent works on the task. The launch is the one the manager resolved; an
 // extension's token is not told.
 func TestTaskDetailNamesWhoItsPlanStarts(t *testing.T) {
@@ -78,7 +82,7 @@ func TestTaskDetailNamesWhoItsPlanStarts(t *testing.T) {
 	link("never_ran", "s2", "worker did not start")
 
 	serve := func(st assistant.Store) *assistant.Service {
-		return assistant.New(assistant.Options{ID: "assistant", Hub: plannedRunHub{}, Store: func() assistant.Store { return st }, Modules: []modapi.Module{}})
+		return newService(assistant.Options{ID: "assistant", Hub: plannedRunHub{}, Store: func() assistant.Store { return st }, Modules: []modapi.Module{}})
 	}
 	get := func(svc *assistant.Service, role, id string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+id, nil)

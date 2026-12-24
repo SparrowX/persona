@@ -1,12 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../i18n";
+const startingLabel = () => t("sidebar.subtask_starting");
+const statusLabel = () => t("sidebar-row-hover.status");
+const sourceLabel = () => t("sidebar-row-hover.source");
 import { agentId, agentName } from "../lib/agent-kind";
 import { awaitsReply, justFinished, replyAsk, sessionSource, sourceName } from "../lib/agent-groups";
 import { providerLabel, type AgentSession } from "../lib/agents";
 import { fetchMessages, mergeMessages, personalAgentDraftKey } from "../lib/agent-more";
 import { sessionHarnessLabel } from "../lib/agent-chatlist-filter";
-import { agentRef, conversationDirections, DIRECTION_STATE_TONE, directionStateName, hasConversationHomes, hasDirectionChildren, taskAgents, useDirectionTree } from "../lib/direction-tree";
+import { sessionKey } from "../lib/child-sessions";
+import { conversationDirections, DIRECTION_STATE_TONE, directionStateName, hasConversationHomes, hasDirectionChildren, taskAgents, useDirectionTree } from "../lib/direction-tree";
 import { computeConversationSubtaskStatuses, type ConversationSubtaskStatus } from "../lib/conversation-subtask-status";
 import { storedPageDraft } from "../lib/drafts";
 import { useFeed } from "../lib/feed";
@@ -23,6 +27,7 @@ import { taskSessionLookup, useStore } from "../lib/store";
 import { rowCards } from "../lib/supervisor-held";
 import type { Session } from "../lib/types";
 import { answeredLookup } from "./assistant/answered-lookup";
+import { useSettledTreeAgents } from "./use-conversation-subtask-status";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { NARROW, useMedia } from "../lib/viewport";
 import { NAV_RAIL_METRICS } from "../ui/nav-rail-metrics";
@@ -74,7 +79,7 @@ function progressState(states: string[]): ProgressState | undefined {
 }
 
 function progressStateLabel(state: ProgressState): string {
-  return state === "starting" ? t("sidebar.subtask_starting") : directionStateName(state);
+  return state === "starting" ? startingLabel() : directionStateName(state);
 }
 
 function progressStateTone(state: ProgressState): string {
@@ -99,6 +104,7 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
   const todos = useStore((s) => s.todos);
   const sessionsMap = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const agentSummaries = useStore((s) => s.agentSummaries);
   const taskRows = useStore((s) => s.taskRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
@@ -108,11 +114,12 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
   const trays = useFeed((s) => s.trays);
   const deferred = useFeed((s) => s.later);
 
+  const settledTreeAgents = useSettledTreeAgents();
   const liveSubtask = useMemo(() => {
     if (!initialSubtask && !node && !todos.length) return undefined;
     if (!todos.length && !node) return initialSubtask;
     const lookup = answeredLookup(
-      taskSessionLookup({ sessions: sessionsMap, sessionSummaries, taskRows }),
+      taskSessionLookup({ sessions: sessionsMap, sessionSummaries, agentSummaries, taskRows }),
       interactions,
       answered,
     );
@@ -125,11 +132,12 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
       trays,
       deferred,
       lookup,
+      settledTreeAgents,
       knownConversationIds: new Set([id]),
       mainId,
       backgroundSupervisor,
     }).get(id);
-  }, [initialSubtask, node, todos, sessionsMap, sessionSummaries, taskRows, interactions, answered, tree, enabled, plans, trays, deferred, id, mainId, backgroundSupervisor]);
+  }, [initialSubtask, node, todos, sessionsMap, sessionSummaries, agentSummaries, taskRows, interactions, answered, tree, enabled, plans, trays, deferred, settledTreeAgents, id, mainId, backgroundSupervisor]);
   const subtask = liveSubtask ?? (node ? undefined : initialSubtask);
   const hasNode = hasDirectionChildren(node);
   const hasSubtask = Boolean(subtask && (subtask.activeCount > 0 || subtask.items.length > 0 || subtask.phase !== "idle"));
@@ -137,14 +145,15 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
 
   const tasks = node?.tasks ?? [];
   const sessions = node?.sessions ?? [];
-  const taskSessions = new Set(tasks.flatMap(taskAgents).map(agentRef));
-  const standalone = sessions.filter((session) => !taskSessions.has(agentRef(session)));
-  const agentCount = new Set([...taskSessions, ...standalone.map(agentRef)]).size;
+  const agentKey = (a: { machine_id: string; session_id: string }) => sessionKey(a.machine_id, a.session_id);
+  const taskSessions = new Set(tasks.flatMap(taskAgents).map(agentKey));
+  const standalone = sessions.filter((session) => !taskSessions.has(agentKey(session)));
+  const agentCount = new Set([...taskSessions, ...standalone.map(agentKey)]).size;
   const phaseSummary = subtask && subtask.phase !== "idle"
     ? subtask.phase === "needs_you"
       ? t("sidebar.leader_needs_you", { count: subtask.needsYou })
       : subtask.phase === "starting"
-        ? `${t("sidebar.subtask_starting")}${subtask.activeCount > 0 ? ` · ${subtask.activeCount}` : ""}`
+        ? `${startingLabel()}${subtask.activeCount > 0 ? ` · ${subtask.activeCount}` : ""}`
         : `${stateName("working")}${subtask.activeCount > 0 ? ` · ${subtask.activeCount}` : ""}`
     : "";
   const treeSummary = [
@@ -166,7 +175,7 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
     items.push({ key, title: task.title, state });
   }
   for (const session of standalone) {
-    const ref = agentRef(session);
+    const ref = agentKey(session);
     const key = `session:${ref}`;
     seenKeys.add(key);
     const classified = subtaskPhaseByKey.get(key);
@@ -241,7 +250,7 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
   const workspace = s.workspace_cwd || s.cwd || s.worktree || spaceLabel(s);
   const chips = <>
     <span className="flex items-center gap-1.5 rounded-full bg-hover px-2 py-0.5 text-ink-2">
-      <span className="sr-only">{t("sidebar-row-hover.status")}</span>
+      <span className="sr-only">{statusLabel()}</span>
       <StatusMark state={state} size="sm" label={false} awaiting={awaiting} finished={finished} waiting={waiting} />{stateName(status)}
     </span>
     <Chip label={t("sidebar-row-hover.tool")} icon="tool">{launcher ? <Launcher session={s} launcher={launcher} tool={tool} /> : tool}</Chip>
@@ -261,7 +270,7 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
     } else if (id === NAV_HOVER_BRANCH && s.branch) {
       details.push(<Detail key={id} label={t("sidebar-row-hover.branch")} icon="branch" placementId={id}>{s.branch}</Detail>);
     } else if (id === NAV_HOVER_SOURCE && where) {
-      details.push(<Detail key={id} label={`${t("sidebar-row-hover.tab")} · ${t("sidebar-row-hover.source")}`} icon="terminal" placementId={id}>{where}</Detail>);
+      details.push(<Detail key={id} label={`${t("sidebar-row-hover.tab")} · ${sourceLabel()}`} icon="terminal" placementId={id}>{where}</Detail>);
     } else if (id === NAV_HOVER_TODO && s.todo?.title) {
       details.push(<Detail key={id} label={t("sidebar-row-hover.todo")} icon="todo" placementId={id}>{s.todo.title}</Detail>);
     }
@@ -299,8 +308,8 @@ function PersonalDetails({ title, agent, placement }: { title: string; agent: Ag
   const atIso = agent.rankTimeMs > 0 && Number.isFinite(at.getTime()) ? at.toISOString() : undefined;
   const hasActivity = Boolean(atIso && exactTime(atIso).slice(0, -3));
   const chips = <>
-    <Chip label={t("sidebar-row-hover.status")}>{stateName(agent.unreadCount > 0 ? "unread" : "idle")}</Chip>
-    <Chip label={t("sidebar-row-hover.source")} icon="link">{providerLabel(agent.provider)}</Chip>
+    <Chip label={statusLabel()}>{stateName(agent.unreadCount > 0 ? "unread" : "idle")}</Chip>
+    <Chip label={sourceLabel()} icon="link">{providerLabel(agent.provider)}</Chip>
   </>;
   const details = placement.showActivity && hasActivity
     ? [<Activity key={NAV_HOVER_ACTIVITY} at={atIso} placementId={NAV_HOVER_ACTIVITY} />]

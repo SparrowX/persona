@@ -52,6 +52,9 @@ import { TaskGlanceCard } from "../assistant/TaskGlance";
 import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
 import { FindingDropScope } from "../assistant/FindingDropScope";
 import { EvidenceLinks } from "../assistant/EvidenceLink";
+import { TaskStoryDiagramScene, TaskStoryJourney, TaskStoryJourneyProvider, TaskStoryServedCriteria, TaskStorySummary, taskDetailStoryTodo } from "../assistant/TaskStory";
+import { taskStory } from "../../lib/task-story";
+import { evidenceAuthorLabel } from "../../lib/evidence-author";
 import { ExecutionPermission, primaryExecutionOption, useExecutionChoice } from "../assistant/ExecutionPermission";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
 import { Button, cx, Dialog, IconButton, Loading, Menu, Pill, toast, useMenu, useNow } from "../../ui/atoms";
@@ -1937,6 +1940,8 @@ export function TaskDetailView({
   ) : null;
   const lead = primaryActiveAgent && agentLookup(primaryActiveAgent.machine_id, primaryActiveAgent.session_id);
   const glance = coreTaskGlance(task, criteria, { now, machines, session: agentLookup, lead });
+  const storyTodo = taskDetailStoryTodo(task);
+  const legacyStory = taskStory({ todo: storyTodo, glance, now });
   const saidWait = WAIT_SAID.has(glance.state) || (tabbed && showProgressTimeline && progress?.latest.trim() === waitReasonText);
 
   const briefWords = <>
@@ -2259,12 +2264,13 @@ export function TaskDetailView({
         </header>
 
         <div className="tasks-core-scroll">
-          <TaskDetailSections
+          <TaskStoryJourneyProvider todo={storyTodo}><TaskDetailSections
             tab={tabbed ? detailTab : undefined}
             onTab={setDetailTab}
             progressCount={(showProgressTimeline && progress?.count) || events.length}
             parent={!!breadcrumb?.childProgress?.total}
             decisionCount={decisions.length}
+            decisionFormOpen={decisionFormOpen}
             header={<>
             {/* Transient refresh error notice when cached detail is still on screen */}
             {Boolean(error) && (
@@ -2384,7 +2390,11 @@ export function TaskDetailView({
               {!tabbed && stageBar}
             </section>
             </>}
-            glance={<TaskGlanceCard glance={glance} />}
+            glance={<>
+              <TaskGlanceCard glance={glance} />
+              <TaskStorySummary todo={storyTodo} glance={glance} />
+            </>}
+            storyDiagram={<TaskStoryDiagramScene todo={storyTodo} />}
             attention={<>
             {/* Keep failures and pending questions actionable above every tab. */}
             {task.start_error && (
@@ -2632,6 +2642,7 @@ export function TaskDetailView({
             {/* After the timeline: before the wait banner in the default layout, after it on the tabbed Progress tab. The wait slot stays falsy when there is no wait. */}
             <TaskCoveredByBanner taskId={task.id} onOpen={handleSlotOpenTask} />
             </>}
+            storyHistory={<TaskStoryJourney todo={storyTodo} />}
             wait={waitReasonText && (!saidWait || task.wait?.until) && !(waitKey === "dependency" && activeGates.length > 0) && (
               <div
                 className={tabbed ? "flex flex-wrap items-center gap-2 text-meta text-ink-2" : "task-detail-wait-banner"}
@@ -3237,9 +3248,8 @@ export function TaskDetailView({
                     {expectedTimeMeta}
                   </div>
                 )}
-                {tabbed && briefWords}
                 {criteria.length > 0 && (
-                  <div className="flex flex-col gap-1">
+                  <div className="flex flex-col gap-1" data-task-story-criteria>
                     <div className="tasks-core-section-heading">
                       <span className="inline-flex items-baseline gap-2">
                         <span>{t("tasks-core.brief_criteria")}</span>
@@ -3249,17 +3259,35 @@ export function TaskDetailView({
                       </span>
                       {expectedTimeMeta}
                     </div>
-                    <ul className="tasks-core-criteria-list" data-testid="task-criteria-list">
-                      {criteria.map((c, idx) => (
-                        <CriterionLine key={idx} text={c.criterion} mark={criterionMark(c.state)} state={criterionStateLabel(c.state)} evidence={c.evidence} />
-                      ))}
-                    </ul>
+                    <TaskStoryServedCriteria todo={storyTodo} glance={glance}>
+                    {(servedStory) => {
+                      const rows = servedStory
+                        ? servedStory.criteria.map((storyCriterion) => ({ storyCriterion, detail: criteria.find((c) => c.criterion === storyCriterion.entry.criterion) }))
+                        : criteria.map((detail) => ({ detail, storyCriterion: legacyStory.criteria.find((item) => item.entry.criterion === detail.criterion) }));
+                      return <ul className="tasks-core-criteria-list" data-testid="task-criteria-list">
+                        {rows.map(({ detail: c, storyCriterion }, idx) => {
+                          const fallbackMark = c ? criterionMark(c.state) : storyCriterion?.entry.mark ?? "open";
+                          const mark = storyCriterion?.entry.mark ?? fallbackMark;
+                          const state = mark === "dropped" ? t("task-story.criterion_dropped")
+                            : mark === "met" && storyCriterion?.confidence === "reported" ? t("task-story.criterion_reported_met")
+                              : mark === "met" && storyCriterion?.confidence === "unknown" ? t("task-story.criterion_met_unknown")
+                                : mark === "met" && storyCriterion?.confidence === "verified" ? t("task-story.criterion_verified_short")
+                                  : c && mark === fallbackMark ? criterionStateLabel(c.state) : t(`criterion-review.acceptance_${mark}`);
+                          return <CriterionLine key={idx} text={storyCriterion?.entry.criterion ?? c?.criterion ?? ""} mark={mark} state={state}
+                            evidence={storyCriterion?.entry.evidence || c?.evidence}
+                            confidence={storyCriterion?.confidence ?? "unknown"}
+                            byline={evidenceAuthorLabel(storyCriterion?.entry.by, { manager: task.manager, lookup: agentLookup })}
+                            bylineAt={storyCriterion?.entry.at} />;
+                        })}
+                      </ul>;
+                    }}
+                    </TaskStoryServedCriteria>
                   </div>
                 )}
 
-                {!tabbed && (showBriefGoal || outOfBounds.length > 0) && (
+                {(showBriefGoal || outOfBounds.length > 0) && (
                   <DisclosureSection testId="task-brief-fold" headerClassName="flex min-h-9 w-full min-w-0 items-center gap-2 text-meta font-medium text-ink pointer-coarse:min-h-11"
-                    header={t("tasks-core.brief_only")} bodyClassName="flex flex-col gap-2 pb-1 pl-5">
+                    header={t("task-story.origin")} bodyClassName="flex flex-col gap-2 pb-1 pl-5">
                     {briefWords}
                   </DisclosureSection>
                 )}
@@ -3865,7 +3893,7 @@ export function TaskDetailView({
             dates={<p className="text-label tabular-nums text-ink-3" data-testid="task-detail-dates">
               {t("tasks-core.meta_updated", { time: ago(task.updated_at) || formatDate(task.updated_at) })} · {t("tasks-core.meta_created", { time: formatDate(task.created_at) })}
             </p>}
-          />
+          /></TaskStoryJourneyProvider>
         </div>
 
         {unlinkAgent && (

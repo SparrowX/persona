@@ -306,7 +306,7 @@ func program(a *app) ext.Program {
 // httpClient is the client to Binance; tests (hostURL set) use a plain one.
 func (a *app) httpClient(proxy *url.URL, timeout time.Duration) *http.Client {
 	if a.hostURL != nil {
-		return &http.Client{Timeout: timeout}
+		return &http.Client{Timeout: timeout, CheckRedirect: noRedirects}
 	}
 	return newHTTPClient(proxy, envUpstream, timeout)
 }

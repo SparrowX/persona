@@ -12,8 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -139,8 +142,16 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	if procOrigin == "" && !execution.OriginKnown && id != "" {
 		procOrigin = n.assistantOrigin(id)
 	}
+	visitor := execution.Visitor || n.isVisitorSession(id)
+	var visitorID string
+	if visitor && !resume && execution.StartupContext != nil {
+		visitorID = newIDFrom(execution.StartupContext)
+	}
+	if visitor && !resume && visitorID == "" {
+		return nil, nodekit.ErrVisitorMismatch
+	}
 	var root, memDir string
-	if procOrigin == originInbox {
+	if procOrigin == originInbox || visitor {
 		root = n.realDir(cwd)
 	} else {
 		root, memDir = n.codexDirs(cwd)
@@ -156,10 +167,14 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	var cmd *exec.Cmd
 	startup.compactLimit = n.assistantCompactionPolicy(launcher, cwd, "", execution).codexLimit()
 	startup.compactPrompt = n.assistantCompactInstructions(id)
-	if procOrigin != originInbox {
+	if procOrigin != originInbox && !visitor {
 		writePolicy = n.launchWritePolicy(context.Background(), id, execution)
 	}
-	cmd = n.codexAssistantCommand(shell, launcher, n.codexAssistantArgs(key, !writePolicy.IsZero()))
+	args := n.codexAssistantArgs(key, !writePolicy.IsZero())
+	if visitor {
+		args = agentexec.VisitorCodexArgs(n.bin, n.dir, firstNonEmpty(visitorID, id, key), true)
+	}
+	cmd = n.codexAssistantCommand(shell, launcher, args)
 	if source.home != "" {
 		cmd.Env = identity.Environment(cmd.Env, "CODEX_HOME="+source.home)
 	}
@@ -207,14 +222,17 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	started = true
 	processExecution := execution
 	processExecution.StartupContext = nil // a live or resident process must never keep the completed RPC's context
+	if processExecution.IsRouter() || n.isRouterSession(id) {
+		processExecution.SessionProfile = assistantwire.SessionProfileRouter
+	}
 	p := &assistantProc{runner: runner, id: id, agent: agent, launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}),
 		codexRoutine: processExecution.codexRoutineScope(firstNonEmpty(mode, n.codexPermissionMode(id))),
 		stderrDone:   make(chan struct{}),
 		born:         time.Now(), lastActive: time.Now(), model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
-		catalogDigest: catalog, instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin, visitor: processExecution.Visitor || n.isVisitorSession(id),
+		catalogDigest: catalog, instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin, visitor: visitor,
 		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
 	proc.Store(p)
-	c := &codexConn{n: n, p: p, key: key, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
+	c := &codexConn{n: n, p: p, key: key, visitorID: visitorID, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
 		nameGates: nameGates, resumeSource: source}
 	p.cx = c
 	trackCodexProtocol(c)
@@ -235,7 +253,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	}
 	// A new thread receives its session ID in c.start.
 	if id == "" {
-		digest := n.launchCatalog(ctx, p.id, cwd, "", false, false)
+		digest := n.launchCatalog(ctx, firstNonEmpty(visitorID, p.id), cwd, "", false, false)
 		p.mu.Lock()
 		p.catalogDigest = digest
 		p.mu.Unlock()

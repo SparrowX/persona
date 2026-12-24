@@ -207,3 +207,147 @@ func TestDevicePrefFleetAutonomy(t *testing.T) {
 		t.Fatalf("failed audit must abort with 0 writes: got=%+v writes=%d", got, writes)
 	}
 }
+
+func TestDevicePrefListQueryAndSafetyBoundaries(t *testing.T) {
+	h := newDevicePrefTestHost(t)
+	h.HandleAppCalls(func(_ context.Context, app, method string, _ any) (any, error) {
+		if app == assistantwire.AppSettings && method == assistantwire.SettingsDevicePrefTargets {
+			return assistantwire.DevicePrefTargets{
+				Targets: []assistantwire.DevicePrefTarget{{ID: prefTarget, Kind: devicewire.DevicePrefClientKindBrowser}},
+			}, nil
+		}
+		return nil, errors.New("unexpected app call")
+	})
+
+	// Query filters the device list while empty query returns all options.
+	full := Tool(t.Context(), h, assistantwire.ToolCall{Name: ToolName, SessionID: "main", MachineID: "server",
+		Arguments: json.RawMessage(`{"action":"list","scope":"device"}`)}, "list", func() (proto.ToolResult, bool) {
+		t.Fatal("device list reached legacy dispatcher")
+		return proto.ToolResult{}, false
+	})
+	var fullPayload struct {
+		Settings []devicewire.DevicePrefOption    `json:"settings"`
+		Targets  []assistantwire.DevicePrefTarget `json:"targets"`
+	}
+	if err := json.Unmarshal([]byte(full.Content[0].Text), &fullPayload); err != nil {
+		t.Fatalf("unmarshal full list: %v", err)
+	}
+	if len(fullPayload.Settings) != len(devicewire.DevicePrefOptions()) {
+		t.Fatalf("full list returned %d settings, want %d", len(fullPayload.Settings), len(devicewire.DevicePrefOptions()))
+	}
+	for _, opt := range fullPayload.Settings {
+		if opt.Key == devicewire.DevicePrefKeyDeviceLabsStagedNewAgent {
+			t.Fatalf("retired graduated lab %q must be hidden from full device list", opt.Key)
+		}
+	}
+
+	filtered := Tool(t.Context(), h, assistantwire.ToolCall{Name: ToolName, SessionID: "main", MachineID: "server",
+		Arguments: json.RawMessage(`{"action":"list","scope":"device","query":"terminal_local_output"}`)}, "list", func() (proto.ToolResult, bool) {
+		t.Fatal("filtered device list reached legacy dispatcher")
+		return proto.ToolResult{}, false
+	})
+	var filteredPayload struct {
+		Settings []devicewire.DevicePrefOption `json:"settings"`
+	}
+	if err := json.Unmarshal([]byte(filtered.Content[0].Text), &filteredPayload); err != nil {
+		t.Fatalf("unmarshal filtered list: %v", err)
+	}
+	if len(filteredPayload.Settings) != 1 || filteredPayload.Settings[0].Key != devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput {
+		t.Fatalf("filtered settings = %+v", filteredPayload.Settings)
+	}
+
+	// Safety confirmation switches and system_notify must NEVER bypass owner confirmation under fleet autonomy.
+	for _, blocked := range []devicewire.DevicePrefKey{
+		devicewire.DevicePrefKeyDeviceConfirmOutwardActions,
+		devicewire.DevicePrefKeyDeviceSystemNotify,
+		devicewire.DevicePrefKeyDevicePwaInstall,
+		devicewire.DevicePrefKeyDeviceNotificationPermission,
+	} {
+		if InternalFleetDevicePrefAllowed(blocked) {
+			t.Fatalf("%s must not be eligible for InternalFleetDevicePrefAllowed", blocked)
+		}
+	}
+	if !InternalFleetDevicePrefAllowed(devicewire.DevicePrefKeyDeviceLabsTerminalLocalOutput) {
+		t.Fatal("reversible browser lab device.labs.terminal_local_output should be eligible under fleet autonomy")
+	}
+
+	// Verify confirm_outward_actions still requires the owner card even when InternalFleetAutonomy is enabled.
+	yes := true
+	base := newDevicePrefTestHost(t)
+	base.SetHello(assistantwire.Hello{Locale: string(i18n.En), Assistant: assistantwire.Placement{InternalFleetAutonomy: true}})
+	var askedOwner, fleetCalled bool
+	base.ask = func(card proto.Interaction) proto.Resolution {
+		askedOwner = true
+		return proto.Resolution{Allow: &yes}
+	}
+	fh := &fleetDevicePrefHost{
+		devicePrefTestHost: base,
+		fleetFn: func(context.Context, assistantwire.ToolCall, proto.Interaction, string, string, devicewire.DevicePrefValue, devicewire.DevicePrefValue, devicewire.DevicePrefTargetID, func(context.Context) error) (bool, error) {
+			fleetCalled = true
+			return true, nil
+		},
+	}
+	fh.HandleAppCalls(func(_ context.Context, _, _ string, in any) (any, error) {
+		req := in.(assistantwire.DevicePrefCall)
+		if req.Query.Change == nil {
+			return assistantwire.DevicePrefReply{
+				DevicePrefResult: devicewire.DevicePrefResult{Status: devicewire.DevicePrefStatusOk, Value: devicewire.DevicePrefValueOn, Default: devicewire.DevicePrefValueOn},
+				Target:           assistantwire.DevicePrefTarget{ID: prefTarget, Kind: devicewire.DevicePrefClientKindBrowser, Name: "Test browser"},
+			}, nil
+		}
+		return assistantwire.DevicePrefReply{
+			DevicePrefResult: devicewire.DevicePrefResult{Status: devicewire.DevicePrefStatusOk, Value: devicewire.DevicePrefValueOff},
+		}, nil
+	})
+	got := devicePrefTestCall(t, fh, "set", fmt.Sprintf(`{"key":"device.confirm_outward_actions","value":"off","target":%q}`, prefTarget))
+	if !askedOwner || fleetCalled || got.Status != devicewire.DevicePrefStatusOk {
+		t.Fatalf("confirm_outward_actions must ask owner: asked=%v fleet=%v got=%+v", askedOwner, fleetCalled, got)
+	}
+}
+
+func TestDevicePrefRollingUpgradeInvalidAndLocaleCoverage(t *testing.T) {
+	// Older client returning invalid for a newly introduced key must surface invalid (A6 rolling upgrade).
+	h := newDevicePrefTestHost(t)
+	h.HandleAppCalls(func(_ context.Context, _, _ string, in any) (any, error) {
+		return assistantwire.DevicePrefReply{
+			DevicePrefResult: devicewire.DevicePrefResult{Status: devicewire.DevicePrefStatusInvalid},
+		}, nil
+	})
+	got := devicePrefTestCall(t, h, "get", fmt.Sprintf(`{"key":"device.labs.terminal_local_output","target":%q}`, prefTarget))
+	if got.Status != devicewire.DevicePrefStatusInvalid {
+		t.Fatalf("older client invalid status = %+v, want invalid", got)
+	}
+
+	// Retired graduated lab keys remain readable via compatibility alias for mixed-version callers (A6) instead of returning invalid.
+	retiredHost := newDevicePrefTestHost(t)
+	retiredHost.HandleAppCalls(func(_ context.Context, _, _ string, in any) (any, error) {
+		req := in.(assistantwire.DevicePrefCall)
+		if req.Query.Key != devicewire.DevicePrefKeyDeviceLabsStagedNewAgent || req.Query.Change != nil {
+			t.Fatalf("unexpected retired key call: %+v", req)
+		}
+		return assistantwire.DevicePrefReply{
+			DevicePrefResult: devicewire.DevicePrefResult{Status: devicewire.DevicePrefStatusOk, Value: devicewire.DevicePrefValueOn, Default: devicewire.DevicePrefValueOn},
+			Target:           assistantwire.DevicePrefTarget{ID: prefTarget, Kind: devicewire.DevicePrefClientKindBrowser, Name: "Test browser"},
+		}, nil
+	})
+	retiredGot := devicePrefTestCall(t, retiredHost, "get", fmt.Sprintf(`{"key":"device.labs.staged_new_agent","target":%q}`, prefTarget))
+	if retiredGot.Status != devicewire.DevicePrefStatusOk || retiredGot.Value != devicewire.DevicePrefValueOn || retiredGot.Default != devicewire.DevicePrefValueOn {
+		t.Fatalf("retired key get status = %+v, want ok/on/on", retiredGot)
+	}
+
+	// Every DevicePrefKey and DevicePrefValue must have en, zh-Hans, and ja locale strings.
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, key := range devicewire.DevicePrefKeys {
+			id := "assistant-settings_tool.device_pref_" + strings.TrimPrefix(string(key), "device.")
+			if got := i18n.T(lang, id); got == id || strings.TrimSpace(got) == "" {
+				t.Errorf("missing %s translation for %s", lang, id)
+			}
+		}
+		for _, val := range devicewire.DevicePrefValues {
+			id := "assistant-settings_tool.device_pref_" + string(val)
+			if got := i18n.T(lang, id); got == id || strings.TrimSpace(got) == "" {
+				t.Errorf("missing %s translation for %s", lang, id)
+			}
+		}
+	}
+}

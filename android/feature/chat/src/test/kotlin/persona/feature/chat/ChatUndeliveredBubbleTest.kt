@@ -184,4 +184,140 @@ class ChatUndeliveredBubbleTest {
         rule.waitForIdle()
         rule.onAllNodesWithText("Stop background tasks and send").assertCountEquals(0)
     }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
+    @Test fun glassFailedNonExpiredShowsInlineRetryAndDeleteAndFiresActions() {
+        val actions = mutableListOf<DeliveryAction>()
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                UndeliveredBubble(
+                    UndeliveredMessage(
+                        id = "gf1",
+                        text = "Might not have gone in",
+                        at = "2026-12-24T10:05:00Z",
+                        state = "failed",
+                        error = "The computer is away",
+                    ),
+                    glass = true,
+                    busy = false,
+                    canSend = true,
+                    onAction = { actions += it },
+                )
+            }
+        }
+        rule.onNodeWithText("Retry").assertExists().performClick()
+        rule.onNodeWithText("Delete").assertExists().performClick()
+        assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), actions)
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
+    @Test fun glassFailedDeleteOnlyShowsDeleteWithoutRetry() {
+        val actions = mutableListOf<DeliveryAction>()
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                UndeliveredBubble(
+                    UndeliveredMessage(
+                        id = "gdo1",
+                        text = "Signed-out relay",
+                        at = "2026-12-24T10:05:00Z",
+                        state = "failed",
+                        deleteOnly = true,
+                        error = "The computer is signed out",
+                    ),
+                    glass = true,
+                    busy = false,
+                    canSend = true,
+                    onAction = { actions += it },
+                )
+            }
+        }
+        rule.onAllNodesWithText("Retry").assertCountEquals(0)
+        rule.onNodeWithText("Delete").assertExists().performClick()
+        assertEquals(listOf(DeliveryAction.Delete), actions)
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
+    @Test fun glassWaitingKeepsInlineRetryDeleteHiddenBehindMarkMenu() {
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                UndeliveredBubble(
+                    UndeliveredMessage(
+                        id = "gw1",
+                        text = "Still on its way",
+                        at = "2026-12-24T10:05:00Z",
+                        state = "waiting",
+                        error = "The assistant's computer is not connected",
+                    ),
+                    glass = true,
+                    busy = false,
+                    canSend = true,
+                    onAction = {},
+                )
+            }
+        }
+        // Active waiting rows keep the Glass design: only the left mark/menu, no inline action row.
+        rule.onAllNodesWithText("Retry").assertCountEquals(0)
+        rule.onAllNodesWithText("Delete").assertCountEquals(0)
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
+    @Test fun boardAndBriefFailedKeepInlineRetryAndDelete() {
+        val actions = mutableListOf<DeliveryAction>()
+        var style by mutableStateOf(AppStyle.Board)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = style) {
+                UndeliveredBubble(
+                    UndeliveredMessage(
+                        id = "bf1",
+                        text = "Failed in board/brief",
+                        at = "2026-12-24T10:05:00Z",
+                        state = "failed",
+                        error = "The computer is away",
+                    ),
+                    glass = style == AppStyle.Glass,
+                    busy = false,
+                    canSend = true,
+                    onAction = { actions += it },
+                )
+            }
+        }
+        for (next in listOf(AppStyle.Board, AppStyle.Brief)) {
+            rule.runOnIdle { style = next; Snapshot.sendApplyNotifications() }
+            rule.waitForIdle()
+            rule.onNodeWithText("Retry").assertExists().performClick()
+            rule.onNodeWithText("Delete").assertExists().performClick()
+        }
+        assertEquals(
+            listOf(
+                DeliveryAction.Retry, DeliveryAction.Delete,
+                DeliveryAction.Retry, DeliveryAction.Delete,
+            ),
+            actions,
+        )
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w400dp-h800dp-xhdpi")
+    @Test fun glassReceiptExpiredStillShowsResendAndIgnore() {
+        val actions = mutableListOf<DeliveryAction>()
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                UndeliveredBubble(
+                    UndeliveredMessage(
+                        id = "ge1",
+                        text = "Receipt expired",
+                        at = "2026-12-24T10:05:00Z",
+                        state = "failed",
+                        reason = "receipt_expired",
+                    ),
+                    glass = true,
+                    busy = false,
+                    canSend = true,
+                    onAction = { actions += it },
+                )
+            }
+        }
+        rule.onNodeWithText("Resend").assertExists().performClick()
+        rule.onNodeWithText("Ignore").assertExists().performClick()
+        assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), actions)
+    }
 }

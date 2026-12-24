@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -27,7 +29,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projecttodo"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -43,6 +47,101 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// viewsComp is the Service's views component (internal/assistant/views; not views(): Service.views held the managed
+// rulebooks' copies until they moved to internal/assistant/rulebooks). New makes it; a Service a test builds as a
+// literal gets one at its first use, with the empty books the Service's own fields had before the move (#23800).
+func (s *Service) viewsComp() *views.Component {
+	if c := s.viewsComponent.Load(); c != nil {
+		return c
+	}
+	s.viewsComponent.CompareAndSwap(nil, assembly.NewViews(s, s, s, assembly.ViewsPorts{
+		AgentCallerSpace:      s.agentCallerSpace,
+		AssistantID:           func() string { return s.id },
+		BroadcastFeedItem:     s.broadcastFeedItem,
+		CanonicalMachine:      s.canonical,
+		ConfirmOutboundOrErr:  s.confirmOutboundOrErr,
+		ConversationAvailable: s.conversationAvailable,
+		ConversationEvent:     s.conversationEvent,
+		ConversationSpace:     s.conversationSpace,
+		DashboardsSetting:     s.dashboardsSetting,
+		DenyMainRead:          s.denyMainRead,
+		DetachPendingApprovalsOnOwnerMessage: func(machine string, session string) {
+			clarifyFlow.DetachPendingOnOwnerMessage(clarifyPortFor(s), machine, session)
+		},
+		ExitRedacts:                  s.exitRedacts,
+		GuestOf:                      s.guestOf,
+		HealthCardAction:             s.healthCardAction,
+		InfoTagFailure:               infotag.Failure,
+		IsBackground:                 s.isBackground,
+		IsTimelineImportanceEligible: s.isTimelineImportanceEligible,
+		LastTurnAPIError: func(ctx context.Context, machine string, sid string) string {
+			return s.schedule().LastTurnAPIError(ctx, machine, sid)
+		},
+		LoadHighlightItemMeta:    s.loadHighlightItemMeta,
+		MainChat:                 s.mainChat,
+		ModelPaused:              modelPaused,
+		OpenTaskPlansForSession:  s.openTaskPlansForSession,
+		OutwardReader:            s.outwardReader,
+		OwnerInterjects:          s.ownerInterjects,
+		OwnerWordsProgress:       s.ownerWordsProgress,
+		PageRoutineAccessChanged: s.pageRoutineAccessChanged,
+		ArmPageRoutine: func(ctx context.Context, id string, routineID string, now time.Time) {
+			s.pageRoutine().Arm(ctx, id, routineID, now)
+		},
+		BusyTaskRun: func(ctx context.Context, id string, err error) (proto.Session, bool) {
+			return s.pageRoutine().BusyRun(ctx, id, err)
+		},
+		PageRoutineDeleted: func(ctx context.Context, id string, routineID string) {
+			s.pageRoutine().Deleted(ctx, id, routineID)
+		},
+		PageRoutineGrant: s.pageRoutineGrant,
+		PageRoutineOf: func(ctx context.Context, machine string, session string) (string, string, bool, error) {
+			return s.pageRoutine().Of(ctx, machine, session)
+		},
+		PageRoutineRemoved: func(ctx context.Context, id string, routineID string) {
+			s.pageRoutine().Removed(ctx, id, routineID)
+		},
+		PageRoutineRestored: func(ctx context.Context, id string, routineID string) {
+			s.pageRoutine().Restored(ctx, id, routineID)
+		},
+		PageRoutineRule: func(ctx context.Context, id string, l i18n.Lang) string {
+			return s.pageRoutine().Rule(ctx, id, l)
+		},
+		PageRoutineTimes: func(ctx context.Context, id string) (time.Time, time.Time, time.Time, bool) {
+			return s.pageRoutine().Times(ctx, id)
+		},
+		PendingInteractionsForSession: s.pendingInteractionsForSession,
+		PushPageAlert:                 s.pushPageAlert,
+		ReadTimelineImportanceItems:   s.readTimelineImportanceItems,
+		RedactedNotice:                s.redactedNotice,
+		RoutineConversation: func(ctx context.Context, machine string, session string) (bool, error) {
+			return s.pageRoutine().RoutineConversation(ctx, machine, session)
+		},
+		RunTaskNow: func(ctx context.Context, id string, now time.Time) (proto.Session, error) {
+			return s.schedule().RunTaskNow(ctx, id, now)
+		},
+		SameMachine:   s.sameMachine,
+		SendModel:     s.sendModel,
+		SendOnce:      s.sendOnce,
+		ShowInSidebar: s.showInSidebar,
+		StartingPageScope: func(ctx context.Context, machine, session string) (outward, routine, starting bool) {
+			start, known, _ := s.startingToolCatalog(ctx, machine, session)
+			return known && (start.Outward() || s.visitor(ctx, machine, session) != ""), start.Origin() == OriginTask && known, known
+		},
+		SupervisionHoldKey:             s.supervisionHoldKey,
+		TimelineHighlightsEnabled:      s.timelineHighlightsEnabled,
+		TimelineImportanceFingerprint:  s.timelineImportanceFingerprint,
+		TimelineImportancePurposeModel: s.timelineImportancePurposeModel,
+		UserSpoke:                      s.UserSpoke,
+		ViewActionRetryable:            viewActionRetryable,
+		WaitTurnEndTracked: func(ctx context.Context, machine string, sid string, onReady func(), rebuilt bool, baselines ...scheduledrun.Baseline) (bool, bool) {
+			return s.schedule().WaitTurnEndTracked(ctx, machine, sid, onReady, rebuilt, baselines...)
+		},
+		ZoneName: s.zoneName,
+	}))
+	return s.viewsComponent.Load()
+}
 
 var (
 	decodeBody      = reqbody.Decode
@@ -248,6 +347,9 @@ func NewBusHub(o BusOptions) *BusHub {
 			conn := b.conns.Add(1)
 			b.deviceConfigMu.Unlock()
 			b.sourceMu.Unlock()
+			if svc := b.service(); svc != nil {
+				svc.phoneKept.Reconnected() // the phones may have changed while the hub was away (#40169)
+			}
 			return func(event string, params json.RawMessage) {
 				// Credential revocation goes to both managers and can write to their stores.
 				if event == bus.EventCredentialRevoked {
@@ -1063,6 +1165,8 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return map[string]any{"params": params, "launcher_note": *note}, nil
 		}
 		return map[string]any{"params": params}, nil
+	case assistantwire.MethodProjectTodoAuthorize: // whose ptc_ credential a hash is (assistant/todo/projecttodo)
+		return handleBusRequest(ctx, assistantwire.ProjectTodoAuthorizeMethod, decode, projecttodo.Authorize(projectTodoHost{s}))
 	case assistantwire.MethodKeepUndelivered:
 		return handleBusRequest(ctx, assistantwire.KeepUndeliveredMethod, decode, func(ctx context.Context, p assistantwire.KeepUndeliveredParams) (assistantwire.KeepUndeliveredResult, error) {
 			kept, err := s.keptMessages().KeepUndelivered(ctx, p)
@@ -1120,7 +1224,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return map[string]any{}, (&s.guests.dm).RevokeWorkspace(ctx, p)
+		return map[string]any{}, larkxComponent(s).RevokeWorkspace(ctx, p)
 	case assistantwire.MethodFeishuGuest:
 		var p assistantwire.FeishuGuestTurn
 		if err := decode(&p); err != nil {

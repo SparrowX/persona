@@ -251,11 +251,32 @@ func ViewSession(s *proto.Session, row agentview.Row, muted bool) outcome.Of[age
 	if s.Work != nil && s.Work.JustFinished {
 		recency = agentview.RecencyJustFinished()
 	}
+	// An unconfirmed foreground whose background work is still live is waiting on that work, not stopped on a model
+	// error (#39600): show the background task instead of a model failure.
+	if viewLiveUnconfirmedBackground(s) {
+		return agentview.NewSessionBuilder().
+			Turn(agentview.HostWorking(), viewBackground(s)).
+			Ending(agentview.FailureNone(), asking, recency).
+			Place(row, muting, viewResumability(s)).
+			Build()
+	}
 	return agentview.NewSessionBuilder().
 		Turn(viewHost(s), viewBackground(s)).
 		Ending(viewFailure(s), asking, recency).
 		Place(row, muting, viewResumability(s)).
 		Build()
+}
+
+// viewLiveUnconfirmedBackground reports whether s was released with an unconfirmed foreground outcome (not a model
+// failure) and its live background work is what keeps it working (Session.BackgroundWorking): the view shows that work
+// instead of a model error. A stalled shell is not working (BackgroundState leaves its turn settled); the view then
+// keeps the turn's own state, with no model error, and its row carries background_stalled_since.
+func viewLiveUnconfirmedBackground(s *proto.Session) bool {
+	if s.TurnErrorCode != proto.TurnErrorForegroundUnconfirmed || s.TurnErrorKind != proto.TurnErrorUser ||
+		s.StartError != "" || s.StartErrorCode != "" || s.PendingInteractions > 0 || s.Status == proto.StatusBlocked {
+		return false
+	}
+	return s.BackgroundWorking
 }
 
 // An interrupted session has no live process. Preserve its restart reason
@@ -303,6 +324,10 @@ func viewFailure(s *proto.Session) agentview.Failure {
 		return agentview.FailureUsageLimitResuming()
 	case s.TurnErrorKind == proto.TurnErrorUsageLimit:
 		return agentview.FailureUsageLimit()
+	case s.TurnErrorCode == proto.TurnErrorForegroundUnconfirmed:
+		// An unconfirmed foreground outcome is not a model service failure (#39600); with live background work the
+		// view shows that work (ViewSession); with none left the session has no error to show.
+		return agentview.FailureNone()
 	}
 	return agentview.FailureModel()
 }

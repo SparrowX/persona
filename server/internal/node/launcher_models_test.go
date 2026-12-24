@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
@@ -188,8 +189,8 @@ func testManagedClaudeWithNode(t *testing.T, setup string, ordinaryLaunch bool) 
 		wantPath = shellBin + ":" + loginShellPATH(t, serviceBin)
 		rc = `: > "$HOME/rc-ran"` + "\nexport PATH=" + shellQuote(shellBin) + `:"$PATH"` + "\n"
 	}
-	if opGuardActive(n.dir) {
-		wantPath = prependPathList(wantPath, opGuardBinDir(n.dir))
+	if secgate.OpGuardActive(n.dir) {
+		wantPath = prependPathList(wantPath, secgate.OpGuardBinDir(n.dir))
 	}
 	t.Setenv("FIXTURE_EXPECTED_PATH", wantPath)
 	writeFile(t, filepath.Join(home, ".zshrc"), rc)
@@ -841,6 +842,7 @@ func TestLauncherModelsOnlyRunsKnownLaunchers(t *testing.T) {
 
 // A runtime's launcher is a launcher too, though no shell lists it.
 func TestLauncherModelsKnowsRuntimeLaunchers(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
 	n, _ := runtimeNode(t)
 	dialRuntime(t, n, dshHello())
 	var name string
@@ -857,13 +859,12 @@ func TestLauncherModelsKnowsRuntimeLaunchers(t *testing.T) {
 }
 
 func TestLauncherModelsTraex(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
 	n, _ := testNode(t)
 	t.Setenv("HOME", n.home)
 	t.Setenv("ZDOTDIR", n.home)
 	for _, rc := range []string{".bashrc", ".zshrc"} {
-		if err := os.WriteFile(filepath.Join(n.home, rc), []byte("printf 'Shell startup [notice]\\n'\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(n.home, rc), "printf 'Shell startup [notice]\\n'\n")
 	}
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1010,15 +1011,13 @@ func TestCursorModelList(t *testing.T) {
 }
 
 func TestLauncherModelsCursor(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
 	n, _ := testNode(t)
 	t.Setenv("HOME", n.home)
 	t.Setenv("ZDOTDIR", n.home)
 	for _, rc := range []string{".bashrc", ".zshrc"} {
 		// Include banner lines with " - " and an unterminated OSC sequence to ensure framing isolates the catalog.
-		rcBody := "printf 'Shell banner - ignored\\n\\033]1337;CurrentDir=/tmp\\007'\n"
-		if err := os.WriteFile(filepath.Join(n.home, rc), []byte(rcBody), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(n.home, rc), "printf 'Shell banner - ignored\\n\\033]1337;CurrentDir=/tmp\\007'\n")
 	}
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

@@ -4,6 +4,7 @@
 // and completes the recording with full segments + ended_at so the hub's existing minutes pipeline runs without audio upload.
 import type { DesktopBridge, DesktopMeetingTranscriptionErrorCode, DesktopMeetingTranscriptionEvent } from "../../../lib/desktop-types";
 import { api } from "../../../lib/api";
+import type { MeetingExplainerStart } from "./kept-sound";
 import type { Caption, Recording } from "./recorder";
 
 export type MeetingTranscriptionMode = "hub" | "device";
@@ -104,6 +105,7 @@ export function deviceUploadBody(params: {
   bookmarks: number[];
   complete: boolean;
   now: number;
+  explainer?: MeetingExplainerStart;
 }): Record<string, unknown> {
   return {
     revision: params.revision,
@@ -117,6 +119,7 @@ export function deviceUploadBody(params: {
     room: { attendance: "notes" },
     segments: params.segments.map((s) => ({ start: s.start, end: s.end, text: s.text })),
     bookmarks: params.bookmarks.map((at) => ({ at, label: "" })),
+    ...(params.explainer ? { explainer: { enabled: params.explainer.enabled, ...(params.explainer.context !== undefined ? { context: params.explainer.context } : {}) } } : {}),
     complete: params.complete,
     ...(params.complete ? { ended_at: new Date(params.now).toISOString() } : {}),
   };
@@ -155,6 +158,7 @@ export class DeviceMeetingController {
   private seconds = 0;
   private bookmarks: number[] = [];
   private segments: LiveSegment[] = [];
+  private initialExplainer: MeetingExplainerStart | undefined;
   private unsubscribe: (() => void) | undefined;
   private clockTimer: unknown = null;
   private uploadTimer: unknown = null;
@@ -181,10 +185,11 @@ export class DeviceMeetingController {
     this.deps = { ...defaultDeps(), ...deps };
   }
 
-  async start(title: string): Promise<void> {
+  async start(title: string, explainer?: MeetingExplainerStart): Promise<void> {
     const bridge = this.deps.bridge();
     this.id = this.deps.uuid();
     this.title = title;
+    this.initialExplainer = explainer;
     this.startedAt = new Date(this.deps.now()).toISOString();
     this.language = normalizeMeetingLanguage(this.deps.language());
     this.revision = 0;
@@ -513,6 +518,8 @@ export class DeviceMeetingController {
     // Lightweight complete (pagehide keepalive): no segment/bookmark arrays — device lines live in /live.
     const segments = opts?.lightweight ? [] : this.segments;
     const bookmarks = opts?.lightweight ? [] : this.bookmarks;
+    const explainer = this.initialExplainer;
+    this.initialExplainer = undefined;
     const body = deviceUploadBody({
       revision: this.revision,
       startedAt: this.startedAt,
@@ -523,6 +530,7 @@ export class DeviceMeetingController {
       bookmarks,
       complete,
       now,
+      ...(explainer ? { explainer } : {}),
     });
     return this.deps.upload(this.id, body, { keepalive: opts?.keepalive });
   }

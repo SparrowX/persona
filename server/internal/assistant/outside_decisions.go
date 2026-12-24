@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
+	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -100,19 +99,25 @@ func copyAcceptAsk(a *acceptAsk) acceptAsk {
 	return cp
 }
 
+func cloneOutsideDecision(rec *outsideDecision) *outsideDecision {
+	if rec == nil {
+		return nil
+	}
+	cp := *rec
+	if rec.Action != nil {
+		action := *rec.Action
+		cp.Action = &action
+	}
+	cp.Ask = copyAcceptAsk(&rec.Ask)
+	return &cp
+}
+
 func cloneOutsideDecisions(in map[string]*outsideDecision) map[string]*outsideDecision {
 	out := make(map[string]*outsideDecision, len(in))
 	for id, rec := range in {
-		if rec == nil {
-			continue
+		if cp := cloneOutsideDecision(rec); cp != nil {
+			out[id] = cp
 		}
-		cp := *rec
-		if rec.Action != nil {
-			action := *rec.Action
-			cp.Action = &action
-		}
-		cp.Ask = copyAcceptAsk(&rec.Ask)
-		out[id] = &cp
 	}
 	return out
 }
@@ -587,18 +592,26 @@ func (s *Service) outsideBackingPending(id string) bool {
 	return ok && a.OutsideID != "" && a.AcceptedAt.IsZero() && a.WithdrawnAt.IsZero()
 }
 
-// withdrawOutsideForOwnerBacking lets a direct owner to-do close or delete
-// dismiss a pending outside decision instead of trapping the owner behind a
-// caller-only withdrawal. The durable decision moves atomically to withdrawn
-// with no answer before the backing row closes or is deleted, so polling
-// callers see a terminal non-approving state and never stay stranded in pending.
-func (s *Service) withdrawOutsideForOwnerBacking(ctx context.Context, id string) error {
+func isOutsideStoreError(err error) bool {
+	return errors.Is(err, errAcceptStore) || errors.Is(err, errOutsideStore)
+}
+
+// ownerOutsideWithdrawal holds accept.writing and the backing row's action lock across a guarded owner close or
+// cancel so failed CAS/close guards never withdraw the decision or notify callers, while store failures fail closed.
+type ownerOutsideWithdrawal struct {
+	s                 *Service
+	id, outside       string
+	locked, pending   bool
+	saved             bool
+	prev, cp          acceptAsk
+	prevOutside       *outsideDecision
+	caller, callerRef string
+}
+
+func (s *Service) beginOwnerOutsideWithdraw(ctx context.Context, id string) (*ownerOutsideWithdrawal, error) {
 	ask, readable, ok := s.askCopyReadable(id)
-	if readable && (!ok || ask.OutsideID == "" || !ask.AcceptedAt.IsZero() || !ask.WithdrawnAt.IsZero()) {
-		return nil
-	}
-	if !readable && !strings.HasPrefix(id, "todo_od_") {
-		return nil
+	if readable && (!ok || ask.OutsideID == "" || !ask.AcceptedAt.IsZero() || !ask.WithdrawnAt.IsZero()) || !readable && !strings.HasPrefix(id, "todo_od_") {
+		return &ownerOutsideWithdrawal{}, nil
 	}
 	b := &s.accept
 	b.writing.Lock()
@@ -608,38 +621,99 @@ func (s *Service) withdrawOutsideForOwnerBacking(ctx context.Context, id string)
 		b.mu.Unlock()
 		s.reviewDismissals.actions.release(id)
 		b.writing.Unlock()
-		return errAcceptStore
+		return nil, errAcceptStore
 	}
 	a := b.asks[id]
 	if a == nil || a.OutsideID == "" || !a.AcceptedAt.IsZero() || !a.WithdrawnAt.IsZero() {
 		b.mu.Unlock()
 		s.reviewDismissals.actions.release(id)
 		b.writing.Unlock()
+		return &ownerOutsideWithdrawal{}, nil
+	}
+	w := &ownerOutsideWithdrawal{s: s, id: id, outside: a.OutsideID, locked: true, pending: true}
+	b.mu.Unlock()
+	return w, nil
+}
+
+func (w *ownerOutsideWithdrawal) commit(ctx context.Context) error {
+	if w == nil || !w.pending {
+		return nil
+	}
+	b := &w.s.accept
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	a := b.asks[w.id]
+	if a == nil || a.OutsideID == "" || !a.AcceptedAt.IsZero() || !a.WithdrawnAt.IsZero() {
+		w.pending = false
 		return nil
 	}
 	now := time.Now().UTC()
-	previous := copyAcceptAsk(a)
+	w.prev, w.prevOutside = copyAcceptAsk(a), cloneOutsideDecision(b.outside[w.outside])
 	a.AcceptedAt, a.WithdrawnAt = now, now
-	if err := s.saveOutsideLocked(ctx, a.OutsideID, false); err != nil {
-		*a = previous
-		b.mu.Unlock()
-		s.reviewDismissals.actions.release(id)
-		b.writing.Unlock()
+	if err := w.s.saveOutsideLocked(ctx, a.OutsideID, false); err != nil {
+		*a = w.prev
+		if w.prevOutside != nil {
+			b.outside[w.outside] = w.prevOutside
+		}
 		return errors.Join(errOutsideStore, err)
 	}
-	cp := copyAcceptAsk(a)
-	caller, ref := "", ""
-	if rec := b.outside[cp.OutsideID]; rec != nil {
-		caller, ref = rec.Caller, rec.Ref
+	w.saved, w.cp = true, copyAcceptAsk(a)
+	if rec := b.outside[w.cp.OutsideID]; rec != nil {
+		w.caller, w.callerRef = rec.Caller, rec.Ref
 	}
-	b.mu.Unlock()
-	s.reviewDismissals.actions.release(id)
-	b.writing.Unlock()
-	s.askChanged(ctx)
-	s.updateAskCards(ctx, id, cp)
-	s.todoPushOver(id)
-	s.handoffDecided(ctx, caller, ref, "")
 	return nil
+}
+
+func (w *ownerOutsideWithdrawal) rollback(ctx context.Context) {
+	if w == nil || !w.saved {
+		return
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	w.s.accept.mu.Lock()
+	if a := w.s.accept.asks[w.id]; a != nil && a.OutsideID == w.outside {
+		*a = w.prev
+		if w.prevOutside != nil {
+			w.s.accept.outside[w.outside] = w.prevOutside
+		}
+		if err := w.s.rollbackOutsideLocked(rbCtx, w.outside); err != nil {
+			w.s.logf("outside decision %s: rollback: %v", w.outside, err)
+		}
+	}
+	w.s.accept.mu.Unlock()
+	w.saved = false
+}
+
+func (w *ownerOutsideWithdrawal) release() {
+	if w == nil || !w.locked {
+		return
+	}
+	w.locked = false
+	w.s.reviewDismissals.actions.release(w.id)
+	w.s.accept.writing.Unlock()
+}
+
+func (w *ownerOutsideWithdrawal) notify(ctx context.Context) {
+	if w == nil || !w.saved {
+		return
+	}
+	w.s.askChanged(ctx)
+	w.s.updateAskCards(ctx, w.id, w.cp)
+	w.s.todoPushOver(w.id)
+	w.s.handoffDecided(ctx, w.caller, w.callerRef, "")
+}
+
+// withdrawOutsideForOwnerBacking lets a direct owner to-do delete dismiss a pending outside decision.
+func (s *Service) withdrawOutsideForOwnerBacking(ctx context.Context, id string) error {
+	w, err := s.beginOwnerOutsideWithdraw(ctx, id)
+	if err == nil {
+		err = w.commit(ctx)
+		w.release()
+		if err == nil {
+			w.notify(ctx)
+		}
+	}
+	return err
 }
 
 func (s *Service) closeOutsideBacking(ctx context.Context, id string) {
@@ -653,6 +727,7 @@ func (s *Service) closeOutsideBacking(ctx context.Context, id string) {
 		return st.UpdateTodo(ctx, id, nil, nil, &done, now)
 	}, func(row *db.TodoRow) error {
 		row.DoneAt, row.UpdatedAt = &now, now
+		row.StateRevision++
 		return nil
 	})
 	if err != nil && !errors.Is(err, db.ErrTodoNotFound) {
@@ -688,49 +763,38 @@ func writeOutsideError(w http.ResponseWriter, err error) {
 }
 
 func (s *Service) outsideDecisionRoutes() {
-	s.handle("POST /api/v1/decisions", func(w http.ResponseWriter, r *http.Request) {
-		caller, err := outsideHTTPCaller(r)
-		if err != nil {
-			writeOutsideError(w, err)
-			return
-		}
-		var in assistantwire.OutsideDecisionRequest
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-		if err != nil || json.Unmarshal(raw, &in) != nil {
+	s.handle("POST /api/v1/decisions", lifecycleapi.ServeOutsideDecisionCreate(
+		func(r *http.Request, in assistantwire.OutsideDecisionRequest) (any, error) {
+			caller, err := outsideHTTPCaller(r)
+			if err != nil {
+				return nil, err
+			}
+			rec, inserted, err := s.raiseOutsideDecision(r.Context(), caller, in)
+			if err != nil {
+				return nil, err
+			}
+			return outsideReply(rec, inserted), nil
+		},
+		func(w http.ResponseWriter) {
 			writeTypedNothing(w, http.StatusBadRequest, "invalid_decision", errActionRequest)
-			return
-		}
-		rec, inserted, err := s.raiseOutsideDecision(r.Context(), caller, in)
-		if err != nil {
-			writeOutsideError(w, err)
-			return
-		}
-		apierr.WriteJSON(w, outsideReply(rec, inserted))
-	})
-	s.handle("GET /api/v1/decisions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		caller, err := outsideHTTPCaller(r)
-		if err == nil {
-			var rec *outsideDecision
-			rec, err = s.outsideForCaller(r.Context(), caller, r.PathValue("id"))
-			if err == nil {
-				apierr.WriteJSON(w, outsideReply(rec, false))
-				return
+		},
+		writeOutsideError,
+	))
+	byID := func(fn func(context.Context, *outsideCaller, string) (*outsideDecision, error)) http.HandlerFunc {
+		return lifecycleapi.ServeOutsideDecisionByID(func(r *http.Request, id string) (any, error) {
+			caller, err := outsideHTTPCaller(r)
+			if err != nil {
+				return nil, err
 			}
-		}
-		writeOutsideError(w, err)
-	})
-	s.handle("POST /api/v1/decisions/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
-		caller, err := outsideHTTPCaller(r)
-		if err == nil {
-			var rec *outsideDecision
-			rec, err = s.withdrawOutsideDecision(r.Context(), caller, r.PathValue("id"))
-			if err == nil {
-				apierr.WriteJSON(w, outsideReply(rec, false))
-				return
+			rec, err := fn(r.Context(), caller, id)
+			if err != nil {
+				return nil, err
 			}
-		}
-		writeOutsideError(w, err)
-	})
+			return outsideReply(rec, false), nil
+		}, writeOutsideError)
+	}
+	s.handle("GET /api/v1/decisions/{id}", byID(s.outsideForCaller))
+	s.handle("POST /api/v1/decisions/{id}/withdraw", byID(s.withdrawOutsideDecision))
 }
 
 type outsideAction struct {
@@ -757,26 +821,11 @@ func (s *Service) prepareOutsideAction(ctx context.Context, raw json.RawMessage)
 	var empty assistantwire.OutsideDecisionRequest
 	bad := outsideErr(http.StatusBadRequest, "invalid_action", errActionRequest)
 	canonical, err := ownercard.CanonicalAction(raw)
-	var payload map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if !utf8.Valid(raw) || err != nil || decoder.Decode(&payload) != nil {
+	if err != nil {
 		return empty, nil, bad
 	}
-	for key := range payload {
-		switch key {
-		case "target_kind", "target_id", "expected_version", "idempotency_key", "action", "priority", "metadata":
-		default:
-			return empty, nil, bad
-		}
-	}
-	target, _ := payload["target_id"].(string)
-	key, _ := payload["idempotency_key"].(string)
-	priority, _ := payload["priority"].(string)
-	number, _ := payload["expected_version"].(json.Number)
-	version, err := number.Int64()
-	if payload["target_kind"] != "todo" || !actionTodoPattern.MatchString(target) || payload["action"] != "set_priority" ||
-		(priority != db.PriorityHigh && priority != db.PriorityLow && priority != "normal") || key == "" || len(key) > 200 || strings.TrimSpace(key) != key || err != nil || version < 1 {
+	target, priority, key, version, ok := lifecycleapi.ParseOutsideActionPayload(raw, actionTodoPattern.MatchString)
+	if !ok {
 		return empty, nil, bad
 	}
 	if _, ok := s.store().(outsideActionStore); !ok {
@@ -789,18 +838,6 @@ func (s *Service) prepareOutsideAction(ctx context.Context, raw json.RawMessage)
 	return ask, action, nil
 }
 
-func actionDecision(lang i18n.Lang, action *outsideAction) assistantwire.OutsideDecisionRequest {
-	approve := i18n.T(lang, "assistant-todos.action_approve")
-	decline := i18n.T(lang, "assistant-todos.action_decline")
-	noDefault, reversible := false, true
-	return assistantwire.OutsideDecisionRequest{
-		Title:      i18n.T(lang, "assistant-todos.action_priority", i18n.Args{"id": action.Target, "priority": action.Priority}),
-		Background: i18n.T(lang, "assistant-todos.action_version", i18n.Args{"version": action.Receipt.ExpectedVersion}),
-		WhyOwner:   "priority", Recommend: decline, AllowDefault: &noDefault, Reversible: &reversible,
-		CostOfWaiting: i18n.T(lang, "assistant-todos.action_unchanged"),
-		Options: []assistantwire.OutsideDecisionOption{
-			{ID: "approve", Label: approve, LeadsTo: i18n.T(lang, "assistant-todos.action_apply")},
-			{ID: "decline", Label: decline, LeadsTo: i18n.T(lang, "assistant-todos.action_unchanged")},
-		},
-	}
+func actionDecision(lang i18n.Lang, a *outsideAction) assistantwire.OutsideDecisionRequest {
+	return lifecycleapi.ActionDecisionRequest(lang, a.Target, a.Priority, a.Receipt.ExpectedVersion)
 }

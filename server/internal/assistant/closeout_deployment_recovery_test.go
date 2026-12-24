@@ -72,9 +72,9 @@ func TestProgressThenShortDeploymentCloseoutParks(t *testing.T) {
 				}
 				return
 			}
-			// Scoped CLI transcripts can lack prompt timestamps; the explicit current closeout still binds the wait.
+			// Scoped CLI transcripts can lack prompt timestamps (a turn's end, the last item, always has one); the explicit current closeout still binds the wait.
 			items := turnPage("current-deployment-wait", reply, true)
-			for i := range items {
+			for i := range items[:len(items)-1] {
 				items[i].TS = time.Time{}
 			}
 			if !s.taskStartMissed(t.Context(), task.ID, false, items, c) {
@@ -153,7 +153,7 @@ func TestUnresolvedBlockedCloseoutKeepsOriginalRecheck(t *testing.T) {
 		t.Fatal("unresolved text invented a deployment subscription")
 	}
 	items := turnPage("current-blocked-closeout", reply, true)
-	for i := range items {
+	for i := range items[:len(items)-1] { // the turn's end keeps its time
 		items[i].TS = time.Time{}
 	}
 	if !s.taskStartMissed(t.Context(), task.ID, false, items, c) {

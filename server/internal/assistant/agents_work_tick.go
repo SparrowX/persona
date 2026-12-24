@@ -1,12 +1,12 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -160,33 +160,30 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	if !ownCard && s.parkedSession(e.MachineID, e.SessionID) {
 		return c, "held: its task is parked" // a turn of its agent would end the parking (parked.go)
 	}
-	switch {
-	case !ok:
-		return c, "gone"
-	case c.HiddenByDirectory():
-		return c, "hidden by directory"
-	case proto.UnrecoverableTurnErrorCode(c.TurnError) != "" || c.TurnErrorKind == proto.TurnErrorUnrecoverable:
-		return c, "conversation invalid"
-	case c.ReadOnlyReason != "":
-		return c, "read-only"
-	case c.Status == proto.StatusWorking || !sameTurn(c, e.TurnAt):
-		return c, "moved on"
-	case c.Status == proto.StatusIdle:
+	if why := turnrecovery.WorkGuardSessionReason(c, ok, e.Work, e.InteractionID, ownCard, sameTurn(c, e.TurnAt), turnread.OwnerQueuedInput(c), sessionTurnErrorCode(c), func() bool {
 		_, open := s.openTodoOfAgent(e.MachineID, e.SessionID)
 		protected := !e.Work.ResetsAt.IsZero() && s.protectedQuotaWait(v.ctx, e.MachineID, c)
-		if !turnread.MechanicalWakeSurvivesIdle(e.Work, protected, open) && !(e.Work.On == proto.WaitTransient && turnrecovery.CanBackfillIdle(c, true)) {
-			return c, "looked at in herdr"
+		return turnread.MechanicalWakeSurvivesIdle(e.Work, protected, open)
+	}); why != "" {
+		return c, why
+	}
+	if !ownCard && e.Work.On == proto.WaitTransient {
+		if _, allow, _, _, why := s.inboxTransientGuard(v.ctx, v, e.MachineID, c, e.OwnerContinued); !allow {
+			return c, why
 		}
-	case c.Status != proto.StatusDone:
-		return c, "not stopped"
-	case !ownCard && sessionTurnErrorCode(c) == proto.TurnErrorModelFallbackUnavailable:
-		return c, "refusal fallback needs recovery" // also cancels a continuation queued before the fallback was known
-	case turnread.OwnerQueuedInput(c):
-		return c, "input queued"
-	case c.PendingInteractions > 0 && !(ownCard && c.PendingInteractions == 1 && e.InteractionID != ""):
-		return c, "asking"
 	}
 	return c, ""
+}
+
+func (s *Service) clearWorkWakeAndCI(ctx context.Context, before db.SessionWork) {
+	e := before
+	agentdelivery.ClearWakeOrRuntimeWait(&e)
+	e.OwnerContinued = false
+	if before.Work.CI != nil {
+		s.replaceCI(before, e)
+		return
+	}
+	s.putWork(ctx, e)
 }
 
 // workWake sends what is due for k: "Continue" after a transient error, the continue once a usage limit reset, or a
@@ -220,7 +217,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	}
 	switch why {
 	case "":
-	case "offline", "todo state unavailable":
+	case "offline", "todo state unavailable", "inbox state unavailable":
 		before := e
 		at := now.Add(time.Minute).UTC() // try again when it is back
 		e.WakeAt, e.Work.WakeAt = &at, at
@@ -232,24 +229,50 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		return
 	default:
 		s.logf("work %s/%s: not woken: %s", k[0], short(k[1]), why)
-		before := e
-		clearWorkWake(&e)
-		if before.Work.CI != nil {
-			e.Work.CI = nil
-			s.replaceCI(before, e)
-		} else {
-			s.putWork(ctx, e)
-		}
+		s.clearWorkWakeAndCI(ctx, e)
 		return
 	}
 	sw := s.triageSwitches(ctx)
+	var inboxOrigin bool
+	retrySess := c
 	if e.Work.On == proto.WaitTransient {
+		if !c.Assistant && sw.transientOn() {
+			if todo, open := s.openTodoOfAgent(k[0], k[1]); open && s.taskStartOnWay(todo.ID) {
+				return
+			}
+			if e.Retries == 0 && !e.Turn1FailoverDone {
+				if handled, retryLater := s.tryWorkTurn1Failover(ctx, k[0], c, e); handled || retryLater {
+					return
+				}
+			}
+		}
 		if !turnErrorTransient(c) && !s.invalidArgumentRecovers(ctx, c) {
-			clearWorkWake(&e)
+			s.clearWorkWakeAndCI(ctx, e)
+			return
+		}
+		inbox, _, originErr := s.inboxSessionInfo(ctx, k[0], c)
+		if originErr {
+			at := now.Add(time.Minute).UTC()
+			e.WakeAt, e.Work.WakeAt = &at, at
 			s.putWork(ctx, e)
 			return
 		}
-		if stopped, backup := s.stopTransientRetry(ctx, k[0], c, &e, s.triageCfg(ctx)); stopped {
+		if inbox {
+			inboxOrigin = true
+			targetLauncher, targetModel, cross, stop := s.peekInboxTransientTarget(ctx, k[0], c)
+			if stop {
+				clearWorkWake(&e)
+				e.OwnerContinued = false
+				e.Work.Line = stoppedTransientLine(s.lang(ctx), c, cmp.Or(e.Work.Wait, c.TurnError), false)
+				s.putWork(ctx, e)
+				if cross {
+					s.kickInboxIfLooking(ctx, k[0], c.SessionID)
+				}
+				return
+			}
+			retrySess = turnrecovery.InboxRetryTargetSession(c, targetLauncher, targetModel)
+		}
+		if stopped, backup := s.stopTransientRetry(ctx, k[0], retrySess, &e, s.triageCfg(ctx)); stopped {
 			if upstreamInvalidArgument(c) {
 				s.finishInvalidArgumentStop(ctx, v, k[0], c, &e)
 				return
@@ -259,18 +282,14 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 				s.tryGatewayFallback(ctx, k[0], c)
 			}
 			s.settleRateLimitStop(ctx, c, e)
+			if !c.Assistant && !transientRateLimited(c) {
+				s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), k[0], c.SessionID)
+			}
 			return
 		}
 	}
 	if !sw.wakes(e.Work) && !(!sw.Enabled && sw.transientOn() && !e.Work.ResetsAt.IsZero() && s.protectedQuotaWait(ctx, k[0], c)) {
-		before := e
-		clearWorkWake(&e) // turned off since it was set
-		if before.Work.CI != nil {
-			e.Work.CI = nil
-			s.replaceCI(before, e)
-		} else {
-			s.putWork(ctx, e)
-		}
+		s.clearWorkWakeAndCI(ctx, e) // turned off since it was set
 		return
 	}
 	if e.Work.CloseoutAsk == closeoutAskPending {
@@ -285,7 +304,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 				at := now.Add(time.Minute).UTC()
 				current.WakeAt, current.Work.WakeAt = &at, at
 			} else {
-				current.WakeAt, current.Work.WakeAt, current.Work.CI = nil, time.Time{}, nil
+				agentdelivery.CancelCIWatch(&current)
 			}
 			s.replaceCI(e, current)
 			return
@@ -324,7 +343,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			c = latest
 		}
 	}
-	pace := s.models().AcquireWorkerWake(ctx, k[0], c, e.Work.On == proto.WaitTransient && transientRateLimited(c), s.triageCfg(ctx), now)
+	pace := s.models().AcquireWorkerWake(ctx, k[0], retrySess, e.Work.On == proto.WaitTransient && transientRateLimited(c), s.triageCfg(ctx), now)
 	if pace.Action == assistantwire.ChannelPaceDefer {
 		at := pace.RetryAt.UTC()
 		e.WakeAt, e.Work.WakeAt = &at, at
@@ -333,7 +352,8 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		return
 	}
 	probeToken := pace.ProbeToken
-	defer func() { s.models().ReleaseChannelProbe(ctx, k[0], c, probeToken) }()
+	paceSess := retrySess
+	defer func() { s.models().ReleaseChannelProbe(ctx, k[0], paceSess, probeToken) }()
 	var text, kind, retryModel string
 	switch {
 	case !e.Work.ResetsAt.IsZero():
@@ -346,6 +366,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	case e.Work.On == proto.WaitTransient:
 		if s.softFailSuppressesRetry(ctx, k[0], c) {
 			clearWorkWake(&e)
+			e.OwnerContinued = false
 			e.Work.Line = ""
 			s.putWork(ctx, e)
 			s.logf("work %s/%s: auto-continue suppressed by softfail guard", k[0], short(k[1]))
@@ -367,8 +388,6 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			text = prompts.RenderUpstreamInvalidArgumentContinue(answerLanguage(s.hello(ctx).Locale),
 				turnrecovery.InvalidArgumentTools(c.TurnError), retryModel)
 		}
-		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text,
-			e.Retries)
 	case e.Work.On == proto.WaitExternal || e.Work.On == proto.WaitAgent:
 		e.Wakes++
 		wk := agentWake{Language: answerLanguage(s.hello(ctx).Locale), Attempt: e.Wakes, Wait: e.Work.Wait, Then: e.Work.Then}
@@ -399,12 +418,32 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		}
 		return
 	}
-	attempt, delivered, err := agentdelivery.DeliverWake(ctx, e, kind, now, kind == "continued" && transientRateLimited(c), c.Launcher,
+	var inboxParams map[string]any
+	if kind == "continued" {
+		if inboxOrigin {
+			var cross, stop bool
+			inboxParams, cross, stop = s.prepareInboxTransientRetry(ctx, k[0], c)
+			if stop {
+				e.Retries--
+				clearWorkWake(&e)
+				e.OwnerContinued = false
+				e.Work.Line = stoppedTransientLine(s.lang(ctx), c, cmp.Or(e.Work.Wait, c.TurnError), false)
+				s.putWork(ctx, e)
+				if cross {
+					s.kickInboxIfLooking(ctx, k[0], c.SessionID)
+				}
+				return
+			}
+			retrySess = turnrecovery.InboxRetrySession(c, inboxParams)
+		}
+		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text, e.Retries)
+	}
+	attempt, delivered, err := agentdelivery.DeliverWake(ctx, e, kind, now, kind == "continued" && transientRateLimited(c), retrySess.Launcher,
 		func() (db.SessionWork, bool) { return s.workEntry(k) },
 		func(apply func(db.SessionWork, bool) (db.SessionWork, bool)) { s.putActiveWake(ctx, k, apply) },
 		func(ctx context.Context, id string) error {
 			if kind == "continued" {
-				return s.sendModelRetry(ctx, e, text, retryModel)
+				return s.sendModelRetry(ctx, e, text, retryModel, inboxOrigin, inboxParams)
 			}
 			return s.sendWorkText(ctx, k[0], c.SessionID, text, kind == "limit_continued", id)
 		})
@@ -424,103 +463,30 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 // reset): the auto_continue switch's, not the wake switch's.
 func continues(w proto.WorkState) bool { return w.On == proto.WaitTransient || !w.ResetsAt.IsZero() }
 
-// limitStillDue: e's continue after a usage limit goes now, c being its session as read right before. Not when the
-// CLI now says it goes on by itself (typing would cancel that): the wake is dropped. Not when the limit resets later
-// than the wait was set for (the session says so now): it is set again for then. Either way e is changed.
 func (s *Service) limitStillDue(ctx context.Context, e *db.SessionWork, c proto.Session, now time.Time) bool {
-	if c.TurnErrorResumes {
-		s.logf("work %s/%s: not continued: it goes on by itself after the usage limit", e.MachineID, short(e.SessionID))
-		e.WakeAt, e.Work.WakeAt = nil, time.Time{}
-		return false
-	}
-	if reset, ok := usageLimitReset(c); ok && reset.After(now) {
-		at := limitContinueAt(reset, now)
-		e.WakeAt, e.Work.WakeAt, e.Work.ResetsAt = &at, at, reset
-		e.Work.Line = turnrecovery.LimitLine(s.lang(ctx), reset, false, now, s.location(ctx))
-		s.logf("work %s/%s: the usage limit resets at %s now: continued then", e.MachineID, short(e.SessionID), reset.UTC().Format(time.RFC3339))
-		return false
-	}
-	return true
+	return agentdelivery.LimitStillDue(e, c, now, s.lang(ctx), s.location(ctx), usageLimitReset, limitContinueAt, s.logf)
 }
 
-// cardsUp are the manager's cards the hub has up now, by id (none when it cannot say).
 func (s *Service) cardsUp(ctx context.Context) map[string]proto.Interaction {
-	var res struct {
-		Interactions []proto.Interaction `json:"interactions"`
-	}
-	out := map[string]proto.Interaction{}
-	if err := s.call(ctx, DeviceAll, DeviceInteractionsList, map[string]any{}, &res); err != nil {
-		s.logf("work: the hub's cards: %v", err)
-		return out
-	}
-	for _, ix := range res.Interactions {
-		if ix.ToolName == workCardTool {
-			out[ix.ID] = ix
-		}
-	}
-	return out
+	return agentdelivery.CardsUp(ctx, s.call, DeviceAll, DeviceInteractionsList, workCardTool, s.logf)
 }
 
-// cardBack is e's card put back (its turn still waits; nil when not now), and whether e keeps it meanwhile (false: past
-// its day, the turn went on, or its session is gone). Only the agent going on ends the card: working again, or a later
-// turn. A card still waits for its answer when the session was looked at (as one the hub kept up does), and is kept
-// for a later tick while its machine or session is not back as it was — right after a hub restart the nodes reconnect
-// and report their sessions over the next seconds, a node that restarted too before it has read the transcripts —
-// unless the session stays missing from its machine's list (cardSessionGone).
 func (s *Service) cardBack(v *workView, e db.SessionWork, now time.Time) (*proto.Interaction, bool) {
-	if e.Work.By == workByConversationReply || e.Work.By == workByModel || now.After(e.TurnAt.Add(workCardTTL)) || len(e.Work.Questions) == 0 {
-		return nil, false
-	}
-	c, why := s.workGuard(v, e, true)
-	if s.cardSessionGone(e, why, now) {
-		return nil, false
-	}
-	switch why {
-	case "", "looked at in herdr":
-		ix := workCard(e.MachineID, c, e.Work, e.InteractionID)
-		return &ix, true
-	case "task done":
-		return nil, false
-	case "moved on":
-		if wentOn(c, e) {
-			return nil, false
-		}
-	}
-	return nil, true
-}
-
-// wentOn: c went on from e's turn — it works again, or a later turn ended. A session that reads older than the turn
-// (a node that has not read its transcript yet) did not.
-func wentOn(c proto.Session, e db.SessionWork) bool {
-	return c.Status == proto.StatusWorking || c.UpdatedAt.After(e.TurnAt.Add(2*time.Second))
+	return agentdelivery.CardBack(e, now, workCardTTL, workByConversationReply, workByModel,
+		func() (proto.Session, string) { return s.workGuard(v, e, true) },
+		func(why string) bool { return s.cardSessionGone(e, why, now) },
+		func(c proto.Session) proto.Interaction { return workCard(e.MachineID, c, e.Work, e.InteractionID) })
 }
 
 // workCardGoneAfter is how long a card's session may be missing from its machine's list, the machine up and listing,
 // before the card goes: longer than a node, its engine's bridge or the engine itself takes to come back and list it.
 var workCardGoneAfter = 10 * time.Minute
 
-// cardSessionGone: e's session has been missing from its machine's list (why "gone": the machine is up and said what
-// it lists) for workCardGoneAfter (#6709). A card nobody can answer there any more (deleted, or listed under another
-// id: a Paseo fork before #6709) does not stay among what needs the user for a day. Listed again, or the machine away
-// (it says nothing then), the wait starts over.
 func (s *Service) cardSessionGone(e db.SessionWork, why string, now time.Time) bool {
-	id := e.InteractionID
 	s.work.mu.Lock()
 	defer s.work.mu.Unlock()
 	s.work.init()
-	if why != "gone" || id == "" {
-		delete(s.work.gone, id)
-		return false
-	}
-	since, ok := s.work.gone[id]
-	if !ok {
-		if len(s.work.gone) > 1000 { // the cards of sessions that came back or were answered meanwhile
-			clear(s.work.gone)
-		}
-		s.work.gone[id] = now
-		return false
-	}
-	return now.Sub(since) >= workCardGoneAfter
+	return cardpolicy.CardSessionGone(e.InteractionID, why, now, workCardGoneAfter, s.work.gone)
 }
 
 // cardTick: k's card is past its day, its turn went on (a turn_started the manager missed while it was away), or its
@@ -544,7 +510,7 @@ func (s *Service) cardTick(ctx context.Context, v *workView, k [2]string, now ti
 	if out {
 		c, why := s.workGuard(v, e, true)
 		gone = s.cardSessionGone(e, why, now)
-		drop = now.After(e.TurnAt.Add(workCardTTL)) || why == "task done" || why == "moved on" && wentOn(c, e) || gone
+		drop = now.After(e.TurnAt.Add(workCardTTL)) || why == "task done" || why == "moved on" && turnrecovery.WentOn(c, e.TurnAt) || gone
 	} else {
 		ix, keep := s.cardBack(v, e, now)
 		if ix != nil {
@@ -595,8 +561,9 @@ func (s *Service) backfillWork(ctx context.Context, v *workView, now time.Time) 
 				return
 			}
 			transient := turnErrorTransient(c)
-			mechanical := transient || s.protectedQuotaWait(ctx, d.ID, c) || s.invalidArgumentRecovers(ctx, c)
-			stateOK := c.State == proto.StateUnread || (c.State == proto.StateIdle && turnrecovery.CanBackfillIdle(c, mechanical))
+			_, _, turn1Eligible := agentdelivery.WorkTurn1SessionEligible(c, s.isReviewer(d.ID, c.SessionID), s.meetingHooks().TurnNow(d.ID, c.SessionID))
+			mechanical := transient || turn1Eligible || s.protectedQuotaWait(ctx, d.ID, c) || s.invalidArgumentRecovers(ctx, c)
+			stateOK := c.State == proto.StateUnread || (c.State == proto.StateIdle && (turn1Eligible || turnrecovery.CanBackfillIdle(c, mechanical)))
 			if c.HiddenByDirectory() || (c.Assistant && !mechanical) || !stateOK ||
 				(c.Work != nil && !turnrecovery.PrematureDoneForLateTransient(c, c.Work, transient)) ||
 				now.Sub(c.UpdatedAt) > workBackfill || now.Sub(c.UpdatedAt) < settle || (!full && !mechanical) {
@@ -620,29 +587,24 @@ func (s *Service) backfillWork(ctx context.Context, v *workView, now time.Time) 
 			if ok && sameTurn(c, tried.turn) && now.Sub(tried.at) < workRetryTriage && !premature {
 				continue // tried on this turn a moment ago (a failed model call is not retried every pass)
 			}
+			if mechanical {
+				priorOwner := had && turnrecovery.PriorOwnerContinued(true, e.Work, e.OwnerContinued)
+				if _, allow, _, _, _ := s.inboxTransientGuard(ctx, v, d.ID, c, priorOwner); !allow {
+					continue
+				}
+			}
 			n++
 			go s.triageTurn(context.WithoutCancel(ctx), s.newWorkView(ctx), d.ID, c) // a model call each: the wakes do not wait
 		}
 	}
 }
 
-// sampleWork records how many sessions are in each state now (for the stats: "Unread" over time).
 func (s *Service) sampleWork(v *workView) {
-	counts := map[string]any{}
+	var all []proto.Session
 	for _, d := range v.machines() {
-		for _, c := range v.listedSessions(d.ID) { // an archive row is offline: never counted
-			if c.HiddenByDirectory() || c.Assistant || c.State == proto.StateOffline {
-				continue
-			}
-			n, _ := counts[c.State].(int)
-			counts[c.State] = n + 1
-		}
+		all = append(all, v.listedSessions(d.ID)...)
 	}
-	s.workEvent("", "", "sample", counts)
+	s.workEvent("", "", "sample", agentdelivery.SampleWorkCounts(all))
 }
 
-// httpsLink: u is an http(s) link worth putting on a card.
-func httpsLink(u string) bool {
-	p, err := url.Parse(strings.TrimSpace(u))
-	return err == nil && (p.Scheme == "https" || p.Scheme == "http") && p.Host != ""
-}
+func httpsLink(u string) bool { return cardpolicy.HTTPSLink(u) }

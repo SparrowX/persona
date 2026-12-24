@@ -127,9 +127,12 @@ internal fun UndeliveredBubble(
                 maxLines = 1,
             )
         }
+        // Glass keeps active waiting rows behind the mark menu, but a terminal failed bubble (including receipt-expired)
+        // exposes the same compact inline Retry/Delete as Board/Brief and the expired branch (#38509).
+        val terminalActions = failed || expired
         val showInlineActions = onAction != null && (
             canStopBackground ||
-                ((canRetry || canDelete) && (!glass || expired))
+                ((canRetry || canDelete) && (!glass || terminalActions))
             )
         if (showInlineActions) {
             FlowRow(

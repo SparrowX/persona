@@ -117,11 +117,14 @@ type MinutesAction = recordingwire.MinutesAction
 // (#7980)"); the recordings' summaries and the day recap stay on kb.compress.
 const PurposeMeetingMinutes = recordingwire.PurposeMeetingMinutes
 
-// PurposeMeetingAnswer is the model purpose a question asked during a meeting is answered on, and PurposeMeetingRoom the
-// one an attended meeting's room conversation starts on (#7980); the meeting recording module asks for them.
+// PurposeMeetingAnswer is the model purpose a question asked during a meeting is answered on, PurposeMeetingRoom the
+// one an attended meeting's room conversation starts on (#7980), PurposeMeetingExplainer the real-time auto-explainer,
+// and PurposeMeetingPrivateAsk the independent direct private Q&A channel.
 const (
-	PurposeMeetingAnswer = recordingwire.PurposeMeetingAnswer
-	PurposeMeetingRoom   = recordingwire.PurposeMeetingRoom
+	PurposeMeetingAnswer     = recordingwire.PurposeMeetingAnswer
+	PurposeMeetingRoom       = recordingwire.PurposeMeetingRoom
+	PurposeMeetingExplainer  = recordingwire.PurposeMeetingExplainer
+	PurposeMeetingPrivateAsk = recordingwire.PurposeMeetingPrivateAsk
 )
 
 // MinutesOverview is declared in recordingwire (docs/plans/plan-kb-recording-port.md).

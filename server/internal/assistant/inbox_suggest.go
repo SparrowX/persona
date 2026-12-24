@@ -765,7 +765,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 		timing = it.timing.ForWrite(it.Last, in.ProcessingTurn, it.SuggestSeq, from == nil)
 		it.Suggestion = g
 		if in.Kind == SuggestReply && !in.Handback && composeMode == outboundcompose.ModeShadow {
-			shadowSnap = s.snapshotInboxShadowLocked(it, owner, from, g.Version, g.Text, "")
+			shadowSnap = s.snapshotInboxShadowLocked(it, owner, from, g.Version, g.Text, "").WithMentions(g.Mentions)
 		}
 		autoStartNow = g.AutoStartAt != nil && !g.AutoStartAt.After(now)
 		autoStartFuture = g.AutoStartAt != nil && g.AutoStartAt.After(now)

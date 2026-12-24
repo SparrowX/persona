@@ -102,25 +102,76 @@ type liveHighlight struct {
 // LiveHighlight is the exported alias of a resolved highlight.
 type LiveHighlight = liveHighlight
 
+type explainerConfig struct {
+	Enabled    *bool     `json:"enabled,omitempty"`
+	Context    string    `json:"context,omitempty"`
+	ContextSet bool      `json:"context_set,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at,omitzero"`
+}
+
+// ExplainerConfig is the exported alias of per-meeting auto-explainer overrides.
+type ExplainerConfig = explainerConfig
+
+type liveExplanation struct {
+	ID          string    `json:"id"`
+	Term        string    `json:"term"`
+	NormKey     string    `json:"norm_key,omitempty"`
+	At          float64   `json:"at"`
+	Clock       string    `json:"clock,omitempty"`
+	Explanation string    `json:"explanation"`
+	CreatedAt   time.Time `json:"created_at,omitzero"`
+}
+
+// LiveExplanation is the exported alias of one real-time concept explanation.
+type LiveExplanation = liveExplanation
+
+type privateAsk struct {
+	ID               string      `json:"id"`
+	Question         string      `json:"question"`
+	Mode             string      `json:"mode"`
+	State            string      `json:"state"`
+	Answer           string      `json:"answer,omitempty"`
+	Error            string      `json:"error,omitempty"`
+	Model            string      `json:"model,omitempty"`
+	Conversation     *SessionRef `json:"conversation,omitempty"`
+	ClientMsgID      string      `json:"client_msg_id,omitempty"`
+	RefExplanationID string      `json:"ref_explanation_id,omitempty"`
+	RefTerm          string      `json:"ref_term,omitempty"`
+	RefAt            *float64    `json:"ref_at,omitempty"`
+	AskedAt          time.Time   `json:"asked_at,omitzero"`
+	AnsweredAt       time.Time   `json:"answered_at,omitzero"`
+}
+
+// PrivateAsk is the exported alias of one owner-private in-meeting Q&A record.
+type PrivateAsk = privateAsk
+
 // liveDoc is live.json: the live log of an attended meeting and what became of it.
 type liveDoc struct {
-	Segments      []liveSegment   `json:"segments"`
-	Bytes         int             `json:"bytes"`
-	Fed           int             `json:"fed"`
-	FedTo         *SessionRef     `json:"fed_to,omitempty"`
-	FedAt         time.Time       `json:"fed_at,omitzero"`
-	EndedAt       time.Time       `json:"ended_at,omitzero"`
-	EndFed        bool            `json:"end_fed,omitempty"`
-	Problem       string          `json:"problem,omitempty"`
-	Full          bool            `json:"full,omitempty"`
-	Asks          []liveAsk       `json:"asks,omitempty"`
-	AsksRev       int64           `json:"asks_rev,omitempty"`
-	Topics        []liveTopic     `json:"topics,omitempty"`
-	TopicsAt      time.Time       `json:"topics_at,omitzero"`
-	TopicsRev     int64           `json:"topics_rev,omitempty"`
-	Highlights    []liveHighlight `json:"highlights,omitempty"`
-	HighlightsAt  time.Time       `json:"highlights_at,omitzero"`
-	HighlightsRev int64           `json:"highlights_rev,omitempty"`
+	Segments           []liveSegment     `json:"segments"`
+	Bytes              int               `json:"bytes"`
+	Fed                int               `json:"fed"`
+	FedTo              *SessionRef       `json:"fed_to,omitempty"`
+	FedAt              time.Time         `json:"fed_at,omitzero"`
+	EndedAt            time.Time         `json:"ended_at,omitzero"`
+	EndFed             bool              `json:"end_fed,omitempty"`
+	Problem            string            `json:"problem,omitempty"`
+	Full               bool              `json:"full,omitempty"`
+	Asks               []liveAsk         `json:"asks,omitempty"`
+	AsksRev            int64             `json:"asks_rev,omitempty"`
+	Topics             []liveTopic       `json:"topics,omitempty"`
+	TopicsAt           time.Time         `json:"topics_at,omitzero"`
+	TopicsRev          int64             `json:"topics_rev,omitempty"`
+	Highlights         []liveHighlight   `json:"highlights,omitempty"`
+	HighlightsAt       time.Time         `json:"highlights_at,omitzero"`
+	HighlightsRev      int64             `json:"highlights_rev,omitempty"`
+	Explainer          *explainerConfig  `json:"explainer,omitempty"`
+	ExplainerRev       int64             `json:"explainer_rev,omitempty"`
+	Explanations       []liveExplanation `json:"explanations,omitempty"`
+	ExplanationsRev    int64             `json:"explanations_rev,omitempty"`
+	ExplanationsCursor int               `json:"explanations_cursor,omitempty"`
+	ExplanationsAt     time.Time         `json:"explanations_at,omitzero"`
+	PrivateAsks        []privateAsk      `json:"private_asks,omitempty"`
+	PrivateAsksRev     int64             `json:"private_asks_rev,omitempty"`
 }
 
 // Live is the exported alias of the live.json document.
@@ -282,6 +333,9 @@ func (c *LiveContext) ViewInfo() LiveViewInfo {
 	out.Revs["lines"] = int64(len(c.Live.Segments))
 	out.Revs["topics"] = c.Live.TopicsRev
 	out.Revs["highlights"] = c.Live.HighlightsRev
+	out.Revs["explainer"] = c.Live.ExplainerRev
+	out.Revs["explanations"] = c.Live.ExplanationsRev
+	out.Revs["private_asks"] = c.Live.PrivateAsksRev
 	if c.Transcription != nil && c.Transcription.End != 0 {
 		// no-op: revision comes from meeting.json revs
 	}

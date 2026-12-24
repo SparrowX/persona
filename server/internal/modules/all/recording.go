@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kb/kbdocadapt"
 	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/modules/recording"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -28,6 +29,11 @@ var _ recordingkbport.Store = (*kbdocadapt.Adapter)(nil)
 var _ recordingkbport.Store = (recordingwire.KBDocStore)(nil)
 var _ recordingwire.KBDocStore = (*kbdocadapt.Adapter)(nil)
 
+// The candidate room tools read the same ranked earlier material, artifact book and recording metadata as the legacy
+// tools without making the legacy Layer the writer. Writers constructed here are request-local and read-only for
+// these three methods.
+var _ recordinghost.RoomMaterialReader = (*writers.Writers)(nil)
+
 // Compile-time binding of the resident meeting-session service's scalar adapter
 // to the recording extension's domain-neutral session port (Wave B3, S2,
 // PR-B3-6). The adapter lives in meetingsessionapp (the adapter layer cannot
@@ -42,28 +48,23 @@ func init() {
 	recordinghost.Provide(recording.Module{}.Info().ID,
 		func(h recordinghost.Host, knobs *recordinghost.Knobs) recordinghost.Layer {
 			return recording.New(h, knobs)
-		})
+		},
+		func(core recordingwire.Core) recordinghost.RoomMaterialReader { return writers.New(core, nil) })
 
 	// Transitional registration for the standalone recording standard extension
-	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave B
-	// landed the extension's kbport/sessionport contracts and its pure algorithm
-	// packages, with the Core kbdocadapt and meetingsessionapp.PortAdapter binding
-	// them; the runtime writers, the write-path cutover, HTTP routes and the
-	// audio WebSocket still run in internal/modules/recording. The extension stays
-	// bundled but off by default until the Wave C runtime cutover moves those
-	// paths. DisableBuiltinHandoff additionally seals both the explicit
-	// owner-initiated and the automatic built-in-to-market handoff before the C5/C6
-	// cutover and bridge evidence land: no market package may take over the
-	// recording slot while the old recordinghost writer is still the only live
-	// writer. AutoHandoff stays false. The existing recordinghost seam above is
-	// untouched and remains the active path.
+	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave C5e makes the candidate the default
+	// writer when assistant.recording_writer is absent; the legacy module remains linked and an explicit legacy
+	// selection keeps the same-directory rollback path. DisableBuiltinHandoff still seals both the explicit
+	// owner-initiated and the automatic built-in-to-market handoff until Wave C6/market handoff: no market package
+	// may take over the recording slot while the legacy module remains available for rollback. AutoHandoff stays
+	// false. The recordinghost seam above is retained for explicit legacy mode and the C7 retirement checks.
 	builtinext.RegisterStandard(builtinext.StandardExtension{
 		Module:                "recording",
 		Subcommand:            "recording",
 		Summary:               "Run the recording standard extension",
 		Manifest:              recordingext.Manifest,
 		Run:                   recordingext.Run,
-		EnabledByDefault:      false,
+		EnabledByDefault:      true,
 		DisableBuiltinHandoff: true,
 		AutoHandoff:           false,
 	})

@@ -20,7 +20,7 @@
   "larkx": {
     "en": {
       "name": "Feishu (LarkAgentX)",
-      "description": "Use LarkAgentX to handle Feishu as yourself: scan to log in, get every message into your inbox and knowledge base, and send after confirmation on your phone. Hand chats to the assistant with a trigger prefix (default /agent) or by @mentioning yourself. Uses the reverse-engineered web protocol, not an official API.",
+      "description": "Use LarkAgentX to handle Feishu as yourself: scan to log in, get every message into your inbox and knowledge base, and send after confirmation on your phone. Hand chats to the assistant with a trigger prefix (default /agent) or by @mentioning yourself, or authorize trusted senders by scoped rules to trigger the full assistant. Uses the reverse-engineered web protocol, not an official API.",
       "tags": [
         "Feishu",
         "Messaging"
@@ -28,7 +28,7 @@
     },
     "ja": {
       "name": "Feishu（LarkAgentX）",
-      "description": "LarkAgentX で自分の身分のまま Feishu を使えます。QR ログインで全メッセージを受信トレイとナレッジベースに取り込み、送信はスマホ確認後に行います。トリガー接頭辞（既定 /agent）または自分への @ でアシスタントに任せられます。非公式の Web 版プロトコルを使用します。",
+      "description": "LarkAgentX で自分の身分のまま Feishu を使えます。QR ログインで全メッセージを受信トレイとナレッジベースに取り込み、送信はスマホ確認後に行います。トリガー接頭辞（既定 /agent）や自分への @ でアシスタントに任せられるほか、信頼済み送信者ルールで対象範囲を絞ってフルアシスタント起動を許可できます。非公式の Web 版プロトコルを使用します。",
       "tags": [
         "Feishu",
         "メッセージ"
@@ -86,7 +86,7 @@
   "feishu-bots": {
     "en": {
       "name": "Feishu Multi-Bot",
-      "description": "Publish and manage multiple independent Feishu/Lark bots inside one Persona: per-bot dedicated system prompt and isolated non-main conversations, 4-tier proactive group rules (L1 shadow research, L2 owner confirm card, L2.5 smart triage NO_REPLY, L3 auto reply), wildcard dynamic groups, non-owner permit cards, and rule-based Feishu VC meeting auto-join.",
+      "description": "Publish and manage multiple independent Feishu/Lark bots inside one Persona: one-click Feishu device-code app creation, auto-configuration and publishing, per-bot dedicated system prompt and isolated non-main conversations, 4-tier proactive group rules (L1 shadow research, L2 owner confirm card, L2.5 smart triage NO_REPLY, L3 auto reply), wildcard dynamic groups, non-owner permit cards, and rule-based Feishu VC meeting auto-join.",
       "tags": [
         "Feishu",
         "Bots",
@@ -97,7 +97,7 @@
     },
     "ja": {
       "name": "Feishu マルチボット",
-      "description": "1 つの Persona 上で複数の独立した Feishu/Lark ボットを公開・管理します。ボットごとの専用システムプロンプトとメイン会話から分離されたセッション、L1/L2/L2.5/L3 のプロアクティブ振り分け、動的グループ、非オーナー承認カード、Feishu 会議への自動参加に対応します。",
+      "description": "1 つの Persona 上で複数の独立した Feishu/Lark ボットを公開・管理します。ワンクリックの Feishu デバイスコード認証によるアプリ自動作成・長接続イベント設定・公開、ボットごとの専用システムプロンプトとメイン会話から分離されたセッション、L1/L2/L2.5/L3 のプロアクティブ振り分け、動的グループ、非オーナー承認カード、Feishu 会議への自動参加に対応します。",
       "tags": [
         "Feishu",
         "ボット",

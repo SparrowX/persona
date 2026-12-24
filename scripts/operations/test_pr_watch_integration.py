@@ -240,22 +240,38 @@ class WatcherIntegrationTests(unittest.TestCase):
 
     def test_findings_use_changed_line_and_do_not_merge(self):
         self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P0",
-                                                        "summary": "Example defect", "suggestion": "Correct it"}])
+                                                        "category": "code", "summary": "Example defect",
+                                                        "suggestion": "Correct it"}])
         calls = self.run_watch()
-        review = next(call["review"] for call in calls if call.get("review"))
+        reviewed = next(call for call in calls if call.get("review"))
+        review = reviewed["review"]
+        self.assertEqual(reviewed.get("returncode"), 0)
         self.assertEqual(review["commit_id"], self.head)
         self.assertEqual(review["comments"][0]["path"], "fix.py")
         self.assertEqual(review["comments"][0]["line"], 2)
+        self.assertIn("**P0**", review["comments"][0]["body"])
+        self.assertIn("Example defect", review["comments"][0]["body"])
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "findings")
+        self.assertEqual(state["findings"][0]["category"], "code")
         self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
         self.assertNotIn("merged", json.loads(self.state_path.read_text()))
 
     def test_invalid_inline_anchor_falls_back_to_a_grouped_review(self):
         self.env["FAKE_REJECT_INLINE"] = "1"
         self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 2, "severity": "P0",
-                                                        "summary": "Example defect", "suggestion": "Correct it"}])
+                                                        "category": "code", "summary": "Example defect",
+                                                        "suggestion": "Correct it"}])
         calls = self.run_watch()
+        inline = next(call for call in calls if call.get("review"))
+        self.assertEqual(inline.get("returncode"), 422)
+        self.assertNotIn("Example defect", inline["review"]["body"])
         review = next(call for call in calls if call.get("argv", [])[:2] == ["pr", "review"])
         self.assertIn("Example defect", review["body"])
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertEqual(state["semantic"], "findings")
+        self.assertEqual(state["findings"][0]["category"], "code")
+        self.assertTrue(state["review_posted"])
         self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
 
     def test_empty_snapshot_fails_closed_without_review_or_merge(self):
@@ -267,10 +283,14 @@ class WatcherIntegrationTests(unittest.TestCase):
 
     def test_invalid_finding_fails_closed_without_comment_or_merge(self):
         self.env["FAKE_REVIEW_FINDINGS"] = json.dumps([{"path": "fix.py", "line": 99, "severity": "P1",
-                                                        "summary": "Wrong anchor", "suggestion": "None"}])
+                                                        "category": "code", "summary": "Wrong anchor",
+                                                        "suggestion": "None"}])
         calls = self.run_watch()
         self.assertFalse(any(call.get("review") for call in calls))
         self.assertFalse(any(call.get("argv", [])[:2] == ["pr", "merge"] for call in calls))
+        state = json.loads((self.root / "watch-state.json").read_text())["prs"]["example/one#7"]
+        self.assertIn("not anchored to a changed line: fix.py:99", state["failure"])
+        self.assertNotIn("category", state["failure"])
 
     def enable_human_reviews(self):
         config = json.loads(self.config_path.read_text())

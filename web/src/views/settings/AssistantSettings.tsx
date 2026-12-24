@@ -37,6 +37,7 @@ import { Button, cx, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Disclosure, Group, Pill, Row, settingsFieldClass, settingsInputClass, Switch, SettingMetaBadge } from "./SettingsParts";
 import { MeetingGlossaryRow, MeetingServiceRow } from "./MeetingTranscriptionRows";
+import { hasMeetingCompanionFields, MeetingCompanionRows, type MeetingCompanionPatch } from "./MeetingCompanionRows";
 import { SettingsChapter } from "./SettingsToc";
 import { SkillsGroup } from "./Skills";
 import { lazyPage } from "../../lib/lazy-page";
@@ -111,6 +112,10 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   meeting_transcription_extension?: string;
   meeting_glossary?: string[];
   meeting_transcription_ready?: boolean;
+  meeting_live_explainer?: boolean;
+  meeting_live_explainer_context?: string;
+  meeting_private_ask_enabled?: boolean;
+  meeting_private_ask_mode?: string;
   /** The reminders while a meeting records (#22603): minutes (0: never) and the auto-end; only from a hub that has them. */
   meeting_quiet_minutes?: number;
   meeting_limit_minutes?: number;
@@ -632,6 +637,47 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     } finally { setMeetingBusy(false); }
   };
 
+  const [meetingCompanionBusy, setMeetingCompanionBusy] = useState(false);
+  const saveMeetingCompanion = async (patch: MeetingCompanionPatch): Promise<boolean> => {
+    setMeetingCompanionBusy(true);
+    try {
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
+      if (r.manager !== manager) throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      if (patch.meeting_live_explainer !== undefined && r.meeting_live_explainer !== patch.meeting_live_explainer) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (
+        patch.meeting_live_explainer_context !== undefined &&
+        (r.meeting_live_explainer_context ?? "") !== patch.meeting_live_explainer_context
+      ) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (patch.meeting_private_ask_enabled !== undefined && r.meeting_private_ask_enabled !== patch.meeting_private_ask_enabled) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (patch.meeting_private_ask_mode !== undefined && r.meeting_private_ask_mode !== patch.meeting_private_ask_mode) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      setInfo((i) =>
+        i
+          ? {
+              ...i,
+              meeting_live_explainer: r.meeting_live_explainer,
+              meeting_live_explainer_context: r.meeting_live_explainer_context,
+              meeting_private_ask_enabled: r.meeting_private_ask_enabled,
+              meeting_private_ask_mode: r.meeting_private_ask_mode,
+            }
+          : i,
+      );
+      return true;
+    } catch (e) {
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+      return false;
+    } finally {
+      setMeetingCompanionBusy(false);
+    }
+  };
+
   const [standingBusy, setStandingBusy] = useState(false);
   // Confirmed by the echo, like the meeting role: the picker shows the hub's value until it answers.
   const setStandingBytes = async (bytes: number) => {
@@ -1027,6 +1073,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   const hasMeetingsOrRecordings =
     typeof info?.dictation_transcription_mode === "string" || typeof info?.meeting_attendance_default === "string" ||
     typeof info?.meeting_transcription_extension === "string" || Array.isArray(info?.meeting_glossary) ||
+    hasMeetingCompanionFields(info) ||
     (typeof info?.recording_text_days === "number" && typeof info.recording_audio_days === "number") ||
     typeof info?.recording_days === "number";
   const cacheKeepaliveCustomized = info?.cache_keepalive === true ||
@@ -1586,6 +1633,18 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
               {Array.isArray(info?.meeting_glossary) && (
                 <MeetingGlossaryRow terms={info.meeting_glossary} disabled={info.manager !== manager || meetingTxBusy} onSave={(terms) => saveMeetingTranscription({ meeting_glossary: terms })} />
               )}
+            </Group>
+          )}
+          {hasMeetingCompanionFields(info) && (
+            <Group anchor="meeting-companion" title={t("settings-assistantsettings.meeting_companion_title")} footer={t("settings-assistantsettings.meeting_companion_models_hint")}>
+              <MeetingCompanionRows
+                liveExplainer={info?.meeting_live_explainer}
+                liveExplainerContext={info?.meeting_live_explainer_context}
+                privateAskEnabled={info?.meeting_private_ask_enabled}
+                privateAskMode={info?.meeting_private_ask_mode}
+                disabled={info?.manager !== manager || meetingCompanionBusy}
+                onSave={saveMeetingCompanion}
+              />
             </Group>
           )}
           {/* the reminders while a meeting records (#22603): hub transcription bills by the second */}

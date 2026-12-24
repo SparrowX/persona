@@ -353,11 +353,13 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 	if len(runs) > 0 {
 		run = runs[0]
 	}
-	closed := false
+	e, ok := s.turnOf(ctx, t.ID)
+	closed, keepAutoHold := false, false
 	_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(current Todo) bool {
 		// task_review writes its terminal ledger before closing the todo. Check both at this single write boundary:
 		// otherwise a late judgment can recreate Waits after acceptance and then be closed with that wait still live.
 		closed = current.DoneAt != nil || reviewClosedSince(current.Supervision, work)
+		keepAutoHold = ok && e.State == turnDone && e.Work.Equal(work) && current.automaticReviewFollowsTurn(e.RecoveredEndAt, work)
 		return !closed && (current.Supervision.state(current) != reviewNeedsUser || !s.currentDecisionCardPending(current))
 	}, func(v *Supervision) bool {
 		if v.State == reviewUserCheck || v.Waits != nil && v.Waits.Work.Equal(work) && v.ResumedAt == nil {
@@ -365,7 +367,7 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 		}
 		v.Waits = &OwnerWait{Work: work.UTC(), At: time.Now().UTC(), Reason: clip(oneLine(reason), 200)}
 		v.ResumedAt = nil
-		if v.State != reviewNeedsUser {
+		if v.State != reviewNeedsUser && !keepAutoHold {
 			v.State = ""
 			if v.Round > 0 {
 				v.State = reviewRework
@@ -414,10 +416,7 @@ func clearSupervisionResumed(ctx context.Context, s *Service, id string, work ti
 }
 
 func taskWorkingSince(s *Service, id string) time.Time {
-	s.tasks.mu.Lock()
-	at := s.tasks.working[id]
-	s.tasks.mu.Unlock()
-	return cmp.Or(at, time.Now())
+	return cmp.Or(taskWorkAt(s, id), time.Now())
 }
 
 // checkStaleAccept runs stopped-round reconciliation first, then falls back to resumedReview.
@@ -448,6 +447,7 @@ func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string,
 			active, activeDetail = roundbind.HasActiveWorkingAndDetail(s.proveStoppedAgents(ctx, *tp, currentTaskAgents(raw, supersededAgents(*tp, raw))))
 			return active
 		}, func() bool { return confirmUnconfirmedIdle(ctx, s, tp, uKey, allowReconcile) }, func() bool { return tp.Supervision.ResumedAt == nil }, detailErr, ledgerRefusal,
+		func() func() bool { c, _ := resumedNoNewWork(ctx, s, *tp); return c },
 		func() { *tp = reconcileStoppedResumedForAccept(ctx, s, *tp, false) }, func() { *tp = reconcileStoppedResumedForAccept(ctx, s, *tp, true) },
 		func() (func() bool, bool) { return s.resumedReview(ctx, *tp) })
 }

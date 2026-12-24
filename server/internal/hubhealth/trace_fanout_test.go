@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/hubhealth"
@@ -100,6 +101,63 @@ func TestFinishHTTPRequestSpanSkipsUnauthenticatedUnmatchedAndHealthRoutes(t *te
 	hubhealth.FinishHTTPRequestSpan(ring, okSlot.Snapshot(), "hub-1", "/api/v1/send", 200, now)
 	if got := ring.Recent(10); len(got) != 1 || got[0].Method() != "POST /api/v1/send" {
 		t.Fatalf("expected 1 recorded span for POST /api/v1/send, got %+v", got)
+	}
+}
+
+func TestFinishHTTPRequestSpanClassifies499AsCanceled(t *testing.T) {
+	now := time.Now().UTC()
+	cases := []struct {
+		name       string
+		status     int
+		wantStatus causaltrace.SpanStatus
+		wantCode   string
+		wantTag    string
+	}{
+		{name: "200 ok", status: http.StatusOK, wantStatus: causaltrace.StatusOK, wantCode: "", wantTag: "200"},
+		{name: "304 not modified", status: http.StatusNotModified, wantStatus: causaltrace.StatusOK, wantCode: "", wantTag: "304"},
+		{name: "404 client error", status: http.StatusNotFound, wantStatus: causaltrace.StatusOK, wantCode: "", wantTag: "404"},
+		{name: "499 client closed request", status: apierr.StatusClientClosedRequest, wantStatus: causaltrace.StatusCanceled, wantCode: "http_499", wantTag: "499"},
+		{name: "502 bad gateway", status: http.StatusBadGateway, wantStatus: causaltrace.StatusError, wantCode: "http_502", wantTag: "502"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ring := causaltrace.NewRing(8)
+			_, slot := causaltrace.BeginRequest(context.Background())
+			slot.MarkClientObserved("POST /api/v1/send")
+			hubhealth.FinishHTTPRequestSpan(ring, slot.Snapshot(), "hub-1", "/api/v1/send", tc.status, now)
+
+			got := ring.Recent(4)
+			if len(got) != 1 {
+				t.Fatalf("recorded spans = %d, want 1", len(got))
+			}
+			span := got[0]
+			if span.Status() != tc.wantStatus {
+				t.Fatalf("status = %q, want %q", span.Status(), tc.wantStatus)
+			}
+			if span.ErrorCode() != tc.wantCode {
+				t.Fatalf("error_code = %q, want %q", span.ErrorCode(), tc.wantCode)
+			}
+			var gotHTTPStatus string
+			for _, tag := range span.Tags() {
+				if tag.Key() == "http_status" {
+					gotHTTPStatus = tag.Value()
+				}
+			}
+			if gotHTTPStatus != tc.wantTag {
+				t.Fatalf("http_status tag = %q, want %q", gotHTTPStatus, tc.wantTag)
+			}
+
+			if tc.status == apierr.StatusClientClosedRequest {
+				wireRes := hubhealth.FanoutTraceQuery(context.Background(), "hub-1", ring, nil, assistantwire.TraceQuery{
+					ID:    assistantwire.TraceQueryID(span.LineageID()),
+					Limit: 10,
+				})
+				if len(wireRes.Spans) != 1 || wireRes.Spans[0].Status != assistantwire.TraceSpanCanceled || wireRes.Spans[0].ErrorCode != "http_499" {
+					t.Fatalf("wire span = %+v, want canceled with error_code=http_499", wireRes.Spans)
+				}
+			}
+		})
 	}
 }
 
@@ -241,5 +299,54 @@ func TestTraceRequestLeavesAnUntracedRequestUnsampled(t *testing.T) {
 	_, _, flags, ok := causaltrace.ParseTraceparent(causaltrace.TraceparentOf(out.Context()))
 	if out != in || !ok || flags != 0 || slot.Snapshot().TraceID() != "4bf92f3577b34da6a3ce929d0e0e4736" {
 		t.Fatalf("request changed %v, traceparent flags %d (ok %v), trace %q", out != in, flags, ok, slot.Snapshot().TraceID())
+	}
+}
+
+func TestTraceHTTPFiltersAndLegacyReply(t *testing.T) {
+	ring := causaltrace.NewRing(4)
+	for _, status := range []int{503, 200} {
+		_, slot := causaltrace.BeginRequest(context.Background())
+		start := time.Now().Add(-2 * time.Second)
+		snap := hubhealth.RequestSnapshot(slot, "GET /api/v1/ready", status, start, func() bool { return true })
+		hubhealth.FinishHTTPRequestSpan(ring, snap, "hub", "/api/v1/ready", status, start)
+	}
+	if got := ring.Recent(4); len(got) != 2 {
+		t.Fatal("lost failed or slow probe")
+	}
+	target := hubhealth.NewTraceManagerTarget("mgr", func(_ context.Context, q assistantwire.TraceQuery) (assistantwire.TraceQueryResult, error) {
+		if q.Status != "error" || q.MinDurationMS != 500 || !q.IncludeHealth || !q.IncludeNodes {
+			t.Errorf("forwarded %+v", q)
+		}
+		return assistantwire.TraceQueryResult{Spans: []assistantwire.TraceSpan{{Status: "ok", DurationMS: 800}, {Status: "error", DurationMS: 499}, {Status: "error", DurationMS: 500}}}, nil
+	})
+	for _, health := range []string{"true", "1"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/v1/hub/traces?nodes=1&status=error&min_duration_ms=500&include_health="+health, nil)
+		hubhealth.ServeTraceQuery(rec, req, "hub", ring, []hubhealth.TraceManagerTarget{target})
+		var res assistantwire.TraceQueryResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || len(res.Spans) != 2 || res.Spans[0].Method != "GET /api/v1/ready" || res.Spans[1].DurationMS != 500 {
+			t.Fatalf("response %s", rec.Body)
+		}
+	}
+	for _, bad := range []string{"status=ok", "status=", "min_duration_ms=-1", "min_duration_ms=2s", "include_health=yes", "include_health=0", "status=error&status=bad"} {
+		rec := httptest.NewRecorder()
+		hubhealth.ServeTraceQuery(rec, httptest.NewRequest("GET", "/api/v1/hub/traces?"+bad, nil), "hub", ring, nil)
+		if rec.Code != 400 {
+			t.Errorf("%s: %d", bad, rec.Code)
+		}
+	}
+}
+
+func TestTraceProbeOutsideAppAuth(t *testing.T) {
+	for _, tc := range []struct {
+		private bool
+		status  int
+		want    bool
+	}{{true, 503, true}, {false, 503, false}, {true, 200, false}} {
+		_, slot := causaltrace.BeginRequest(context.Background())
+		snap := hubhealth.RequestSnapshot(slot, "GET /api/v1/ready", tc.status, time.Now(), func() bool { return tc.private })
+		if snap.ClientObserved() != tc.want {
+			t.Errorf("probe %+v observed %t", tc, snap.ClientObserved())
+		}
 	}
 }

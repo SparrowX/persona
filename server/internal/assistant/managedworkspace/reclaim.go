@@ -191,6 +191,9 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		if err != nil {
 			return skip(err.(*taskworkspace.Problem))
 		}
+		if seen.Error != nil {
+			return skip(seen.Error)
+		}
 		if seen.NodeOperationID != r.OperationID || seen.WorkspaceID != r.WorkspaceID || seen.InputDigest != r.InputDigest || seen.Plan.Digest != r.Plan.Digest {
 			return skip(problem("identity_mismatch"))
 		}

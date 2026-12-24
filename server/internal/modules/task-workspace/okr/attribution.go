@@ -147,6 +147,8 @@ func Reconcile(spec MetricSpec, series MetricSeries, observations []Observation,
 			ID:               EntryID("interval:" + string(prev.ID) + "->" + string(obs.ID)),
 			FromObsID:        prev.ID,
 			ToObsID:          obs.ID,
+			FromMeasuredAt:   prev.MeasuredAt,
+			ToMeasuredAt:     obs.MeasuredAt,
 			Delta:            delta,
 			State:            state,
 			SourceRefs:       evidence.sourceRefs,
@@ -201,6 +203,7 @@ func Reconcile(spec MetricSpec, series MetricSeries, observations []Observation,
 	applyMeasurementTrust(&result.Reconciliation, len(selected) > 0, currentAvailable, latestRejected, latestQuality, migration != nil)
 	result.Noise = evaluateNoise(spec, baseline, baselineAvailable, current, currentAvailable, latestRejected, migration != nil, prev, windows)
 	result.ChangeSignificance = result.Noise.State
+	result.BudgetAnomaly = evaluateBudgetAnomaly(spec, currentAvailable, latestRejected, migration != nil, current, windows)
 	applyAttributionStatus(&result.Reconciliation, hasSelfEffect, hasExternalEffect, hasUnverifiedEffect, unverified)
 	result.Migration = migration
 
@@ -596,6 +599,7 @@ func migrationBetween(spec MetricSpec, from, to Observation) *DefinitionMigratio
 	changed := fromVersion != "" && toVersion != "" && fromVersion != toVersion
 	changed = changed || (fromDen != "" && toDen != "" && fromDen != toDen)
 	changed = changed || (fromPop != "" && toPop != "" && fromPop != toPop)
+	changed = changed || (from.MeasurementScope != "" && to.MeasurementScope != "" && from.MeasurementScope != to.MeasurementScope)
 	if spec.RatioScope != nil && to.Ratio != nil {
 		if spec.RatioScope.DenominatorID != "" && toDen != "" && toDen != spec.RatioScope.DenominatorID {
 			changed = true

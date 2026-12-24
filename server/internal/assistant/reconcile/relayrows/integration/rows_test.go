@@ -94,15 +94,17 @@ func start(t *testing.T, database *db.DB) *assistant.Service {
 	return s
 }
 
-// gate holds back the single-row write of one conversation once armed.
+// gate holds back the single-row write of one conversation once armed. It can fail one single-row write of another,
+// and tells when a save of the whole state has written the held conversation's row.
 type gate struct {
 	*repositorystore.Store
-	armed            atomic.Bool
+	armed, failOnce  atomic.Bool
 	entered, release chan struct{}
+	whole            chan struct{}
 }
 
 func newGate(database *db.DB) *gate {
-	return &gate{Store: repositorystore.New(database), entered: make(chan struct{}), release: make(chan struct{})}
+	return &gate{Store: repositorystore.New(database), entered: make(chan struct{}), release: make(chan struct{}), whole: make(chan struct{}, 1)}
 }
 
 func (g *gate) CompareSettingRevision(ctx context.Context, key string, rev int64, value any) (int64, bool, error) {
@@ -110,7 +112,21 @@ func (g *gate) CompareSettingRevision(ctx context.Context, key string, rev int64
 		close(g.entered)
 		<-g.release
 	}
+	if key == rowPrefix+"conv-b" && g.failOnce.CompareAndSwap(true, false) {
+		return 0, false, context.DeadlineExceeded
+	}
 	return g.Store.CompareSettingRevision(ctx, key, rev, value)
+}
+
+func (g *gate) CompareSettingsRevisions(ctx context.Context, expected map[string]int64, values map[string]any) (map[string]int64, bool, error) {
+	revs, saved, err := g.Store.CompareSettingsRevisions(ctx, expected, values)
+	if _, ok := values[rowPrefix+"conv-a"]; ok && saved && err == nil {
+		select {
+		case g.whole <- struct{}{}:
+		default:
+		}
+	}
+	return revs, saved, err
 }
 
 func spoke(s *assistant.Service, conv string) {
@@ -657,9 +673,14 @@ func TestConflictingWholeSavePreservesDBQueueAdditionsDuringInFlightUserSpoke(t 
 		t.Fatal(err)
 	}
 
-	// Trigger a conflicting whole-state save on conv-b while userSpoke("conv-a") is still in flight.
-	if _, err := s.QueueWake(ctx, "conv-b", "compact_audit", "Persona", "compact_audit", "", "audit", time.Now()); err != nil {
-		t.Fatal(err)
+	// A row write of conv-b that fails is retried as a save of the whole state. It meets both rows moved on and rereads
+	// them while userSpoke("conv-a") is still in flight.
+	store.failOnce.Store(true)
+	spoke(s, "conv-b")
+	select {
+	case <-store.whole:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no whole-state save wrote conv-a while its own write was in flight")
 	}
 	close(store.release)
 	<-spokeDone

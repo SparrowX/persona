@@ -1,5 +1,16 @@
 # Lessons: web UI and interactions
 
+## A task's plan says how it started, not what it does now (#40216)
+
+- A row from `GET /tasks` has no `view` and no Agents, but its `phase` says what the task is doing. A task keeps the
+  plan that started it, so a reader that finds the plan and no Agent calls finished work "Starting". `startInFlight`
+  asks the phase first; use it, and do not test `plan_id` or the plans on their own.
+- Test a list against the same tasks written both ways, with their old plans still on the page
+  (`narrow-task-rows.test.ts`). Without the plans the wrong rows look right.
+- The manager counts In progress and the web draws the rows it does not list at the foot. When the two file a task
+  differently, the number and the rows disagree, so add the case to `spec/fixtures/entries/tray/cases.json`, which both
+  sides replay.
+
 ## Saving a chat copies what is new (#39469)
 
 - A chat at work is saved for switching back about once a second. The save sent all of it (up to 2,000 items) through
@@ -302,6 +313,18 @@ Writing SVG path numbers as short as they go drops the separator before a number
 commit. The icon library's path writer (`web/src/ui/icon-library/path-data.mjs`) puts a space before every third number
 of such a run. A generator that compacts numbers needs the same guard, or the commit hook stops it on the first icon
 that happens to spell an address.
+
+## A module that arrives between a drawing and its effect is missed for good (#39882)
+
+`LaterNodes` drew an empty frame while the later icons loaded, and subscribed in an effect that began with
+`if (later) return`. When the icons came after the drawing and before the effect, nothing drew them again and the
+frame stayed empty. It was rare while only one module loaded late; once the table of file icons loaded on demand too,
+both modules landed together and most file links in a reply kept an empty icon in four runs of six.
+
+Use `onDemand(...).useModule()` (`web/src/lib/on-demand.ts`): `useSyncExternalStore` reads the value again when it
+subscribes, and a failed load is asked for again. A hand-written effect has to draw again when the value is already
+there. `Icon.later.test.tsx` holds React's scheduler tasks back (`setImmediate`, stubbed before `react-dom` loads) to
+put the arrival between the two every time.
 
 ## The first screen's icon list comes from what it draws, not from what its code names (#31830)
 
@@ -1094,6 +1117,7 @@ The supervision feed's `body.evidence` is a separate array, not part of `body.te
 - A flex child with `overflow-hidden` has a `min-height:auto` of 0, so flex squeezes it below its content when the box above the input is full. The card's footer (the answer buttons) then sits below the fold, and a receipt can be squeezed to a fraction of its content. Give every card in that box `shrink-0`, not only the one that was reported (`Card`, `AnsweredCard`, `DelegatedCard`).
 - An `overflow-hidden` ancestor is the scroll container a sticky footer sticks to; clip with `overflow-clip` instead (`scripts/ci/web_token_ratchet.py` refuses both in one class list). The sticky offset also has to cancel the scroller's padding (`-bottom-1` for the dock's `p-1`), or the body shows under the footer.
 - The same holds for a box's own child: a code block that hid its overflow for its rounded corners (`.prose-j .code-block` in `styles.css`) was the scroll container of its sticky title bar, so the bar never left the block's top while a long block scrolled (#25133). `overflow: clip` keeps the corners; a sticky child with an opaque fill (`background: inherit` from the block) keeps the code from showing through it.
+- **A header can't stick inside a box that scrolls sideways** (#40436): `overflow-x: auto` makes the box a scroll container both ways, so a wide table's `position: sticky` header sticks to the table and never moves (`overflow: auto clip` frees it in Chrome 156 and later only). A scroll-driven animation (`view-timeline` on the table, `translateY` on its `<thead>`) works in every current engine. Three traps: put it inside `@supports (animation-timeline: …)`, or an older browser plays it once and leaves the header at the table's bottom; Chromium keeps an animation that starts out finished on the main thread for good, where it trails the scroll, and a chat opens at its end with the table already past, so run the range far beyond the distance and hold the last keyframe; and the page reads the header's rectangle a few frames behind what the compositor draws, so a browser test polls it. Check the compositor by scrolling (CDP `Input.synthesizeScrollGesture`) while the page's script is blocked and comparing screencast frames.
 - jsdom has no layout; check it in a browser with `scripts/test/web_card_actions_e2e.py`, which asserts the button row's box is inside the viewport and the dock's visible area.
 - The assistant's Pending tray is itself the scroller, so cards inside it must not open a second scroll box (`PendingCards narrow`): the sticky answer row then sticks to the inner box and sits below the tray's fold. The action bar holding the tray also has to `shrink` with the dock (`min-h-0`), or on a short window it stands taller than the dock and the card's answer row ends up under the composer (#3083). Check with `web/e2e/ask-card-dock.mjs`.
 
@@ -2288,6 +2312,10 @@ with the all-account Refresh action: another provider's collector can time out a
 waiting. Propagate readback failures to the check button instead of swallowing them and reporting success. Preserve the
 shared reading sequence and credential fence so stale polls or another sign-in cannot overwrite the new result. Regress
 both a successful native check followed by changed readings and a successful check followed by a failed readback.
+
+A browser's `no-store` does not invalidate the manager's merged usage cache (#33701). When an explicit check
+publishes a new snapshot, invalidate the merge even if another machine is still answering the collector round.
+Test both completion orders and distinguish a successful request from a current reading for each sign-in.
 
 ## New Agent directory labels are not launch paths (#21085)
 

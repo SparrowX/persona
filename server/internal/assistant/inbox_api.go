@@ -536,6 +536,7 @@ func (s *Service) InboxItemJSON(ctx context.Context, id string) (json.RawMessage
 	if s.inboxReady(ctx) != nil {
 		return nil, false
 	}
+	s.syncInboxMainHandoff(ctx)
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()

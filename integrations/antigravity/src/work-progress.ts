@@ -151,7 +151,8 @@ function isSwarmWait(call: unknown) {
 
 type ForegroundDecision =
   | { kind: "done"; reply: NonNullable<ReturnType<typeof selectForegroundCompletion>> }
-  | { kind: "background" | "unknown" };
+  | { kind: "background"; shell?: boolean }
+  | { kind: "unknown" };
 
 export function createWorkProgress(dir: string, nativeWorking: (state?: NativeState) => boolean, timing: {
   grace: number; quiet: number; probe: number; limit: number; epoch: number;
@@ -280,7 +281,12 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
     const background = waiting && swarmProgress(worker, id, readStates());
     const shell = shellSample(worker, id, tasks());
     if (stage === "expired") {
-      const outcome = background ? "background" : "unknown";
+      // A completed reply held open only by unclosed live tool work with a live owned background shell (for example a finite
+      // test waiting on a file lock) is background work, not an unconfirmed model turn: release it like an
+      // awaited swarm, keeping the task handle, so the node shows it waiting or stalled (#39600). An unreplied
+      // or genuinely unresolved turn stays unknown.
+      const shellRelease = !!shell && rejectReason === "foreground_work_active";
+      const outcome = background || shellRelease ? "background" : "unknown";
       log(JSON.stringify({
         event: "agy_foreground_deadline",
         session: id,
@@ -291,7 +297,8 @@ export function createWorkProgress(dir: string, nativeWorking: (state?: NativeSt
         ...(shell ?? {}),
         swarm: background,
       }));
-      return { kind: outcome } as const;
+      return background ? { kind: "background" } as const
+        : shellRelease ? { kind: "background", shell: true } as const : { kind: "unknown" } as const;
     }
     turn.workProbed = true;
     if (shell || background) log(JSON.stringify({ event: "agy_prompt_wait", session: id, ...shell, swarm: background }));

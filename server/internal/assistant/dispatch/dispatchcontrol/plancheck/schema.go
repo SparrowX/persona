@@ -29,8 +29,8 @@ func Check(t *testing.T, raw []byte, plan, distinct reflect.Type, machineFixed, 
 		inbox_notice inbox_opt_out launch_claim_id launcher_default_model memory_topic mentioned native_permission owner_delivery owner_requested_verified owner_started parent placement
 		permission_confirmation permission_deferred permission_source prerequisites queue readonly_scope_change repo request_gate reserved_todo_id resolved retry_from_agent
 		retry_from_allow_all retry_with reroute reuse_todo schedule schedule_basis schedule_title skipped standing_confirmed_scopes standing_hold_plan_id start start_op_id
-		start_permission supervisor terminal_authorized terminal_cleanup terminal_target todo_write_seq wait_input_id workspace_error
-		workspace_inferred workspace_resolved write_scope origin proposal_digest`, "blocked_by_pr changed_files force_machine force_parallel force_reason pool role_pipeline unlock_contracts unlock_stage write_prefixes")
+		start_permission supervisor terminal_authorized terminal_cleanup terminal_target todo_write_seq turn1_failover wait_input_id workspace_error
+		workspace_inferred workspace_resolved write_scope origin proposal_digest`, "blocked_by_pr changed_files exclude_families force_machine force_parallel force_reason pool role_pipeline unlock_contracts unlock_stage write_prefixes")
 	props["placement_constraints"].CheckFields(t, reflect.TypeFor[assistantwire.PlacementConstraints]())
 	props["distinct_from"].ItemSchema(t, "distinct_from").CheckFields(t, distinct)
 

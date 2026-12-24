@@ -181,7 +181,14 @@ func candidatePool(s *store.State, a *entry.Entry) []*entry.Entry {
 // recallScore computes the consolidation candidate ranking score for existing entry e against action a.
 // Shared by full-corpus recall() and streamingRecallAcc so candidate selection is bit-for-bit identical.
 func recallScore(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry) float64 {
-	v := 3 * norm.JaccardSets(aBigrams, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+	return recallScoreWithEntryBigrams(a, aBigrams, aObjQ, e, norm.NewBigramSet(e.Text+e.Situation+e.Choice))
+}
+
+// recallScoreWithEntryBigrams is recallScore with the entry's bigram set already built. A streaming round
+// scores one decoded entry against many actions, so computing that set once per entry removes the dominant
+// repeated tokenization cost without changing the floating-point result.
+func recallScoreWithEntryBigrams(a *entry.Entry, aBigrams norm.BigramSet, aObjQ string, e *entry.Entry, eBigrams norm.BigramSet) float64 {
+	v := 3 * norm.JaccardSets(aBigrams, eBigrams)
 	if a.Object != "" && aObjQ == norm.Q(e.Object) {
 		v += 2
 	}
@@ -860,6 +867,8 @@ func (c *Curator) afterWrong(a, t *entry.Entry, run *store.Run) {
 	scopes, scopeDefaulted := accumulateScopesForMode(c.applicabilityMergeMode(), ScopeParty{Scopes: slices.Clone(a.Scopes), Defaulted: a.ScopeDefaulted, ExplicitGlobal: EntryHasExplicitGlobalInState(c.St.S, a)})
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: a.Type, Text: a.Text, Situation: a.Situation,
 		Choice: a.Choice, Rejected: a.Rejected, Why: a.Why, Exception: a.Exception, Object: a.Object, Pitfall: a.Pitfall, Fix: a.Fix,
+		WorkflowKind: a.WorkflowKind, TaskType: a.TaskType, TaskHint: a.TaskHint,
+		Steps: slices.Clone(a.Steps), AntiPatterns: slices.Clone(a.AntiPatterns), ExitCriteria: a.ExitCriteria,
 		Person: a.Person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
 		Scopes: scopes, ScopeDefaulted: scopeDefaulted,
@@ -916,6 +925,8 @@ func (c *Curator) newClass(a *entry.Entry, n *consNew, byKey map[string]string, 
 	k := c.create(&entry.Entry{Facet: a.Facet, Grain: entry.Class, Type: typ, Text: text, Situation: strings.TrimSpace(n.Situation),
 		Choice: strings.TrimSpace(n.Choice), Rejected: strings.TrimSpace(n.Rejected), Why: strings.TrimSpace(n.Why),
 		Exception: strings.TrimSpace(n.Exception), Object: firstNonEmpty(strings.TrimSpace(n.Object), a.Object), Pitfall: a.Pitfall, Fix: a.Fix,
+		WorkflowKind: a.WorkflowKind, TaskType: a.TaskType, TaskHint: a.TaskHint,
+		Steps: slices.Clone(a.Steps), AntiPatterns: slices.Clone(a.AntiPatterns), ExitCriteria: a.ExitCriteria,
 		Person: person, Part: a.Part, Inferred: a.Inferred, ReportedOnly: a.ReportedOnly, Domain: a.Domain, Sensitive: a.Sensitive,
 		Categories: slices.Clone(a.Categories), OriginSpace: a.OriginSpace,
 		Scopes: scopes, ScopeDefaulted: scopeDefaulted,

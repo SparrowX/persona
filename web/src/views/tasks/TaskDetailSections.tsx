@@ -1,6 +1,6 @@
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
-import { DisclosureSection } from "../../ui/DisclosureSection";
+import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { TabPanel, Tabs } from "../../ui/Tabs";
 
 export type DetailTab = "overview" | "progress";
@@ -11,18 +11,24 @@ interface Sections {
   progressCount: number;
   parent: boolean;
   decisionCount: number;
+  decisionFormOpen: boolean;
   header: ReactNode;
-  /** The at-a-glance card, under the title and the description in both layouts. */
+  /** The at-a-glance card and its Story as-of / evidence summary. */
   glance: ReactNode;
+  /** Optional live Task Story flow, using the same keyed Journey as the narrative. */
+  storyDiagram?: ReactNode;
   /** Failures and pending questions, above every tab. */
   attention: ReactNode;
   stage: ReactNode;
   progress: ReactNode;
+  /** Material Journey history; raw conversation rounds remain in progress. */
+  storyHistory: ReactNode;
   wait: ReactNode;
   blockers: ReactNode;
   blocks: ReactNode;
   communication: ReactNode;
   sources: ReactNode;
+  /** Criteria first, with their origin material folded inside the section. */
   brief: ReactNode;
   agents: ReactNode;
   externalRun: ReactNode;
@@ -37,26 +43,35 @@ interface Sections {
   dates: ReactNode;
 }
 
-// Both layouts use the same controls and drafts. The relations slot supplies the header and
-// repository bindings even when another tab is selected, so keep the panels mounted.
+// Both layouts use the same controls and drafts. The Story keeps current facts, asks, criteria,
+// folded decisions and material history in one order. Progress remains the raw-log level below it.
 export function TaskDetailSections(s: Sections) {
   const idBase = useId();
+  const [decisionsOpen, setDecisionsOpen] = useState(s.decisionFormOpen);
+  useEffect(() => {
+    if (s.decisionFormOpen) setDecisionsOpen(true);
+  }, [s.decisionFormOpen]);
+  const toggleExpanded = () => setDecisionsOpen((open) => !open);
+  const decisions = s.decisions && <div data-task-story-prior-decisions>
+    <DisclosureHeader open={decisionsOpen} onToggle={toggleExpanded}
+      controls={`${idBase}-story-decisions`} testId="task-story-decisions-toggle"
+      className="flex min-h-9 w-full min-w-0 items-center gap-2 text-meta font-medium text-ink pointer-coarse:min-h-11">
+      {t("task-story.prior_decisions", { count: s.decisionCount })}
+    </DisclosureHeader>
+    <DisclosureBody open={decisionsOpen} id={`${idBase}-story-decisions`}>
+      {s.decisions}
+    </DisclosureBody>
+  </div>;
+  const story = (s.brief || s.decisions || s.storyHistory) && <div data-task-story-scene className="flex flex-col gap-3">
+    {s.brief}
+    {decisions}
+    {s.storyHistory}
+  </div>;
   if (!s.tab) return (
     <div className="tasks-core-detail-body">
-      {s.header}{s.notes}{s.glance}{s.attention}{s.progress}{s.wait}{s.blockers}{s.blocks}{s.communication}
-      {s.sources}{s.brief}{s.agents}{s.externalRun}{s.decisions}{s.images}
+      {s.header}{s.notes}{s.glance}{s.storyDiagram}{s.attention}{story}{s.progress}{s.wait}{s.blockers}{s.blocks}{s.communication}
+      {s.sources}{s.agents}{s.externalRun}{s.images}
       {s.quickAdd}{s.relations}{s.history}{s.events}{s.dates}
-    </div>
-  );
-  const definition = (s.brief || s.decisions) && (
-    <div className="task-overview-panel task-definition">
-      {s.brief}
-      {s.decisionCount ? (
-        <DisclosureSection header={t("tasks-core.section_decisions") + " · " + s.decisionCount}
-          headerClassName="inline-flex items-center gap-2 text-meta text-ink-2">
-          {s.decisions}
-        </DisclosureSection>
-      ) : s.decisions}
     </div>
   );
   const work = (s.agents || s.sources || s.externalRun) && <>
@@ -69,7 +84,9 @@ export function TaskDetailSections(s: Sections) {
       {s.header}
       {s.notes}
       {s.glance}
+      {s.storyDiagram}
       {s.attention}
+      {story}
       <Tabs<DetailTab> label={t("tasks-core.detail_tabs")} idBase={idBase} value={s.tab} onChange={s.onTab}
         items={[
           { id: "overview", label: t("tasks-core.tab_overview") },
@@ -83,11 +100,7 @@ export function TaskDetailSections(s: Sections) {
         </div>
         <div className="task-detail-columns">
           {s.relations}
-          {!s.parent && definition}
-          {(work || (s.parent && definition)) && <div className="task-overview-side">
-            {s.parent && definition}
-            {work}
-          </div>}
+          {work && <div className="task-overview-side">{work}</div>}
         </div>
         {s.blocks}
         {s.images}

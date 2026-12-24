@@ -88,7 +88,7 @@ func TestVisitorStartsAreKept(t *testing.T) {
 			t.Errorf("a start not looked at (%v) was changed or refused: %v", p, err)
 		}
 	}
-	refused := map[string]map[string]any{"codex": {"launcher": "codex"}, "an agent_type": {"agent_type": "codex"}, "unknown launcher": {"launcher": "mystery"},
+	refused := map[string]map[string]any{"conflicting launcher": {"launcher": "codex", "agent_type": "claude"}, "an agent_type": {"agent_type": "codex"}, "unknown launcher": {"launcher": "mystery"},
 		"Claude's desktop app": {"launcher": "claude-desktop"}, "a runtime engine's host": {"launcher": "claude", "host": "paseo"}}
 	for name, p := range refused {
 		if err := start(s, "full", "session.start", p); err == nil || !strings.Contains(err.Error(), "picks its own") || p["session_id"] != nil {
@@ -291,10 +291,11 @@ func (h stopHost) StopGuestSession(_ context.Context, machine, session string) b
 	return true
 }
 
-// flakyStore is a store whose reads and writes fail while down, and whose writes fail while unsaved.
+// flakyStore is a store whose reads and writes fail while down, and whose writes (of unsavedKey alone) fail while unsaved.
 type flakyStore struct {
 	*testStore
 	down, unsaved bool
+	unsavedKey    string // the only setting whose writes fail
 }
 
 func (f *flakyStore) Setting(ctx context.Context, key string, out any) (bool, error) {
@@ -305,7 +306,7 @@ func (f *flakyStore) Setting(ctx context.Context, key string, out any) (bool, er
 }
 
 func (f *flakyStore) PutSetting(ctx context.Context, key string, v any) error {
-	if f.down || f.unsaved {
+	if f.down || f.unsaved || key != "" && key == f.unsavedKey {
 		return errLost
 	}
 	return f.testStore.PutSetting(ctx, key, v)

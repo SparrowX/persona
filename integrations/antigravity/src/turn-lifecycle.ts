@@ -145,27 +145,52 @@ function isDoneStepStatus(status: string | undefined): boolean {
   return norm === "DONE" || norm === "FINISHED";
 }
 
+// Live steps still open on ACP; agy may report a backgrounded command as PENDING or QUEUED as well as RUNNING.
+const liveStepStatuses = new Set(["RUNNING", "PENDING", "IN_PROGRESS", "QUEUED"]);
+
 // A stale live planner is harmless only when the export proves its planner done, a later reply
 // exists, and every call has either finished or produced a tracked background-task notice.
+// A backgrounded command stays open in ACP until it exits, so its exported result may carry any
+// live status with the background notice (#39600).
 function exportedBackgroundOrFinishedTools(step: TurnStep, exported: ExportedTurn): boolean {
   const index = step.step_index;
   if (index === undefined || !Number.isInteger(index)) return false;
-  const planner = exported.steps.find(candidate => candidate.step_index === index && candidate.type === "PLANNER_RESPONSE");
-  if (!planner || !isDoneStepStatus(planner.status) || planner.tool_calls?.length !== step.tool_calls?.length) return false;
   if (!exported.steps.some(candidate => (candidate.step_index ?? -Infinity) > index && completedReply(candidate))) return false;
-  return step.tool_calls!.every((_, offset) => {
-    const result = exported.steps.find(candidate => candidate.step_index === index + 1 + offset && candidate.type === "GENERIC");
-    if (!result) return false;
+  const planner = exported.steps.find(candidate => candidate.step_index === index && candidate.type === "PLANNER_RESPONSE");
+  const calls = step.tool_calls!.length;
+  const exact = !!planner && isDoneStepStatus(planner.status) && planner.tool_calls?.length === calls;
+  if (planner && !isDoneStepStatus(planner.status)) return false;
+  if (exact) {
+    return step.tool_calls!.every((_, offset) => {
+      const result = exported.steps.find(candidate => candidate.step_index === index + 1 + offset && candidate.type === "GENERIC");
+      if (!result) return false;
+      const status = normalizeStepStatus(result.status);
+      return isDoneStepStatus(status) || liveStepStatuses.has(status) && !!backgroundNotice(result.content);
+    });
+  }
+  // Truncated or missing planner tool calls: accept only when every exported result of the
+  // call range is finished or names a tracked background task, with at least one backgrounded.
+  const span = new Set(Array.from({ length: calls }, (_, offset) => index + 1 + offset));
+  const results = exported.steps.filter(candidate => candidate.type === "GENERIC" && candidate.step_index !== undefined && span.has(candidate.step_index));
+  if (!results.length) return false;
+  let backgrounded = false;
+  for (const result of results) {
     const status = normalizeStepStatus(result.status);
-    return isDoneStepStatus(status) || status === "RUNNING" && !!backgroundNotice(result.content);
-  });
+    if (isDoneStepStatus(status)) continue;
+    if (liveStepStatuses.has(status) && backgroundNotice(result.content)) { backgrounded = true; continue; }
+    return false;
+  }
+  return backgrounded;
+}
+
+function liveToolStep(step: TurnStep): boolean {
+  return liveStepStatuses.has(normalizeStepStatus(step.status)) && !!step.tool_calls?.length;
 }
 
 export function hasForegroundWork(turn: Pick<TurnActivity, "activeThoughtStep" | "pendingThought" | "liveSteps">,
   exported?: ExportedTurn): boolean {
   return turn.activeThoughtStep != null || !!turn.pendingThought.trim() ||
-    turn.liveSteps.some((step) => normalizeStepStatus(step.status) === "RUNNING" && !!step.tool_calls?.length &&
-      !(exported && exportedBackgroundOrFinishedTools(step, exported)));
+    turn.liveSteps.some((step) => liveToolStep(step) && !(exported && exportedBackgroundOrFinishedTools(step, exported)));
 }
 
 function canSettle(turn: TurnActivity): boolean {

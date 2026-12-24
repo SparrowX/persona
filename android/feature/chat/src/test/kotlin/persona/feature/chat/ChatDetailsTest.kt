@@ -6,9 +6,12 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -198,6 +201,13 @@ class ChatDetailsTest {
         }
     }
 
+    private fun popupItem(label: String) = rule.onNode(hasText(label) and hasAnyAncestor(isPopup()))
+    private fun hasPopupItem(label: String) =
+        rule.onAllNodes(hasText(label) and hasAnyAncestor(isPopup())).fetchSemanticsNodes().isNotEmpty()
+    private fun hasOpenPopup() = rule.onAllNodes(isPopup()).fetchSemanticsNodes().isNotEmpty()
+    private fun inlineRowItem(id: String, label: String) =
+        rule.onNode(hasText(label) and hasAnyAncestor(hasTestTag("undelivered-$id")))
+
     private fun page(style: AppStyle, items: List<Item>, session: Session, outbox: List<OutboxMessage> = emptyList(),
                      composer: ChatComposerState = ChatComposerState(), expanded: Set<String> = emptySet(),
                      actions: ChatActions? = null, renderStyle: ChatRenderStyle = ChatRenderStyle.Agent,
@@ -273,26 +283,33 @@ class ChatDetailsTest {
                 "Not delivered: The computer is away" in texts
         }
         assertTrue(shown.toString(), shown.none { it == "Sends when connected" })
+        // Glass gives a terminal failed bubble inline Retry/Delete as well as the mark menu (#38509),
+        // while an active waiting row stays menu-only.
+        inlineRowItem("kept-failed", "Retry").assertExists()
+        inlineRowItem("kept-failed", "Delete").assertExists()
+        inlineRowItem("kept-waiting", "Retry").assertDoesNotExist()
+        inlineRowItem("kept-waiting", "Delete").assertDoesNotExist()
 
         val waitingMark = rule.onNodeWithContentDescription("Not delivered yet. It will be sent automatically.")
         waitingMark.performClick()
-        waitFor("the waiting message's actions") { "Delete" in it }
-        rule.onNodeWithText("Retry").assertDoesNotExist()
-        rule.onNodeWithText("Delete").performClick()
+        waitFor("the waiting message's actions") { hasPopupItem("Delete") }
+        popupItem("Retry").assertDoesNotExist()
+        popupItem("Delete").performClick()
         waitFor("the waiting message's Delete") { "delete:s1:kept-waiting" in calls }
-        waitFor("the waiting row and menu to leave") { "Keep this waiting" !in it && "Delete" !in it }
+        waitFor("the waiting row and menu to leave") { "Keep this waiting" !in it && !hasOpenPopup() }
 
         val failedMark = rule.onNodeWithContentDescription("Not delivered. Retry or delete.")
         failedMark.performClick()
-        waitFor("the failed message's actions") { "Retry" in it && "Delete" in it }
-        rule.onNodeWithText("Retry").performClick()
+        waitFor("the failed message's actions") { hasPopupItem("Retry") && hasPopupItem("Delete") }
+        popupItem("Retry").performClick()
         waitFor("the failed message's Retry") { "retry:s1:kept-failed" in calls }
         waitFor("Retry to show the waiting row") { "Not delivered: The assistant could not start. It will be sent automatically." in it }
         failedMark.assertDoesNotExist()
+        inlineRowItem("kept-failed", "Retry").assertDoesNotExist()
         val retriedMark = rule.onNodeWithContentDescription("Not delivered yet. It will be sent automatically.")
         retriedMark.performClick()
-        waitFor("the failed message's Delete action") { "Delete" in it }
-        rule.onNodeWithText("Delete").performClick()
+        waitFor("the failed message's Delete action") { hasPopupItem("Delete") }
+        popupItem("Delete").performClick()
         waitFor("the failed message's Delete") { "delete:s1:kept-failed" in calls }
         waitFor("the deleted row to leave") { "Retry this one" !in it }
         assertEquals(listOf("delete:s1:kept-waiting", "retry:s1:kept-failed", "delete:s1:kept-failed"), calls)
@@ -342,8 +359,8 @@ class ChatDetailsTest {
             renderStyle = ChatRenderStyle.Assistant, sessionFlow = rows)
         val failedMark = rule.onNodeWithContentDescription("Not delivered. Retry or delete.")
         failedMark.performClick()
-        waitFor("the failed message's actions") { "Retry" in it }
-        rule.onNodeWithText("Retry").performClick()
+        waitFor("the failed message's actions") { hasPopupItem("Retry") }
+        popupItem("Retry").performClick()
         waitFor("the optimistic waiting row") {
             "Not delivered: The assistant could not start. It will be sent automatically." in it
         }
@@ -389,8 +406,8 @@ class ChatDetailsTest {
         waitFor("the initial failed row") { "Retry this one" in it }
         val failedMark = rule.onNodeWithContentDescription("Not delivered. Retry or delete.")
         failedMark.performClick()
-        waitFor("the failed message's actions") { "Retry" in it }
-        rule.onNodeWithText("Retry").performClick()
+        waitFor("the failed message's actions") { hasPopupItem("Retry") }
+        popupItem("Retry").performClick()
         waitFor("Retry's authoritative waiting row") {
             "Not delivered: The computer is away. It will be sent automatically." in it
         }
@@ -398,8 +415,8 @@ class ChatDetailsTest {
 
         val waitingMark = rule.onNodeWithContentDescription("Not delivered yet. It will be sent automatically.")
         waitingMark.performClick()
-        waitFor("the waiting message's actions") { "Delete" in it }
-        rule.onNodeWithText("Delete").performClick()
+        waitFor("the waiting message's actions") { hasPopupItem("Delete") }
+        popupItem("Delete").performClick()
         waitFor("Delete's authoritative empty row") { "Retry this one" !in it }
         assertEquals(3, reads)
     }

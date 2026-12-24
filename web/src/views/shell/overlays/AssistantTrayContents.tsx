@@ -44,6 +44,7 @@ import { shortSourceName, SOURCE_INLINE, SOURCE_NARROW, taskSourceId } from "../
 import { TaskProvenance, TaskSourceLabel } from "../../assistant/TaskSourceLabel";
 import { interactionTime, needsYouTime, needsYouTimeParts, type NeedsYouTime } from "../../../lib/needs-you-time";
 import { subscribeVerifyDrawer, verifyDrawerEnabled } from "../../../lib/labs";
+import { taskStory, taskStoryDecisionLine, taskStoryVerificationLine, type StoryConfidence } from "../../../lib/task-story";
 import { openPanel } from "../../../lib/panel";
 
 const VerifyDrawer = lazy(() => import("../../assistant/VerifyDrawer").then((module) => ({ default: module.VerifyDrawer })));
@@ -53,7 +54,7 @@ const RolePipelineMiniRail = lazy(() => import("../../assistant/RolePipelineMini
  *  end. Every task folds (#24596): one that only waits or did not start too, its Continue, Retry and Remove in its
  *  opened row, and a failed start or a cut-off task keeps its danger wash folded (`danger`, #8237). None for the rows
  *  that are one line already (an Agent with no question, a verification whose Pass round has not arrived). */
-function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; line?: string; kicker: string; danger?: boolean } | undefined {
+function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; line?: string; kicker: string; danger?: boolean; confidence?: StoryConfidence } | undefined {
   // A standalone sessionless card renders its full approval/answer body directly; there is no task title to fold under.
   if (item.kind === "card") return undefined;
   if (item.kind === "plan") {
@@ -76,9 +77,13 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
   // a decision held for the briefing says so folded too (#5803): why it did not ring
   if (isDecision(item.todo)) {
     const review = latestReview(item.todo.supervision);
-    return { title: item.todo.title, line: ask?.verdict || review?.reason || review?.note, kicker: ask?.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
+    return { title: item.todo.title, line: taskStoryDecisionLine(item.todo, Date.now()) || ask?.verdict || review?.reason || review?.note, kicker: ask?.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
   }
-  if (reviewState(item.todo) === "user_check") return { title: item.todo.title, line: acceptanceRecheckText(item.todo.supervision) || ask?.verdict || item.todo.supervision?.reviews?.at(-1)?.note, kicker: t(item.todo.supervision?.acceptance_recheck ? "assistant-brief.recheck_waiting" : "assistant-tasks.review_user_check") };
+  if (reviewState(item.todo) === "user_check") {
+    const recheck = acceptanceRecheckText(item.todo.supervision);
+    const confidence = recheck ? undefined : taskStory({ todo: item.todo, now: Date.now() }).claimedResult?.confidence;
+    return { title: item.todo.title, line: recheck || taskStoryVerificationLine(item.todo, Date.now()) || ask?.verdict || item.todo.supervision?.reviews?.at(-1)?.note, kicker: t(item.todo.supervision?.acceptance_recheck ? "assistant-brief.recheck_waiting" : "assistant-tasks.review_user_check"), confidence };
+  }
   if (ask) return { title: item.todo.title, line: ask.verdict, kicker: ask.for_briefing === true ? t("todos.ask_held") : stateName("needs_you") };
   return { title: item.todo.title, kicker: waitsLabel(item.todo, item.status), danger: item.status === "failed" || item.status === "interrupted" };
 }
@@ -192,6 +197,7 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
       else openTask(shown.todo.id);
     } : undefined;
   const line = !open && folded.line && folded.line !== folded.kicker ? folded.line : undefined;
+  const lineTone = folded.confidence === "reported" ? "text-orange" : folded.confidence === "unknown" ? "text-ink-3" : "text-ink-2";
   const delivery = shown.kind === "task" && ownerDeliveryApproval(shown.todo);
   const deliveryDecision = delivery && !shown.approvalElsewhere && answerableDecisionAsk(shown.todo, shown.decisionDeferred);
   const time = !open && (!delivery || deliveryDecision || shown.asks.length) ? needsYouTime(shown) : undefined;
@@ -215,14 +221,14 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
         </span>
         <span className="flex min-w-0 items-start gap-1.5">
           {sourceTodo ? <TaskSourceLabel todo={sourceTodo} conversation={conversation} className={SOURCE_NARROW} /> : directionPill(SOURCE_NARROW)}
-          {line && <span className="min-w-0 flex-1 truncate text-xs text-ink-2">{line}</span>}
+          {line && <span data-story-confidence={folded.confidence} className={cx("min-w-0 flex-1 truncate text-xs", lineTone)}>{line}</span>}
         </span>
         {time && <NeedsYouTimeLine key={`${time.since}|${time.deadline}`} time={time} />}
       </span>
     ) : (
       <span className="min-w-0 flex-1">
         <span className={cx("block font-semibold", nameWrap)}>{folded.title}</span>
-        {line && <span className="block truncate text-xs text-ink-2">{line}</span>}
+        {line && <span data-story-confidence={folded.confidence} className={cx("block truncate text-xs", lineTone)}>{line}</span>}
         {time && <NeedsYouTimeLine key={`${time.since}|${time.deadline}`} time={time} />}
       </span>
     )}

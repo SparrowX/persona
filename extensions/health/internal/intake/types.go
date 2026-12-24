@@ -342,13 +342,16 @@ type ReminderOccurrence struct {
 // ReminderState is the water reminder's last send, snooze and pending outbox entry plus the bounded notification
 // instances and quick-operation receipts. Time values are compared as instants by the storage port.
 type ReminderState struct {
-	Last          time.Time
-	Snooze        time.Time
-	Reason        ReminderReason
-	Pending       *PendingReminder
-	Installation  string
-	Occurrences   map[string]ReminderOccurrence
-	QuickReceipts map[string]QuickReceiptRecord
+	Last         time.Time
+	Snooze       time.Time
+	Reason       ReminderReason
+	Pending      *PendingReminder
+	Installation string
+	// RevokedInstallations retains earlier generations after an explicit generation advance, so a late request from
+	// an old installation cannot move the reminder state backwards. It is bounded and contains no stable storage key.
+	RevokedInstallations []string
+	Occurrences          map[string]ReminderOccurrence
+	QuickReceipts        map[string]QuickReceiptRecord
 }
 
 // ReminderNotification is the package-neutral delivery request. The integration
@@ -386,6 +389,9 @@ type ImportReceipt struct {
 	Version    string
 	StorageKey string
 	Digest     string
+	// CompatDigest binds a Manager-supplied final-state import, which carries
+	// no separate legacy config bytes. Ordinary file-based imports leave it empty.
+	CompatDigest string `json:"compat_digest,omitempty"`
 }
 
 // LegacyWaterSnapshot is supplied only by the explicit import port. State and

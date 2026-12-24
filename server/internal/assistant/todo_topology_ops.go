@@ -97,8 +97,10 @@ func writeTopologyError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &badReq), errors.As(err, &pe):
 		apierr.Write(w, http.StatusBadRequest, err)
-	case errors.As(err, &conflict), errors.Is(err, db.ErrTodoCompleted):
+	case errors.As(err, &conflict), errors.Is(err, db.ErrTodoCompleted), errors.Is(err, db.ErrCatchupInProgress):
 		apierr.Write(w, http.StatusConflict, err)
+	case isInvestigationGuardError(err):
+		apierr.WriteCode(w, http.StatusConflict, "outside_decision_pending", err)
 	case errors.Is(err, db.ErrTodoNotFound), errors.Is(err, topology.ErrBlockerNotFound):
 		apierr.Write(w, http.StatusNotFound, err)
 	case errors.Is(err, errTodosUnavailable):

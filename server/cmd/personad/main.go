@@ -47,19 +47,22 @@ import (
 // What the build wrote in (-X): the version for people, and for updates (docs/operations/hub-update.md) the channel
 // (release / docker / dev), the build number (UTC YYYYMMDDHHMM), where the publisher's dl/ is, the commit it was
 // built from ("-dirty" after it with changes not committed: a release has to contain it to be installed by itself),
-// and for the Docker image the image it was built as (where to look for newer ones).
+// that commit's Git committer time, and for the Docker image the image it was built as (where to look for newer ones).
 var (
-	version   = "dev"
-	channel   = ""
-	build     = ""
-	updateURL = ""
-	commit    = ""
-	image     = ""
+	version    = "dev"
+	channel    = ""
+	build      = ""
+	updateURL  = ""
+	commit     = ""
+	commitTime = ""
+	image      = ""
 )
 
 func buildInfo() update.Build {
 	b := update.Make(version, channel, build, updateURL)
-	b.Commit, b.Image = commit, image
+	b.Commit = commit
+	b.CommitTime = commitTime
+	b.Image = image
 	return b
 }
 
@@ -118,7 +121,7 @@ func usageText() string {
   personad update-watch <pending>
                            the watchdog the hub starts over its own update (docs/operations/hub-update.md "Updating")
   personad upgrade check   check this build against the local Hub databases (read only)
-  personad trace [<id> | --recent] [--nodes] [--limit N] [--json]
+  personad trace [<id> | --recent] [--errors] [--slow duration] [--include-health] [--nodes] [--limit N] [--json]
                            inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   personad version [-v]     the version; -v adds the channel and build number`
 }

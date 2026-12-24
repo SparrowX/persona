@@ -21,7 +21,7 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 	task := assistantwire.TaskSummary{
 		ID: assistantwire.TaskID(facts.ID), Manager: manager, Title: assistantwire.TaskTitle(facts.Title),
 		UpdatedAt: facts.UpdatedAt.UTC(), Phase: phase,
-		CreatedAt: utcTime(facts.CreatedAt), DoneAt: utcPtr(facts.DoneAt), CancelledAt: utcPtr(cancelledAtOf(facts, phase)),
+		CreatedAt: utcTime(facts.CreatedAt), DoneAt: utcPtr(doneAtOf(facts, phase)), CancelledAt: utcPtr(cancelledAtOf(facts, phase)),
 		DueAt: utcPtr(facts.DueAt), Project: facts.Project,
 		SeenAt: utcPtr(facts.SeenAt), PartOf: assistantwire.TaskID(facts.PartOf),
 		EffectiveDirectionID:   wireids.ConversationID(facts.EffectiveDirectionID),
@@ -29,8 +29,9 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		AskPending:             facts.Ask != nil,
 		Quiet:                  facts.Quiet,
 		Priority:               priorityOf(facts.Priority),
+		CloseGuard:             view.CloseGuard,
 	}
-	if facts.StartError != "" {
+	if startFailed(facts) {
 		task.FailedStartSuperseded = assistantwire.FailedStartSupersededFalse
 		if facts.Superseded {
 			task.FailedStartSuperseded = assistantwire.FailedStartSupersededTrue
@@ -93,6 +94,20 @@ func utcPtr(at *time.Time) time.Time {
 		return time.Time{}
 	}
 	return at.UTC()
+}
+
+// doneAtOf keeps stored done_at only for closed/cancelled tasks and active initial failed starts.
+// Follow-up retry start failures after a prior agent round (and retries that already moved to
+// queued or running) stay open on the Core wire without failed_start_superseded=false, so omitting
+// FailTodo's done_at prevents Core TaskSummary consumers from classifying them as closed history.
+func doneAtOf(facts *todoview.Facts, phase assistantwire.CoreTaskPhase) *time.Time {
+	if facts.DoneAt == nil {
+		return nil
+	}
+	if phase == assistantwire.CoreTaskPhaseDone || phase == assistantwire.CoreTaskPhaseCancelled || startFailed(facts) {
+		return facts.DoneAt
+	}
+	return nil
 }
 
 // cancelledAtOf normalizes the cancellation timestamp the same boundary rule formatTodo applies: a cancellation whose
@@ -208,7 +223,30 @@ func needsOf(view assistantwire.TodoSummary) *assistantwire.CoreTaskNeeds {
 	return &assistantwire.CoreTaskNeeds{Kind: kind, Since: utcTime(view.Since)}
 }
 
+// BriefingHoldReleased reports whether the manager's projected view has already released a briefing-held decision
+// (for example, once the Can wait SLA elapses) so Core detail rows without a legacy view do not keep Ask.ForBriefing true.
+func BriefingHoldReleased(view *assistantwire.TodoSummary) bool {
+	return view != nil && view.Section == assistantwire.TodoListSectionNeedsYou && view.Reason == assistantwire.TodoReasonOwnerDecides
+}
+
+// ReleaseBriefingHold returns a shallow copy of ask with its briefing-hold flag cleared when view has already released
+// a briefing-held decision; otherwise it returns ask unchanged.
+func ReleaseBriefingHold[T any](ask *T, forBriefing func(*T) *bool, view *assistantwire.TodoSummary) *T {
+	if ask == nil || !BriefingHoldReleased(view) {
+		return ask
+	}
+	if held := forBriefing(ask); held == nil || !*held {
+		return ask
+	}
+	cp := *ask
+	*forBriefing(&cp) = false
+	return &cp
+}
+
 func startFailed(f *todoview.Facts) bool {
+	if f.HasPriorAgentRound() {
+		return false
+	}
 	if f.Canonical != nil {
 		return f.Canonical.ExecutionState == "start_failed"
 	}

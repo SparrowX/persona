@@ -179,6 +179,34 @@ func WithStoppedHistory(ctx context.Context, rows []proto.Session, gone map[[2]s
 	return out
 }
 
+// ProbeStoppedHistoryRow probes an unlisted session on machine and returns its row only when the
+// work store is loaded, nothing is queued for id, no open interaction or wake holds it, and the
+// row passes ProvenStoppedRow.
+func ProbeStoppedHistoryRow(
+	ctx context.Context, machine, id string,
+	call func(context.Context, string, string, any, any) error,
+	fresh func(string) bool,
+	epoch func(string) (uint64, time.Time),
+	loadWork func(context.Context) bool,
+	queued func(string) int,
+	workEntry func(string, string) (work proto.WorkState, hasInteraction, hasWake, ok bool),
+) *proto.Session {
+	row, _ := ProbeSessionStop(ctx, machine, id, call, fresh, epoch)
+	if row == nil || !loadWork(ctx) || queued(id) > 0 {
+		return nil
+	}
+	if w, hasInteraction, hasWake, ok := workEntry(machine, id); ok {
+		if hasInteraction || hasWake {
+			return nil
+		}
+		row.Work = &w
+	}
+	if !ProvenStoppedRow(*row) {
+		return nil
+	}
+	return row
+}
+
 // SessionNames collects all the machine-known aliases for a link, including
 // the original id even if the session has rolled out of the list.
 func SessionNames(list []proto.Session, id string) map[string]struct{} {
@@ -202,4 +230,228 @@ func StopConfirmsGone(err error, id string, legacyPane func(string) bool) bool {
 	var re *rpc.Error
 	return errors.As(err, &re) && (re.Code == proto.CodeNotFound ||
 		re.Code == "" && re.Message == fmt.Sprintf("invalid session id %q", id) && legacyPane(id))
+}
+
+// RuntimeCanInterruptOnly reports whether c is a non-terminal runtime session without session.close
+// whose execution is controlled by session.interrupt.
+func RuntimeCanInterruptOnly(c proto.Session) bool {
+	return c.SourceKind == proto.SourceRuntime &&
+		!c.Assistant &&
+		c.PaneID == "" &&
+		c.Capabilities != nil &&
+		!c.Capabilities.Terminal &&
+		(c.Capabilities.Close == nil || !*c.Capabilities.Close) &&
+		c.Capabilities.Interrupt
+}
+
+// IsNoTerminalStopError reports whether err is a node refusal indicating the session has no terminal.
+func IsNoTerminalStopError(err error) bool {
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == "no_terminal"
+}
+
+// StopContinuedAgent stops one active predecessor Agent during a handoff or Turn-1 failover.
+// Terminal-backed sessions use session.stop; non-terminal runtimes use session.close or session.interrupt.
+func StopContinuedAgent(
+	ctx context.Context,
+	machineID, agentSessionID string,
+	sess proto.Session,
+	listed bool,
+	listErr error,
+	stopMethod, closeMethod string,
+	canClose func(proto.Session) bool,
+	call func(context.Context, string, string, any, any) error,
+) error {
+	targetID := agentSessionID
+	if listed && sess.SessionID != "" && (sess.PaneID != "" || canClose(sess) || RuntimeCanInterruptOnly(sess)) {
+		targetID = sess.SessionID
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	switch {
+	case listErr == nil && canClose(sess):
+		return call(cctx, machineID, closeMethod, map[string]any{"session_id": targetID}, nil)
+	case listed && RuntimeCanInterruptOnly(sess):
+		if !RuntimeSessionBusy(sess) {
+			return nil
+		}
+		return call(cctx, machineID, "session.interrupt", map[string]any{"session_id": targetID}, nil)
+	default:
+		err := call(cctx, machineID, stopMethod, map[string]any{"session_id": targetID}, nil)
+		canFallbackClose := listErr == nil &&
+			!sess.Assistant &&
+			sess.PaneID == "" &&
+			!(listed && UncontrollableIdleSession(sess)) &&
+			(sess.Capabilities == nil || (!sess.Capabilities.Terminal && (sess.Capabilities.Close == nil || *sess.Capabilities.Close)))
+		if canFallbackClose && IsNoTerminalStopError(err) {
+			return call(cctx, machineID, closeMethod, map[string]any{"session_id": targetID}, nil)
+		}
+		return err
+	}
+}
+
+// IsTimedOutCodexHistoryRow reports whether liveRow is a finished, view-only Codex history row
+// that can settle a timed-out predecessor without process control.
+func IsTimedOutCodexHistoryRow(liveRow proto.Session) bool {
+	return liveRow.SourceKind == "codex_history" && !liveRow.Assistant && !liveRow.IsSubagent &&
+		(liveRow.Status == proto.StatusDone || liveRow.Status == proto.StatusIdle) &&
+		!RuntimeSessionBusy(liveRow) && liveRow.PendingInteractions == 0 && liveRow.Loop == nil &&
+		liveRow.PaneID == "" && liveRow.Capabilities != nil && liveRow.Capabilities.Read &&
+		!liveRow.Capabilities.Send && !liveRow.Capabilities.Terminal && !liveRow.Capabilities.Interrupt &&
+		(liveRow.Capabilities.Close == nil || !*liveRow.Capabilities.Close)
+}
+
+// AdoptTaskStartSessionUntil polls adopt until until (or adoptWait), doing one final fresh lookup
+// when until is nonzero so a late session creation is adopted instead of duplicated.
+func AdoptTaskStartSessionUntil(
+	ctx context.Context,
+	hasSnapshotOrExpect bool,
+	adoptWait, adoptPoll, finalTimeout time.Duration,
+	until time.Time,
+	adopt func(context.Context) (proto.Session, bool),
+) (proto.Session, bool) {
+	if !hasSnapshotOrExpect && until.IsZero() {
+		return proto.Session{}, false
+	}
+	wait := max(adoptWait, time.Until(until))
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	for {
+		if sess, ok := adopt(actx); ok {
+			return sess, true
+		}
+		if actx.Err() == nil {
+			select {
+			case <-time.After(adoptPoll):
+				continue
+			case <-actx.Done():
+			}
+		}
+		if until.IsZero() {
+			return proto.Session{}, false
+		}
+		fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), finalTimeout)
+		defer fcancel()
+		return adopt(fctx)
+	}
+}
+
+// ProbeDirectoryStatus stats dir on machine and returns "" if it is an existing directory,
+// "directory_missing" when confirmed missing or a file, "node_rpc_timeout" on deadline/cancel,
+// or "directory_unknown" otherwise.
+func ProbeDirectoryStatus(
+	ctx context.Context,
+	machine, dir string,
+	call func(context.Context, string, string, any, any) error,
+) (string, error) {
+	var res struct {
+		Stats []struct {
+			Path             string `json:"path"`
+			Kind             string `json:"kind"`
+			MissingConfirmed bool   `json:"missing_confirmed"`
+		} `json:"stats"`
+	}
+	if err := call(ctx, machine, "fs.stat", map[string]any{"paths": []string{dir}}, &res); err != nil {
+		return "", err
+	}
+	if len(res.Stats) == 1 && res.Stats[0].Path == dir {
+		stat := res.Stats[0]
+		switch {
+		case stat.Kind == "dir":
+			return "", nil
+		case stat.Kind == "file", stat.Kind == "missing" && stat.MissingConfirmed:
+			return "directory_missing", nil
+		}
+	}
+	return "directory_unknown", nil
+}
+
+// DirectoryProbeStatus maps a directory probe result and error to a placement diagnostic key.
+func DirectoryProbeStatus(status string, err error) string {
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "node_rpc_timeout"
+		}
+		return "directory_unknown"
+	}
+	return status
+}
+
+// StopContinuedTaskAgent checks and stops one active predecessor agent on todoID during a
+// continuation handoff. It returns an error when the agent's state is unknown, blocked by an
+// unresolved approval, or refused by the node while still live.
+func StopContinuedTaskAgent(
+	ctx context.Context,
+	todoID, machineID, sessionID string,
+	isCompanion, timedOut bool,
+	sess proto.Session, hasSess bool,
+	liveRow proto.Session, isStopped, listed bool, listErr error,
+	unresolvedApproval func(proto.Session) bool,
+	unresolvedErr func() error,
+	stateUnknownErr func(error) error,
+	call func(context.Context, string, string, any, any) error,
+	probeMissing func(context.Context) bool,
+	endCards func(),
+	stopAgent func(proto.Session) error,
+	stopErrGone func(error) bool,
+	logf func(string, ...any),
+) error {
+	if listErr != nil {
+		return stateUnknownErr(listErr)
+	}
+	if !hasSess {
+		if listed {
+			sess = liveRow
+		} else {
+			sess = proto.Session{MachineID: machineID, SessionID: sessionID}
+		}
+	}
+	if unresolvedApproval(sess) || (listed && unresolvedApproval(liveRow)) {
+		return unresolvedErr()
+	}
+	if timedOut && listed && IsTimedOutCodexHistoryRow(liveRow) {
+		isStopped = true
+	}
+	liveListed := listed && !isStopped
+	confirmedMissing := false
+	if !isStopped && !listed {
+		var info struct {
+			SessionID string          `json:"session_id"`
+			StopCause proto.StopCause `json:"stop_cause"`
+		}
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := call(cctx, machineID, "session.info", map[string]any{"session_id": sessionID}, &info)
+		cancel()
+		confirmedMissing = SessionConfirmedMissing(err)
+		timeoutStopped := err == nil && info.SessionID == sessionID && info.StopCause == proto.StopTimeout &&
+			timedOut && !RuntimeSessionBusy(sess) && !unresolvedApproval(sess) && sess.Loop == nil
+		if confirmedMissing || timeoutStopped {
+			endCards()
+			isStopped = true
+		} else if !probeMissing(ctx) {
+			return stateUnknownErr(nil)
+		}
+	}
+	if (!isStopped || isCompanion) && !confirmedMissing {
+		target := sess
+		if listed {
+			target = liveRow
+		}
+		err := stopAgent(target)
+		switch {
+		case err == nil:
+			endCards()
+		case listed && IsNoTerminalStopError(err) && UncontrollableIdleSession(target):
+			logf("continues: agent %s/%s on to-do %s is read-only, has no terminal or launcher control, and is idle; treating it as stopped and releasing its link",
+				machineID, sessionID, todoID)
+			endCards()
+		case liveListed || !stopErrGone(err):
+			return fmt.Errorf("continues: cannot stop agent %s/%s on to-do %s: %w", machineID, sessionID, todoID, err)
+		default:
+			logf("continues: agent %s/%s on to-do %s is no longer on its computer; letting its stale link go: %v",
+				machineID, sessionID, todoID, err)
+			endCards()
+		}
+	}
+	return nil
 }

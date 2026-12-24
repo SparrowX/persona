@@ -147,3 +147,36 @@ func (c *Component) LauncherRuntimeSource(ctx context.Context, machine, name str
 	}
 	return ""
 }
+
+// VisitorStartLauncher resolves the route and the node capabilities needed to keep a visitor start.
+func (c *Component) VisitorStartLauncher(ctx context.Context, machine, name, engine string, old, piStart, binding bool) (string, string, bool) {
+	if name == "pi" || name == "pi-web" {
+		if piStart && !old {
+			picker, known, err := c.PickerLaunchersKnown(ctx, machine, "")
+			if err == nil && known {
+				for _, l := range picker {
+					if l.Name == name && !l.RemoteAgent && cmp.Or(l.AgentType, l.Agent) == "pi" &&
+						(name == "pi" && MachineSource(l.Source) || name == "pi-web" && l.Source == "pi-files" && l.Assistant) {
+						return "pi", engine, true
+					}
+				}
+			}
+		}
+		return "", engine, true
+	}
+	agent := c.LauncherAgent(ctx, machine, name)
+	if agent != "agy" {
+		return agent, engine, old || name == ClaudeDesktopLauncher || proto.IsExternalLauncher(name) || c.LauncherRuntimeSource(ctx, machine, name) != ""
+	}
+	if !old && binding && !proto.IsExternalLauncher(name) {
+		list, _, known, err := c.MachineLaunchersOn(ctx, machine, "")
+		if err == nil && known {
+			for _, l := range list {
+				if l.Name == name {
+					return agent, engine, l.Agent != "agy" || !l.BuiltinCompanion || !l.Assistant || !l.GuestIsolation || l.RemoteAgent
+				}
+			}
+		}
+	}
+	return agent, engine, true
+}

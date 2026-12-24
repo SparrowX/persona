@@ -36,6 +36,7 @@
           "GET /{id}/live",
           "POST /{id}/ask",
           "PUT /{id}/private",
+          "PUT /{id}/explainer",
           "POST /{id}/just-me",
           "POST /{id}/followup",
           "POST /{id}/handoff",

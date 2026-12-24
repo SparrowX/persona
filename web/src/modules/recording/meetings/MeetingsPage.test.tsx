@@ -8,6 +8,7 @@ import type { DesktopBridge, DesktopMeetingTranscriptionEvent } from "../../../l
 
 const apiMock = vi.hoisted(() => ({
   ready: false as boolean | undefined,
+  explainerSupported: true,
   uploads: [] as Array<{ path: string; body: Record<string, unknown> }>,
   livePosts: [] as Array<{ path: string; body: Record<string, unknown> }>,
   /** The hub's speech setup answer (#23457); null: a hub without the route. */
@@ -20,7 +21,12 @@ const apiMock = vi.hoisted(() => ({
 vi.mock("../../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../../lib/api")>()),
   api: vi.fn(async (path: string, init?: { method?: string; json?: Record<string, unknown> }) => {
-    if (path === "/assistant") return { meeting_transcription_ready: apiMock.ready };
+    if (path === "/assistant") {
+      return {
+        meeting_transcription_ready: apiMock.ready,
+        ...(apiMock.explainerSupported ? { meeting_live_explainer: false } : {}),
+      };
+    }
     if (path === "/extensions/-/speech-setup") {
       if (!apiMock.setup) throw new Error("404 page not found");
       return apiMock.setup;
@@ -85,6 +91,7 @@ beforeEach(() => {
   vi.resetModules();
   localStorage.clear();
   apiMock.ready = false;
+  apiMock.explainerSupported = true;
   apiMock.uploads = [];
   apiMock.livePosts = [];
   apiMock.setup = null;
@@ -496,5 +503,61 @@ describe("MeetingsPage hub recorder failure rollback and unmount completion", ()
     expect(rows.size).toBe(0);
     expect(recorder.recording()?.phase).toBe("ended");
     recorder.clearRecording();
+  });
+
+  it("defaults pre-recording explainer to off, remembers optional context in localStorage, and sends initial explainer config", async () => {
+    stubDesktopBridge(true);
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const { MeetingsPage } = await import("./MeetingsPage");
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+
+    const toggle = host.querySelector('[data-testid="meeting-quickstart-explainer-toggle"]') as HTMLButtonElement;
+    const ctxInput = host.querySelector('[data-testid="meeting-quickstart-explainer-context"]') as HTMLInputElement;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(ctxInput.value).toBe("");
+
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(ctxInput, "Distributed consensus & inference");
+      ctxInput.dispatchEvent(new Event("input", { bubbles: true }));
+      ctxInput.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(localStorage.getItem("persona.meetings.explainer_context")).toBe("Distributed consensus & inference");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+
+    expect(apiMock.uploads).toHaveLength(1);
+    expect(apiMock.uploads[0].body).toMatchObject({
+      explainer: { enabled: true, context: "Distributed consensus & inference" },
+    });
+  });
+
+  it("hides pre-recording explainer controls and omits explainer payload on older managers", async () => {
+    apiMock.explainerSupported = false;
+    stubDesktopBridge(true);
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const { MeetingsPage } = await import("./MeetingsPage");
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+
+    expect(host.querySelector('[data-testid="meeting-quickstart-explainer-toggle"]')).toBeNull();
+    expect(host.querySelector('[data-testid="meeting-quickstart-explainer-context"]')).toBeNull();
+
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {});
+
+    expect(apiMock.uploads).toHaveLength(1);
+    expect(apiMock.uploads[0].body).not.toHaveProperty("explainer");
   });
 });

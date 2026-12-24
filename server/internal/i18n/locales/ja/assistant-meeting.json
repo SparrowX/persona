@@ -64,5 +64,10 @@
   "speaker_run_reused": "この話者タイムラインの run id は別のタイムラインですでに使われています。",
   "too_many_speaker_turns": "1 回のインポートは最大 {max} 件の話者区間までです。",
   "bad_attendance": "attendance は participant（参加）または listener（聴講）にしてください。",
+  "bad_live_explainer": "meeting_live_explainer は true または false にしてください。",
+  "bad_explainer_context": "既定の場面・絞り込み説明は {max} 文字以内の文字列にしてください。",
+  "bad_private_ask_enabled": "meeting_private_ask_enabled は true または false にしてください。",
+  "bad_private_ask_mode": "meeting_private_ask_mode は direct または main_chat にしてください。",
+  "private_ask_disabled": "会議中のプライベート質問は設定でオフになっています。",
   "phone_confirm_sent": "オーナーのスマートフォンに確認を送りました。待たずに会議を続けてください（再送信しないでください）。"
 }

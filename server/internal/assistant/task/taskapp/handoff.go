@@ -143,6 +143,115 @@ func ResolveAndPersistHandoffTask(
 	return todoID, taskTitle
 }
 
+// MatchDevice resolves a raw machine identifier against a device list by exact/canonical ID first,
+// then case-insensitive name or SSH host.
+func MatchDevice[D any](devices []D, rawID string, fields func(D) (id, name, sshHost string), sameMachine func(a, b string) bool) (D, bool) {
+	var zero D
+	id := strings.TrimSpace(rawID)
+	if id == "" {
+		return zero, false
+	}
+	for _, m := range devices {
+		mid, _, _ := fields(m)
+		if mid == id || (sameMachine != nil && sameMachine(mid, id)) {
+			return m, true
+		}
+	}
+	for _, m := range devices {
+		_, name, host := fields(m)
+		if strings.EqualFold(name, id) || strings.EqualFold(host, id) {
+			return m, true
+		}
+	}
+	return zero, false
+}
+
+// ResolveHandoffSession validates and resolves (rawMachine, rawSession) into a live eligible handoff session.
+// Returns a user-facing rejection reason (without the fallback suffix) when ineligible.
+func ResolveHandoffSession(
+	rawMachine, rawSession, selfSid string,
+	resolveMachine func(string) (string, bool),
+	available func(machine, session string) bool,
+	archivedSet func() (map[string]string, bool),
+	session func(machine, session string) (proto.Session, bool),
+	eligible func(machine string, s proto.Session) bool,
+) (string, proto.Session, string) {
+	rawMachine, rawSession = strings.TrimSpace(rawMachine), strings.TrimSpace(rawSession)
+	if rawMachine == "" || rawSession == "" {
+		return "", proto.Session{}, "handoff requires both machine and session: choose an eligible conversation listed in the prompt,"
+	}
+	machineID, ok := resolveMachine(rawMachine)
+	if !ok {
+		return "", proto.Session{}, fmt.Sprintf("machine %q is not on this manager: choose an eligible conversation on this manager", rawMachine)
+	}
+	if !available(machineID, rawSession) {
+		return "", proto.Session{}, fmt.Sprintf("conversation %s on %s is deleted or unavailable: choose another eligible conversation", rawSession, machineID)
+	}
+	archived, archOK := archivedSet()
+	if !archOK {
+		return "", proto.Session{}, "archived conversation state could not be read: try again"
+	}
+	if _, isArch := archived[rawSession]; isArch {
+		return "", proto.Session{}, fmt.Sprintf("conversation %s on %s is archived: choose an active eligible conversation", rawSession, machineID)
+	}
+	sess, found := session(machineID, rawSession)
+	if reason := CheckHandoffSessionReason(machineID, rawSession, selfSid, found, sess.IsDeleted(), sess.Archived, eligible(machineID, sess)); reason != "" {
+		return "", proto.Session{}, reason
+	}
+	return machineID, sess, ""
+}
+
+// SelectHandoffTargets filters ordered handoff candidates down to active, non-archived, non-deleted,
+// eligible conversations, caching per-machine session listings and deduplicating by (machineID, sessionID).
+func SelectHandoffTargets[C, R any](
+	candidates []C,
+	selfSid string,
+	archived map[string]string,
+	archOK bool,
+	candKey func(C) (machine, session string),
+	resolveMachine func(string) (string, bool),
+	available func(machine, session string) bool,
+	sessions func(machine string) ([]proto.Session, error),
+	eligible func(machine string, s proto.Session) bool,
+	build func(machineID string, cand C, sess proto.Session) R,
+) []R {
+	if len(candidates) == 0 || !archOK {
+		return nil
+	}
+	byMachine, failedMachine, seen := map[string][]proto.Session{}, map[string]bool{}, map[[2]string]bool{}
+	var out []R
+	for _, cand := range candidates {
+		rawMachine, sid := candKey(cand)
+		if _, isArch := archived[sid]; sid == selfSid || isArch {
+			continue
+		}
+		machineID, ok := resolveMachine(rawMachine)
+		key := [2]string{machineID, sid}
+		if !ok || seen[key] || !available(machineID, sid) {
+			continue
+		}
+		list, listed := byMachine[machineID]
+		if !listed && !failedMachine[machineID] {
+			var err error
+			if list, err = sessions(machineID); err != nil {
+				failedMachine[machineID] = true
+				continue
+			}
+			byMachine[machineID] = list
+		}
+		if failedMachine[machineID] {
+			continue
+		}
+		i := slices.IndexFunc(list, func(c proto.Session) bool { return c.SessionID == sid })
+		if i < 0 || !eligible(machineID, list[i]) {
+			continue
+		}
+		seen[key] = true
+		out = append(out, build(machineID, cand, list[i]))
+	}
+	return out
+}
+
 // CheckHandoffSessionReason validates a resolved session against handoff target eligibility rules,
 // returning a user-facing rejection message (without the fallback suffix) or "" when valid.
 func CheckHandoffSessionReason(machineID, sessionID, selfSid string, found, deleted, archived, eligible bool) string {
@@ -615,8 +724,18 @@ func HandoffTargetChainText(lang i18n.Lang, isMain bool, rawTitle string) string
 	return i18n.T(lang, "assistant-inbox_chain.handed_conversation_generic")
 }
 
+// MainChatTitle returns the localized canonical display label for the main conversation.
+func MainChatTitle(lang i18n.Lang) string {
+	return textfmt.Clip(textfmt.OneLine(i18n.T(lang, "assistant-conversations.main_chat")), 80)
+}
+
 // HandoffTargetTitle selects and clips the display title for a handoff candidate conversation.
-func HandoffTargetTitle(isTask bool, candTitle, sessionTitle, shownTitle string) string {
+// When isMain is true, it ignores session, shown, and candidate/task titles and returns the clipped
+// mainTitle (falling back to the default localized main-chat label when mainTitle is empty).
+func HandoffTargetTitle(isMain, isTask bool, mainTitle, candTitle, sessionTitle, shownTitle string) string {
+	if isMain {
+		return textfmt.Clip(textfmt.OneLine(cmp.Or(strings.TrimSpace(mainTitle), i18n.T(i18n.Default, "assistant-conversations.main_chat"))), 80)
+	}
 	title := strings.TrimSpace(candTitle)
 	if isTask {
 		title = cmp.Or(sessionTitle, shownTitle, title)
@@ -624,6 +743,201 @@ func HandoffTargetTitle(isTask bool, candTitle, sessionTitle, shownTitle string)
 		title = cmp.Or(title, sessionTitle, shownTitle)
 	}
 	return textfmt.Clip(textfmt.OneLine(title), 80)
+}
+
+// MainHandoffRootRefs collects deduplicated (machine, session) root pairs for the current main
+// conversation, rotated-from main, and former mains. Legacy former entries with an empty MachineID
+// fall back to defaultMachine (cfg.MachineID) rather than mainMachine so moving main to another
+// machine never causes cross-machine false positives. Any non-main session currently acting as an
+// active direction leader (isLeader) is excluded so a promoted former main keeps its leader title.
+func MainHandoffRootRefs(
+	defaultMachine, mainMachine, mainSession string,
+	rotatedMachine, rotatedSession string,
+	former [][2]string,
+	isLeader func(sessionID string) bool,
+) [][2]string {
+	var refs [][2]string
+	add := func(m, sid string) {
+		m, sid = strings.TrimSpace(m), strings.TrimSpace(sid)
+		if m == "" || sid == "" {
+			return
+		}
+		pair := [2]string{m, sid}
+		if !slices.Contains(refs, pair) {
+			refs = append(refs, pair)
+		}
+	}
+	defaultMachine = strings.TrimSpace(defaultMachine)
+	mainMachine, mainSession = strings.TrimSpace(mainMachine), strings.TrimSpace(mainSession)
+	excludedLeader := func(sid string) bool {
+		sid = strings.TrimSpace(sid)
+		return sid != "" && sid != mainSession && isLeader != nil && isLeader(sid)
+	}
+	add(mainMachine, mainSession)
+	if !excludedLeader(rotatedSession) {
+		add(cmp.Or(strings.TrimSpace(rotatedMachine), defaultMachine, mainMachine), rotatedSession)
+	}
+	for _, f := range former {
+		if excludedLeader(f[1]) {
+			continue
+		}
+		add(cmp.Or(strings.TrimSpace(f[0]), defaultMachine, mainMachine), f[1])
+	}
+	return refs
+}
+
+// ReadMainHandoffLogical reads logical conversations when hasRoots is true, falling back to the
+// in-memory cached logical index on read error and reporting whether the fresh read succeeded.
+func ReadMainHandoffLogical(
+	hasRoots bool,
+	read func(useLastGood bool, coalesce ...bool) ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error),
+	cached func() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation),
+) ([]db.LogicalConversation, bool) {
+	if !hasRoots || read == nil {
+		return nil, true
+	}
+	logical, _, err := read(true, true)
+	if err != nil {
+		if cached != nil {
+			logical, _ = cached()
+		}
+		return logical, false
+	}
+	return logical, true
+}
+
+func mainHandoffLogicalSegments(roots [][2]string, logical []db.LogicalConversation, sameMachine func(a, b string) bool) [][4]string {
+	if sameMachine == nil || len(roots) == 0 || len(logical) == 0 {
+		return nil
+	}
+	var segs [][4]string
+	for _, c := range logical {
+		idx := slices.IndexFunc(roots, func(r [2]string) bool { return c.SessionID == r[1] && sameMachine(c.MachineID, r[0]) })
+		if idx < 0 {
+			continue
+		}
+		root := roots[idx]
+		for _, seg := range c.Segments {
+			m, sid := strings.TrimSpace(cmp.Or(seg.MachineID, c.MachineID)), strings.TrimSpace(seg.SessionID)
+			if m == "" || sid == "" {
+				continue
+			}
+			entry := [4]string{root[0], root[1], m, sid}
+			if !slices.Contains(segs, entry) {
+				segs = append(segs, entry)
+			}
+		}
+	}
+	return segs
+}
+
+func mergeMainHandoffRefs(roots [][2]string, segs [][4]string) [][2]string {
+	refs := slices.Clone(roots)
+	for _, seg := range segs {
+		pair := [2]string{seg[2], seg[3]}
+		if !slices.Contains(refs, pair) {
+			refs = append(refs, pair)
+		}
+	}
+	return refs
+}
+
+// MainHandoffRefs collects deduplicated (machine, session) pairs identifying the main conversation:
+// current main, rotated/former main references (excluding active non-main direction leaders), and
+// every segment of their logical conversations.
+func MainHandoffRefs(
+	defaultMachine, mainMachine, mainSession string,
+	rotatedMachine, rotatedSession string,
+	former [][2]string,
+	isLeader func(sessionID string) bool,
+	logical []db.LogicalConversation,
+	sameMachine func(a, b string) bool,
+) [][2]string {
+	roots := MainHandoffRootRefs(defaultMachine, mainMachine, mainSession, rotatedMachine, rotatedSession, former, isLeader)
+	return mergeMainHandoffRefs(roots, mainHandoffLogicalSegments(roots, logical, sameMachine))
+}
+
+// NormalizeHandoffSuggestionTargetTitle heals a persisted handoff suggestion's TargetTitle when it targets
+// a main conversation ref (matched via sameMachine), replacing any stale physical segment auto-title with
+// the localized main conversation label. Non-handoff suggestions, non-main targets, different-machine
+// targets, and already-localized titles return (currentTitle, false).
+func NormalizeHandoffSuggestionTargetTitle(
+	kind, machineID, sessionID, currentTitle string,
+	lang i18n.Lang,
+	mainRefs [][2]string,
+	sameMachine func(a, b string) bool,
+) (title string, changed bool) {
+	if kind != "handoff" || sameMachine == nil {
+		return currentTitle, false
+	}
+	machineID, sessionID = strings.TrimSpace(machineID), strings.TrimSpace(sessionID)
+	if machineID == "" || sessionID == "" {
+		return currentTitle, false
+	}
+	matched := false
+	for _, ref := range mainRefs {
+		if ref[1] == sessionID && sameMachine(machineID, ref[0]) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return currentTitle, false
+	}
+	want := MainChatTitle(lang)
+	if currentTitle == want {
+		return currentTitle, false
+	}
+	return want, true
+}
+
+// MainHandoffTitleState caches the resolved main-conversation handoff targets and locale under inboxBook.mu
+// so stored/live handoff suggestion titles can be healed without performing DB or hub RPCs while locked.
+// Fields remain unexported so application packages do not declare exported data records.
+type MainHandoffTitleState struct {
+	initialized bool
+	refs        [][2]string
+	segs        [][4]string
+	lang        i18n.Lang
+	sameMachine func(a, b string) bool
+}
+
+// Update records the latest main-conversation targets, user locale, and machine comparator, returning
+// true only when initialized for the first time or when the effective target set or locale changed.
+// When logicalOK is false (transient logical-index read error), previously cached segments whose root
+// is still active in roots are preserved rather than silently truncated.
+func (s *MainHandoffTitleState) Update(
+	roots [][2]string,
+	logical []db.LogicalConversation,
+	logicalOK bool,
+	lang i18n.Lang,
+	sameMachine func(a, b string) bool,
+) bool {
+	segs := mainHandoffLogicalSegments(roots, logical, sameMachine)
+	if !logicalOK && len(s.segs) > 0 && len(roots) > 0 && sameMachine != nil {
+		for _, prev := range s.segs {
+			if slices.ContainsFunc(roots, func(r [2]string) bool { return prev[1] == r[1] && sameMachine(prev[0], r[0]) }) &&
+				!slices.Contains(segs, prev) {
+				segs = append(segs, prev)
+			}
+		}
+	}
+	nextRefs := mergeMainHandoffRefs(roots, segs)
+	changed := !s.initialized || s.lang != lang || !slices.Equal(s.refs, nextRefs)
+	s.initialized, s.refs, s.segs, s.lang, s.sameMachine = true, nextRefs, segs, lang, sameMachine
+	return changed
+}
+
+// NormalizeTitle heals *targetTitle in place when the suggestion targets a main conversation ref and reports whether it changed.
+func (s *MainHandoffTitleState) NormalizeTitle(kind, machineID, sessionID string, targetTitle *string) bool {
+	if targetTitle == nil {
+		return false
+	}
+	next, changed := NormalizeHandoffSuggestionTargetTitle(kind, machineID, sessionID, *targetTitle, s.lang, s.refs, s.sameMachine)
+	if changed {
+		*targetTitle = next
+	}
+	return changed
 }
 
 // HandoffTaskSessions extracts deduplicated eligible task conversation IDs (non-agent-leader supervisor, then origin).

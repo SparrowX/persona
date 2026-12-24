@@ -302,7 +302,8 @@ describe("pinned table scrollbar", () => {
     laidOut(table);
     crossing(table, true);
     act(() => vi.advanceTimersByTime(PIN_DELAY));
-    const chatSize = FakeResize.all.find((o) => o.targets.includes(chat));
+    // the bar's own watch on the chat; the tables' one watches it too, for a tall table's header (table-head.test.tsx)
+    const chatSize = FakeResize.all.find((o) => o.targets.includes(chat) && !o.targets.includes(table));
     expect(chatSize).toBeDefined();
     size(table, 1200, 700);
     act(() => chatSize!.report([], chatSize as unknown as ResizeObserver));

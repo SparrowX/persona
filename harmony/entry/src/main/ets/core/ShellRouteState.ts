@@ -360,6 +360,7 @@ export function resolveSettingsLabelKey(page: string): string {
   if (page === 'session_speed') return 'session_speed';
   if (page === 'phone_new_assistant') return 'phone_new_assistant';
   if (page === 'phone_agent_options') return 'agent';
+  if (page === 'phone_agent_templates') return 'native_templates_title';
   if (page === 'phone_language_options') return 'settings_language_options_title';
   if (page === 'ssh') return 'ssh_settings';
   if (page === 'assistant') return 'admin_identity';

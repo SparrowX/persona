@@ -328,6 +328,10 @@ type LaunchResolveReq struct {
 
 	SkipModelDefaults, IgnorePresetPermission, AllowUnlistedMachine, AllowUnlistedExplicitLauncher, AllowManagedAgyReadonly, RequireLauncher, LauncherDefaultEffort, SkipPresenceCheck bool
 	DeferUnhealthyKinds                                                                                                                                                                []string
+	// ExcludeFamilies restricts tier and fallback selection to candidates outside those model families.
+	ExcludeFamilies []string
+	// ExcludeLauncher and ExcludeModel exclude a failed Turn-1 (launcher, model) candidate during automatic failover.
+	ExcludeLauncher, ExcludeModel string
 	// KeepLegacyDefaults preserves launch defaults for dedicated review, repair, and recovery starts.
 	KeepLegacyDefaults bool
 	// RequireCompatibleEffort applies task effort preflight to dispatch entries that don't use tier quota routing.
@@ -348,6 +352,10 @@ func (c *Component) modelStartDefaults(ctx context.Context, skipModel bool) assi
 	if err != nil {
 		return assistantwire.LaunchDefaultsInput{}
 	}
+	return launchDefaults(b, skipModel)
+}
+
+func launchDefaults(b assistantwire.ModelBinding, skipModel bool) assistantwire.LaunchDefaultsInput {
 	launcher, _ := strings.CutPrefix(b.Provider, "launcher.")
 	out := assistantwire.LaunchDefaultsInput{Launcher: launcher, Effort: b.Effort, Capability: b.PermissionMode}
 	if !skipModel && b.Model != "" && proto.ValidModelID(b.Model) {
@@ -991,6 +999,25 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			modelDefs.Model, modelDefs.Effort = resolved.Model, resolved.Effort
 		}
 	}
+	if modelDefs.Launcher != "" && len(req.ExcludeFamilies) > 0 && !explicitSel && !spaceSel && pick == nil {
+		effModel := cmp.Or(modelDefs.Model, c.cachedLauncherDefaultModel(ctx, targetMachine, modelDefs.Launcher))
+		if familyExcluded(CandidateFamily(c.LauncherAgent(ctx, targetMachine, modelDefs.Launcher), effModel), req.ExcludeFamilies) {
+			if cands, cerr := c.LauncherCandidates(WithPoolMachine(ctx, targetMachine), fallbackPurpose); cerr == nil {
+				for _, cand := range cands {
+					candL, isL := strings.CutPrefix(strings.TrimSpace(cand.Provider), "launcher.")
+					if !isL || candL == "" || proto.IsExternalLauncher(candL) {
+						continue
+					}
+					candM := strings.TrimSpace(cand.Model)
+					candEff := cmp.Or(candM, c.cachedLauncherDefaultModel(ctx, targetMachine, candL))
+					if !familyExcluded(CandidateFamily(c.LauncherAgent(ctx, targetMachine, candL), candEff), req.ExcludeFamilies) {
+						modelDefs.Launcher, modelDefs.Model, modelDefs.Effort = candL, candM, strings.TrimSpace(cand.Effort)
+						break
+					}
+				}
+			}
+		}
+	}
 	if effLauncher := cmp.Or(selLauncher, spaceDefs.Launcher, modelDefs.Launcher); proto.IsExternalLauncher(effLauncher) {
 		return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("external-adapter.purpose_unsupported")
 	} else if slices.ContainsFunc(c.StoredLaunchers(ctx), func(sl StoredLauncher) bool {
@@ -1387,6 +1414,14 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 			}
 		}
 	}
+	if len(req.ExcludeFamilies) > 0 {
+		effLauncher := cmp.Or(wire.LegacyLauncher, wire.Runtime)
+		effModel := cmp.Or(wire.EffectiveModel(), c.cachedLauncherDefaultModel(ctx, targetMachine, effLauncher))
+		if family := CandidateFamily(cmp.Or(wire.Agent, wire.Runtime, c.LauncherAgent(ctx, targetMachine, effLauncher)), effModel); familyExcluded(family, req.ExcludeFamilies) {
+			return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("assistant-start.candidate_family_excluded",
+				i18n.Args{"candidate": i18n.Verbatim(cmp.Or(effModel, effLauncher)), "family": i18n.Verbatim(family)})
+		}
+	}
 	return wire, pick, nil
 }
 
@@ -1465,8 +1500,19 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 		}
 	}
 	rolesEnabled := !personStart(ctx) && !req.KeepLegacyDefaults && c.collaborationRolesEnabled(ctx)
+	guest, err := c.visitorLaunchDefaults(ctx, targetMachine, *req, draftIn)
+	if err != nil {
+		return launchSelection{}, err
+	}
 	var modelDefs assistantwire.LaunchDefaultsInput
-	if !rolesEnabled {
+	if guest != nil {
+		modelDefs = *guest
+		// A model alone from the space may belong to a different launcher.
+		// Keep the guest pair together for both placement and launch.
+		if guest.Launcher != "" && !hasLaunchSelection(spaceDefs.Launcher, spaceDefs.Runtime, spaceDefs.Channel) {
+			spaceDefs.Model = ""
+		}
+	} else if !rolesEnabled {
 		modelDefs = c.modelStartDefaults(ctx, req.SkipModelDefaults)
 	} else if req.TaskDispatch && req.EntryPoint == "task_plan" && !req.IgnorePresetPermission {
 		// A role supplies its own engine and model. With no role or space permission
@@ -1476,7 +1522,7 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 	if pinned { // the agent.new default's model and effort are another launcher's
 		modelDefs.Model, modelDefs.Effort = "", ""
 	}
-	if !rolesEnabled && !pinned {
+	if !rolesEnabled && !pinned && guest == nil {
 		// A start that chose nothing itself joins the profile's balanced pool, when it has one (balanced_default_tier.go);
 		// a direction lead's pin comes first.
 		if tier := c.autoBalancedPreset(ctx, *req, draftIn, spaceDefs); tier != "" {
@@ -1500,6 +1546,8 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 	if requestedPreset != "" || useDefaultRole {
 		facts := TierFacts{
 			Machine: targetMachine, Launcher: strings.TrimSpace(draftIn.Launcher), Model: strings.TrimSpace(draftIn.Model), Keep: req.Keep, TaskDispatch: req.TaskDispatch,
+			ExcludeFamilies: req.ExcludeFamilies,
+			excludeLauncher: strings.TrimSpace(req.ExcludeLauncher), excludeModel: strings.TrimSpace(req.ExcludeModel),
 			effectiveDefault: useDefaultRole, legacyLaunch: !rolesEnabled,
 			runtimeOverride: strings.TrimSpace(draftIn.Runtime), channelOverride: strings.TrimSpace(draftIn.Channel),
 			launchRejected: rejected,
@@ -1507,6 +1555,10 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 		if rolesEnabled && (useDefaultRole || req.retryDefaultRole) && !hasLaunchSelection(facts.Launcher, facts.runtimeOverride, facts.channelOverride) {
 			facts.Launcher = strings.TrimSpace(spaceDefs.Launcher)
 			facts.runtimeOverride, facts.channelOverride = strings.TrimSpace(spaceDefs.Runtime), strings.TrimSpace(spaceDefs.Channel)
+			// Constrain an automatic role to the guest binding without dropping the role's read-only policy.
+			if guest != nil && !hasLaunchSelection(facts.Launcher, facts.runtimeOverride, facts.channelOverride) {
+				facts.Launcher, facts.Model = guest.Launcher, guest.Model
+			}
 		}
 		picked, err := c.PickTierCandidate(ctx, draftIn.Preset, facts)
 		if err != nil {
@@ -1523,6 +1575,11 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 				draftIn.Model = picked.ResolvedModel
 			}
 			if !picked.Bypass {
+				// A matching role retains its configured model in Tier. Use the
+				// guest model the candidate check accepted for this launch.
+				if guest != nil && picked.ResolvedModel != "" {
+					picked.Tier.Model = picked.ResolvedModel
+				}
 				pi := launchadapt.BuildPresetInput(assistantwire.PresetMergeInput{
 					Name: picked.Name, Description: picked.description, Launcher: picked.Tier.Launcher, Model: picked.Tier.Model,
 					Effort: picked.Tier.Effort, Speed: picked.Tier.Speed, PermissionMode: picked.Tier.PermissionMode,

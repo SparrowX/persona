@@ -2853,6 +2853,9 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
 
     static let agentHoldFeature = "agent_message_hold"
     static let backgroundTasksBlocker = "background_tasks"
+    /// The `reason`s of a message that goes in by itself, with nothing in doubt: the conversation is still moving to
+    /// another connection, or the message is next in its queue.
+    static let queuedReasons: Set<String> = ["switch_pending", "queued"]
     static let maxBackgroundTasksListed = 3
 
     init(
@@ -2927,7 +2930,7 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
     }
 
     var gaveUp: Bool { state == "failed" }
-    var isQueued: Bool { queued == true && !gaveUp }
+    var isQueued: Bool { (queued == true || reason.map(Self.queuedReasons.contains) == true) && !gaveUp }
     var canRetry: Bool { gaveUp && deleteOnly != true }
 
     /// True when this waiting assistant message is blocked only by running background tasks or monitors (#25101).
@@ -4287,6 +4290,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     /// kind == .notice: a model switch recorded in the transcript (#26534), drawn as "Switched to …" on the next reply
     /// instead of a user `/model` message bubble. Older hubs omit this field.
     var modelSwitch: String? = nil
+    var turnModel: String? = nil
     /// Text belonging to the work summary, including when the node sends it unfolded.
     var narration: Bool? = nil
     /// A generated heartbeat acknowledgement from a DONT_NOTIFY envelope.
@@ -4317,7 +4321,7 @@ nonisolated struct Item: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, seq, ts, role, kind, text, image, queued, from, wake, fold, task, compact, injected, source, outcome, usage, model, botmux
         case withdrawn
-        case modelRefusal = "model_refusal", modelSwitch = "model_switch", narration, codexHeartbeatQuiet = "codex_heartbeat_quiet"
+        case modelRefusal = "model_refusal", modelSwitch = "model_switch", turnModel = "turn_model", narration, codexHeartbeatQuiet = "codex_heartbeat_quiet"
         case sourceFingerprint = "source_fingerprint", textLang = "text_lang"
         case toolUseID = "tool_use_id", toolName = "tool_name", toolInput = "tool_input", isError = "is_error", fullSize = "full_size",
              clientMsgID = "client_msg_id", supervisionUser = "supervision_user"

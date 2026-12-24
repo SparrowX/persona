@@ -219,3 +219,46 @@ The normal durable delivery path waits for idle, so the next `before_agent_start
 can apply the fresh snapshot and policy together. An answer to the current turn's
 own question may resolve that question without changing its role or permissions.
 Ordinary coding Agent steering is unchanged.
+
+### Visitor sessions
+
+With `guest_dm_full_session` enabled, the `pi-web` launcher can host a full
+visitor DM. Visitor Agents can use `pi-web` or the terminal `pi` launcher.
+Both require a node announcing `visitor_isolation_v1` and `visitor_pi_start.v1`.
+The separate narrow guest mode still requires a guest-isolated runtime.
+
+Pi chooses its own session ID. The disk companion prepares the web session
+with `ensure_session`, or the extension reports the ID of the new terminal
+pane. The node records the visitor mark and the manager checks the ID against
+existing sessions and concurrent starts. Only after saving the actual ID and
+binding the full DM's reply target does the manager send the first message.
+This also covers tool discovery on a different live Pi connection.
+A failed prepare releases no input. Descendants cannot reply as the DM.
+
+A request from a command in a visitor's session is that session's, whatever
+session it names. The node tells it by the command's process and its parents
+(`visitorIn` in `server/internal/node/assistant_guest.go`,
+`nodekit/visitor_origin.go`), on its own socket and for a runtime started there.
+A terminal's Pi runs one session. pi-web runs many in one process, so a command
+there cannot be told apart: while pi-web lists a visitor's session, a command
+that does not name that session gets no Persona tools, the owner's commands
+included. Once it lists none, they work again. The node keeps the process a
+visitor's session runs in (`visitor_process`), so this holds while Pi is
+disconnected and after the node restarts. The owner's sessions in pi-web ask
+through Pi's connection, which names them, and keep their tools. So do the
+owner's other sessions, terminals, timers and Agents.
+
+This decides whose request an ordinary command is. It is not a sandbox. Its
+limits:
+
+- A process that no longer has a parent in the visitor's session is not told as
+  theirs.
+- A command left running after pi-web stops listing the visitor's session is
+  treated as the owner's, like any other command there.
+- On Windows the node cannot yet tell which process is calling (#40033), so
+  commands in a visitor's session there are treated as the owner's.
+
+Persona restricts its own tools and omits owner memory, but Pi retains its local
+file and shell permissions: a visitor on a launcher without isolation can act as
+the owner's system user on that computer. Use a computer and working directory
+appropriate for the access you intend to grant.

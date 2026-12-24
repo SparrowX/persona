@@ -58,7 +58,7 @@ import { CloseAgentLauncher } from "./views/shell/overlays/CloseAgentLauncher";
 import { CloseSpaceHost } from "./views/shell/overlays/CloseSpaceHost";
 import { WorktreeActionsHost } from "./views/WorktreeActions";
 import { openWorktreeActions } from "./lib/worktree-actions";
-import { stagedNewAgentLabOn, stagedNewAgentRouteNode } from "./pages/staged-new-agent/StagedNewAgentEntry";
+import { stagedNewAgentRouteNode } from "./pages/staged-new-agent/StagedNewAgentEntry";
 import { selectWorkspace } from "./lib/workspace-selection";
 import { locateInSidebar, onSidebarLocate, setWorkspaceTree, sidebarLocateTarget } from "./lib/sidebar-api";
 import type { WorkspaceTarget } from "./lib/workspace-target";
@@ -72,6 +72,7 @@ import { useSidebarTransition, type MacContourDriver, type SidebarMode, preloadS
 import { MacBayTools, MacMainContour } from "./views/shell/overlays/MacChrome";
 import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
 import { Sidebar, SidebarRail } from "./views/shell/navigation/Sidebar";
+import { startConversationWaitObserver } from "./views/use-conversation-subtask-status";
 import { ShellLive } from "./core/ShellSlots";
 import { IncomingCallHost } from "./views/shell/overlays/IncomingCallHost";
 import { NodePrompt } from "./views/shell/overlays/NodePrompt";
@@ -329,6 +330,7 @@ export function App() {
 
   useEffect(() => {
     if (!authed || isArtifactSignIn || isFileOpen) return;
+    startConversationWaitObserver();
     connect();
     // the managers' roster from the start (docs/assistant/managers.md "Clients"): what goes by the default waits for it
     watchRoster();
@@ -581,7 +583,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
   const [drawer, setDrawer] = useState(false);
   const openAgentLauncher = useCallback((p: NewAgentPreset | null = null) => {
     setPreset(p);
-    if (stagedNewAgentLabOn() && !p?.workSession) {
+    if (!p?.workSession) {
       setDrawer(false);
       setStagedRev((n) => n + 1);
       navigate({ name: "agent-new" });

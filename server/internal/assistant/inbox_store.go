@@ -83,6 +83,7 @@ func (s *Service) inboxUp(w http.ResponseWriter, r *http.Request) bool {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, err)
 		return false
 	}
+	s.syncInboxMainHandoff(r.Context())
 	return true
 }
 
@@ -94,6 +95,7 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 	}
 	st := s.inboxDB()
 	if st == nil {
+		s.refreshInboxMainHandoff(ctx)
 		return true
 	}
 	now := time.Now()
@@ -114,6 +116,7 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 	}
 	cfg := s.inboxConfig(ctx)
 	b.knowExtensions(cfg.Extensions)
+	s.refreshInboxMainHandoff(ctx)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.larkAccount = cfg.LarkAccount
@@ -131,6 +134,7 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 // pass for it, and what rows from before arrivals and chains lack.
 func (b *inboxBook) stored(it *InboxItem) {
 	b.larkRequestAccount(it)
+	b.normalizeMainHandoffLocked(it)
 	// Normalize historical reservations in memory only. No startup writes, stops or work.
 	if a := it.Agent; !it.open() && a != nil && (a.State == AgentRunning || a.State == AgentQueued || it.Handling != nil && (it.Handling.State == HandlingLooking || it.Handling.State == HandlingAgent)) {
 		it.retireTurn(false)

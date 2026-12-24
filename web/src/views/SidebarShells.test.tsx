@@ -206,6 +206,14 @@ describe("Sidebar unified active shell tabs", () => {
     expect(host.querySelector('a[data-shell-row="term:mac/pane:w2:p1"]')).toBeTruthy();
   });
 
+  it("lists only the Agents, no plain shells, with Agents set to running now (#16898)", async () => {
+    setSidebarTerminals(true);
+    localStorage.setItem("persona.look.agents", "active");
+    await mountSidebar();
+    expect(host.querySelector('a[href*="/t/mac/w1/w1%3At1"]')).toBeTruthy();
+    expect(host.querySelector("a[data-shell-row]")).toBeNull();
+  });
+
   it("keeps the selected quick filter in place when the last working Agent finishes", async () => {
     localStorage.setItem("persona.agentFilter", "terminal");
     await mountSidebar();

@@ -114,6 +114,14 @@ environment variable with the reference its value comes from (`{"GITHUB_TOKEN": 
   sign-in, #24268); it has no resident node (install Persona Link there, or on a Mac the hub reaches over ssh run
   `scripts/deploy/node-launchd.sh install`, then reconnect it); or its resident node is older (update it). Browser and app
   fills answer the same way, and `machines_list` gives each computer `secret_fill`: `true`, or `false` with that reason.
+  For the manager's own computer (`kind` `local`) no Persona Link is involved, so the refusal and the reason differ:
+  - `no_resident_node_install_local_node`: no resident node. Run `personad manager node install --builtin` there for the
+    hub's built-in manager, or `personad manager node install --dir <directory>` for a manager with its own directory
+    ([managers.md](../assistant/managers.md) "Commands"). Pairing the computer with Persona Link as well is not needed; it
+    would list the computer twice.
+  - `resident_node_not_reached_yet`: the connection moves to the resident node by itself; `personad manager node status` says
+    whether it runs.
+  - `resident_node_older_than_secret_fill`: update the resident node.
 - **A one-time ticket**: the node keeps the values in memory for at most 2 minutes under a random ticket; the start carries
   only the ticket (`session.start`'s `secret_ticket`, [protocol.md](../protocol/protocol.md) "hub ↔ node"). The first start
   that names it takes it (another is refused with `secret_env_gone`), only that start's fetch gets the values, and the first
@@ -508,7 +516,7 @@ Persona enforces defense in depth across every Agent and Assistant session it st
 the `personad` node process itself, `pluginHost` extension processes (`onepassword node`), and user-opened terminals
 completely untouched:
 
-1. **Process environment layer (`server/internal/node/op_guard.go`)**: Persona injects
+1. **Process environment layer (`server/internal/node/secgate/op_guard.go`)**: Persona injects
    `OP_BIOMETRIC_UNLOCK_ENABLED=false` and `OP_CONFIG_DIR=<nodeDir>/op-guard/config` (a Persona-managed empty
    directory) into every Persona-started Agent and Assistant session environment (start tabs, `agentCommand`,
    `codex-start`, `tab-start`, `personad launch`, Codex app-server daemon starts, runtime bridges (Antigravity,
@@ -521,6 +529,38 @@ completely untouched:
    non-prompting channels below.
 3. **Claude Code PreToolUse hook (`server/internal/node/op_gate.go`)**: Retained on macOS as an immediate pre-execution
    check for Claude Code Bash calls, aligned with the same tool names.
+
+### Turning the guard off on a computer
+
+The guard is **on by default** on every computer, and it is the right setting for one nobody watches. On a computer
+where the owner sits at the desk and wants an Agent to run `op` and approve the 1Password prompt themselves, it can be
+turned off for that computer only (#25340):
+
+- **Where**: `PUT /api/v1/machines/{mid}/op-guard` with `{"on": false}` (`GET` reads `{"on"}`; full credentials only),
+  or ask the assistant: `persona_settings` key `agents.op_guard`, value `{"machine": "<machine id>", "on": false}`, which
+  shows a card on the phone and changes nothing until it is approved.
+- **Kept** per computer in the hub's settings table (`op_guard/<machine id>`, on when unset) and sent to the node in
+  `node.configure {"op_guard"}` when it connects and at once when it changes. The node keeps the choice as the file
+  `<nodeDir>/op-guard/allow` (it writes and removes it; the hub sends the switch again on every connection), so a node
+  restart keeps it until the hub says otherwise. A node or hub older than #25340 keeps the guard on.
+- **Off** means, for the sessions Persona starts on that computer: no `OP_BIOMETRIC_UNLOCK_ENABLED` or `OP_CONFIG_DIR`
+  in their environment, no shim on their `PATH`, and the PreToolUse hook lets `op` through. 1Password then asks for
+  approval on the computer as it does for any other process chain.
+- **When it applies**: sessions started after the change get the new environment. The hook follows at once. A session
+  started while the guard was on keeps the shim on its `PATH` and the variables in its environment, but the shim reads
+  the switch on each call: off, it removes the guard's two variables (a user's own `OP_CONFIG_DIR` stays) and runs the
+  real `op`. Only an `op` called there by absolute path still carries the guard's variables until the session restarts.
+  Turning the guard back on applies the same way.
+- **Platforms**: macOS has all three layers and Linux the environment and the shim. Windows has none, so there is
+  nothing to turn off. `persona_settings` says for each Windows and Linux computer what is missing there, and refuses
+  a change for a Windows computer.
+- **Not a sandbox**: the node's marker is a file of the same user as the Agent's session. The guard stops ordinary `op`
+  calls, not a process that sets out to disarm it.
+- **Unchanged either way**: the `personad` node process, `pluginHost` extension processes and the user's own terminals
+  never get the guard, and the Lark inbox's read-only shortcut never treats `op` as read-only.
+- **Risk**: with the guard off, an Agent that runs `op` while nobody is at the computer waits on a 1Password dialog
+  until it expires (#17679), and an approved `op` session can read every item the account can. Turn it off only on a
+  computer where someone answers those prompts.
 
 ### Non-prompting read-only metadata for Agents
 

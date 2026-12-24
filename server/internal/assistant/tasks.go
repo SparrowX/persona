@@ -85,7 +85,8 @@ type PlanTask struct {
 	schedulerForceAudited bool
 	startPlanCreatedAt    time.Time
 	startAllowOverlap     bool
-	noRecommendation      bool // a resumed session cannot move to another computer
+	handedOver            func(Todo) bool // of its Agent's link (todoAgentLinkMode): only for a to-do the owner hands on by hand (#39784)
+	noRecommendation      bool            // a resumed session cannot move to another computer
 	// prepareSpaceFirst marks an ordinary Space task bound to another computer before its managed workspace is made.
 	prepareSpaceFirst bool
 	shareDelegation   *devicewire.ShareDelegationRequest
@@ -121,15 +122,16 @@ type PlanTask struct {
 	ProposalDigest     string                 `json:"proposal_digest,omitempty"`
 	WorkspaceError     *taskworkspace.Problem `json:"workspace_error,omitempty"`
 	backendRequest     *taskworkspace.Request
-	WorkspaceInferred  bool   `json:"workspace_inferred,omitempty"`
-	Launcher           string `json:"launcher,omitempty"`
-	Runtime            string `json:"runtime,omitempty"`
-	Channel            string `json:"channel,omitempty"`
-	Model              string `json:"model,omitempty"`
-	Effort             string `json:"effort,omitempty"`
-	Speed              string `json:"speed,omitempty"`
-	Capability         string `json:"capability,omitempty"`
-	Tier               string `json:"tier,omitempty"`
+	WorkspaceInferred  bool     `json:"workspace_inferred,omitempty"`
+	Launcher           string   `json:"launcher,omitempty"`
+	Runtime            string   `json:"runtime,omitempty"`
+	Channel            string   `json:"channel,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	Effort             string   `json:"effort,omitempty"`
+	Speed              string   `json:"speed,omitempty"`
+	Capability         string   `json:"capability,omitempty"`
+	Tier               string   `json:"tier,omitempty"`
+	ExcludeFamilies    []string `json:"exclude_families,omitempty"`
 	// Resolved holds the canonical launch.ResolvedLaunch snapshot computed at plan/preview time and reused at start.
 	Resolved *assistantwire.ResolvedLaunchWire `json:"resolved,omitempty"`
 	// Pool names an execution pool (internal/modules/execution-pools) that resolves the target machine and execution spec.
@@ -218,7 +220,8 @@ type PlanTask struct {
 	ScheduleBasis string `json:"schedule_basis,omitempty"`
 	// Reroute is set once a flexible task has been moved to another machine; nil while it runs where it was asked.
 	// Repeated moves keep the original FromMachine and refresh ToMachine and Reason (#2271).
-	Reroute *PlanReroute `json:"reroute,omitempty"`
+	Reroute       *PlanReroute                     `json:"reroute,omitempty"`
+	Turn1Failover *assistantwire.PlanTurn1Failover `json:"turn1_failover,omitempty"`
 	// DoneWhen: what done means, criteria the supervisor checks before it accepts the work. ExpectMinutes is an optional
 	// override of the hub-selected estimate; EstimateSource records which automatic estimate the brief owns (#11685).
 	DoneWhen       []string `json:"done_when,omitempty"`
@@ -362,7 +365,9 @@ type PlanTask struct {
 	spawnedSubagent    bool
 	budgetChildCharged bool
 	// freshRerun is set only by the owner handoff route after resolving the task's original request.
-	freshRerun bool
+	freshRerun        bool
+	turn1SkipLauncher string
+	turn1SkipModel    string
 	// handoffLauncherSwitch marks a continuation whose launcher or agent kind changed (not only machine);
 	// cross-launcher / cross-provider switches always require explicit owner confirmation on the plan card.
 	handoffLauncherSwitch bool
@@ -989,6 +994,7 @@ func (s *Service) appendFeedItem(ctx context.Context, id string, once bool, conv
 			return FeedItem{}, false, err
 		}
 	}
+	s.fleet.told.Wrote(toldHost{s}, kind, ref, conversation)
 	s.broadcastFeedItem(ctx, conversation, s.presentFeedItem(ctx, it, nil))
 	if kind == feedReceipt {
 		s.interruptsSoon() // a task went on after being cut off (interruptions.go)

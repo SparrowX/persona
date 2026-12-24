@@ -55,6 +55,7 @@ func (a *recordingAPI) routes() {
 	a.mux.HandleFunc("GET "+root+"/{id}/live", a.handleLiveGet)
 	a.mux.HandleFunc("POST "+root+"/{id}/ask", a.handleAsk)
 	a.mux.HandleFunc("PUT "+root+"/{id}/private", a.handlePrivate)
+	a.mux.HandleFunc("PUT "+root+"/{id}/explainer", a.handleExplainerPut)
 	a.mux.HandleFunc("POST "+root+"/{id}/just-me", a.handleJustMe)
 	a.mux.HandleFunc("POST "+root+"/{id}/followup", a.handleFollowup)
 	a.mux.HandleFunc("POST "+root+"/{id}/handoff", a.handleHandoff)
@@ -88,6 +89,7 @@ type recordingUploadWire struct {
 	Room             json.RawMessage              `json:"room,omitempty"`
 	Transcription    json.RawMessage              `json:"transcription,omitempty"`
 	Timeline         json.RawMessage              `json:"timeline,omitempty"`
+	Explainer        json.RawMessage              `json:"explainer,omitempty"`
 	Day              string                       `json:"day,omitempty"`
 	TZ               string                       `json:"tz,omitempty"`
 	Part             int                          `json:"part,omitempty"`
@@ -174,13 +176,17 @@ func (a *recordingAPI) handlePut(w http.ResponseWriter, r *http.Request) {
 			_ = writer.MergeTranscriptionTimeline(r.Context(), r.PathValue("id"), &tl)
 		}
 	}
+	a.applyInitialExplainer(r.Context(), r.PathValue("id"), in.Explainer)
 	if out.MinutesDue || out.TitleDue || out.DayRecapDue {
 		if a.app.background != nil {
 			a.app.background.wakeUp()
 		}
 	}
 	if out.Complete {
+		a.app.stopExplainer(r.PathValue("id"))
 		a.app.kickFinal(r.Context(), r.PathValue("id"))
+	} else if len(in.Segments) > 0 {
+		a.app.onLiveLines(r.PathValue("id"))
 	}
 	if out.Room {
 		a.app.queuePhotoForward(r.PathValue("id"))
@@ -714,26 +720,32 @@ func viewAsk(a docwriter.LiveAsk) askView {
 }
 
 type liveResponse struct {
-	Next             int                          `json:"next"`
-	Attendance       string                       `json:"attendance"`
-	AttendingSession *attendeeView                `json:"attending_session,omitempty"`
-	Fed              int                          `json:"fed"`
-	Problem          string                       `json:"problem,omitempty"`
-	Asks             *[]askView                   `json:"asks,omitempty"`
-	Private          *bool                        `json:"private,omitempty"`
-	Room             *docwriter.RoomView          `json:"room,omitempty"`
-	Followup         *docwriter.FollowupView      `json:"followup,omitempty"`
-	Revs             map[string]int64             `json:"revs,omitempty"`
-	Lines            *[]liveLine                  `json:"lines,omitempty"`
-	More             bool                         `json:"more,omitempty"`
-	Topics           *[]docwriter.LiveTopic       `json:"topics,omitempty"`
-	TopicsAt         *time.Time                   `json:"topics_at,omitempty"`
-	Highlights       *[]docwriter.LiveHighlight   `json:"highlights,omitempty"`
-	HighlightsAt     *time.Time                   `json:"highlights_at,omitempty"`
-	Transcription    *docwriter.TranscriptionView `json:"transcription,omitempty"`
-	Interim          *interimView                 `json:"interim,omitempty"`
-	CanSpeak         bool                         `json:"can_speak,omitempty"`
-	SpeakUnavailable string                       `json:"speak_unavailable,omitempty"`
+	Next              int                          `json:"next"`
+	Attendance        string                       `json:"attendance"`
+	AttendingSession  *attendeeView                `json:"attending_session,omitempty"`
+	Fed               int                          `json:"fed"`
+	Problem           string                       `json:"problem,omitempty"`
+	Asks              *[]askView                   `json:"asks,omitempty"`
+	Private           *bool                        `json:"private,omitempty"`
+	Room              *docwriter.RoomView          `json:"room,omitempty"`
+	Followup          *docwriter.FollowupView      `json:"followup,omitempty"`
+	Revs              map[string]int64             `json:"revs,omitempty"`
+	Lines             *[]liveLine                  `json:"lines,omitempty"`
+	More              bool                         `json:"more,omitempty"`
+	Topics            *[]docwriter.LiveTopic       `json:"topics,omitempty"`
+	TopicsAt          *time.Time                   `json:"topics_at,omitempty"`
+	Highlights        *[]docwriter.LiveHighlight   `json:"highlights,omitempty"`
+	HighlightsAt      *time.Time                   `json:"highlights_at,omitempty"`
+	Transcription     *docwriter.TranscriptionView `json:"transcription,omitempty"`
+	Interim           *interimView                 `json:"interim,omitempty"`
+	CanSpeak          bool                         `json:"can_speak,omitempty"`
+	SpeakUnavailable  string                       `json:"speak_unavailable,omitempty"`
+	Explainer         *explainerView               `json:"explainer,omitempty"`
+	Explanations      *[]docwriter.LiveExplanation `json:"explanations,omitempty"`
+	ExplanationsAt    *time.Time                   `json:"explanations_at,omitempty"`
+	PrivateAsks       *[]docwriter.PrivateAsk      `json:"private_asks,omitempty"`
+	PrivateAskEnabled *bool                        `json:"private_ask_enabled,omitempty"`
+	PrivateAskMode    string                       `json:"private_ask_mode,omitempty"`
 }
 
 // buildLiveResponse mirrors the legacy liveView for one read model.
@@ -782,6 +794,32 @@ func (a *recordingAPI) buildLiveResponse(ctx context.Context, id string, lc *doc
 		if !lc.Live.HighlightsAt.IsZero() {
 			at := lc.Live.HighlightsAt
 			out.HighlightsAt = &at
+		}
+		snap, policyErr := a.app.readCompanionPolicy(ctx, id)
+		if policyErr == nil && snap.LiveExplainerSupported {
+			expView := resolveExplainerView(lc.Live.Explainer, snap)
+			out.Explainer = &expView
+		} else {
+			delete(out.Revs, "explainer")
+		}
+		explanations := lc.Live.Explanations
+		if explanations == nil {
+			explanations = []docwriter.LiveExplanation{}
+		}
+		out.Explanations = &explanations
+		if !lc.Live.ExplanationsAt.IsZero() {
+			at := lc.Live.ExplanationsAt
+			out.ExplanationsAt = &at
+		}
+		privateAsks := lc.Live.PrivateAsks
+		if privateAsks == nil {
+			privateAsks = []docwriter.PrivateAsk{}
+		}
+		out.PrivateAsks = &privateAsks
+		if policyErr == nil {
+			paEnabled := privateAskEnabledFromPolicy(snap)
+			out.PrivateAskEnabled = &paEnabled
+			out.PrivateAskMode = privateAskModeFromPolicy(snap)
 		}
 		if lc.Transcription != nil && lc.Transcription.Mode == "hub" && a.app.capture != nil {
 			if in := a.app.capture.Interim(id); in != nil && time.Since(in.At) <= 10*time.Second {
@@ -912,6 +950,27 @@ func filterLiveResponse(view liveResponse, parts []string) map[string]any {
 			if view.Interim != nil {
 				out[p] = view.Interim
 			}
+		case "explainer":
+			if view.Explainer != nil {
+				out[p] = view.Explainer
+			}
+		case "explanations":
+			if view.Explanations != nil {
+				out[p] = *view.Explanations
+			}
+			if view.ExplanationsAt != nil {
+				out["explanations_at"] = view.ExplanationsAt
+			}
+		case "private_asks":
+			if view.PrivateAsks != nil {
+				out[p] = *view.PrivateAsks
+			}
+			if view.PrivateAskEnabled != nil {
+				out["private_ask_enabled"] = *view.PrivateAskEnabled
+			}
+			if view.PrivateAskMode != "" {
+				out["private_ask_mode"] = view.PrivateAskMode
+			}
 		default:
 			continue
 		}
@@ -1007,6 +1066,7 @@ func (a *recordingAPI) handleLiveAppend(w http.ResponseWriter, r *http.Request) 
 	}
 	// Publish the projection only after the durable Aux CAS write succeeded.
 	a.app.publishLiveEvent(id, []string{"lines"}, map[string]int64{"lines": int64(len(l.Segments))})
+	a.app.onLiveLines(id)
 	lc, err := store.ReadLiveContext(r.Context(), id)
 	if err != nil {
 		writeMeetingRouteError(w, err)
@@ -1038,6 +1098,7 @@ func (a *recordingAPI) handleLiveGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.settleStaleAsks(r.Context(), id, &lc.Live)
+	a.settleStalePrivateAsks(r.Context(), id, &lc.Live)
 	asks := make([]askView, 0, len(lc.Live.Asks))
 	for _, ask := range lc.Live.Asks {
 		if ask.Captions && ask.State != "answered" {

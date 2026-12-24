@@ -3,7 +3,7 @@ import { type SignOutDiagnostics, type SignOutReason, storedCredentials, storeCr
 
 import { MANAGER_HEADER, defaultManager, managerHeaderFor, shownManager } from "./manager-choice";
 import { BASE } from "./base";
-import { edgeAuthStatus, hubAuthRejected, hubRequestId, intercepted, reloadForSignIn, responseContentType } from "./edge-auth";
+import { EDGE_AUTH_ERROR_CODE, edgeAuthStatus, hubAuthRejected, hubRequestId, intercepted, reloadForSignIn, responseContentType } from "./edge-auth";
 import { requestCrumb } from "./error-hook";
 import { currentLanguage, t } from "../i18n";
 import { HubUnreachableError, isNetworkFailure, isProgramError } from "./network-failure";
@@ -12,6 +12,7 @@ import { clearFeedCache } from "./feed-cache";
 import { credentialEpoch, renewCredentialEpoch } from "./credential-epoch";
 import { clientInstance } from "./device-id";
 import { CLIENT_FEATURES, CLIENT_HEADERS, READ_TIMEOUT_MS, setClientHeaders } from "./early-contract";
+import { settleSidebarConversationTreeMigration } from "./sidebar-conversation-tree";
 import { thumbEpoch } from "./thumb-epoch";
 
 export { CLIENT_FEATURES, CLIENT_PLATFORM, CLIENT_PROTOCOL, CLIENT_VERSION, MIN_HUB_PROTOCOL, READ_TIMEOUT_MS } from "./early-contract";
@@ -236,6 +237,7 @@ export function getToken(): string {
 }
 
 export function setToken(token: string, tokenId?: string, reason?: SignOutReason, diagnostics?: SignOutDiagnostics) {
+  if (token) settleSidebarConversationTreeMigration();
   if (token !== getToken() || !token) clearFeedCache();
   if (!token) clearTemporaryViewToken();
   storeCredentials(token, tokenId, undefined, reason, diagnostics);
@@ -244,6 +246,7 @@ export function setToken(token: string, tokenId?: string, reason?: SignOutReason
 
 /** A successful sign-in is a new owner even if the hub returned the same token. */
 export function setPairedToken(token: string, tokenId?: string) {
+  if (token) settleSidebarConversationTreeMigration();
   credentialOwner();
   clearTemporaryViewToken();
   storeCredentials(token, tokenId);
@@ -652,10 +655,20 @@ function authMatches(owner: string | undefined, token: string | undefined, allow
   return owner === credentialOwner() && (token === undefined || token === getToken());
 }
 
+/** True when an upstream sign-in layer intercepted the request before it reached the hub. */
+export function isEdgeAuthError(e: unknown): e is ApiError {
+  return e instanceof ApiError && e.code === EDGE_AUTH_ERROR_CODE;
+}
+
 function throwIntercepted(method: string, path: string, res: Response, owner: string | undefined, token: string | undefined, isAuthContextCurrent?: () => boolean): never {
   requestCrumb(method, path, res.status);
-  if (authMatches(owner, token, true, isAuthContextCurrent)) reloadForSignIn();
-  throw new ApiError(res.status || 401, t("lib-api.hub_no_response"), {}, false);
+  const reloading = authMatches(owner, token, true, isAuthContextCurrent) ? reloadForSignIn() : false;
+  throw new ApiError(
+    res.status || 401,
+    t("lib-api.edge_auth_expired"),
+    { code: EDGE_AUTH_ERROR_CODE, ...(reloading ? { reloading: true } : {}) },
+    false,
+  );
 }
 
 function parseResponseBody(text: string): { data: Record<string, unknown>; isJson: boolean } {
@@ -714,7 +727,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
         }
         const { text, readFailed } = await bodyText(res);
         const { data, isJson } = parseResponseBody(text);
-        if (!notModified && !allowHtmlResponse && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
+        if (!notModified && !allowHtmlResponse && !readFailed && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
           throwIntercepted(method, path, res, owner, init.token);
         }
         if (!res.ok && !notModified) {
@@ -768,7 +781,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   }
   const { text, readFailed } = await bodyText(res);
   const { data, isJson } = parseResponseBody(text);
-  if (!notModified && !allowHtmlResponse && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
+  if (!notModified && !allowHtmlResponse && !readFailed && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
     throwIntercepted(method, path, res, owner, init.token, isAuthContextCurrent);
   }
   if (!res.ok && !notModified) {
@@ -844,6 +857,7 @@ export function isTransient(e: unknown): boolean {
 /** A coded business refusal is an answer, not evidence of a hub outage. `delivered: none` marks a plainly offline
  * computer where nothing went out. Original fields stay on ApiError for diagnostics, never interpolated here. */
 function businessFailureText(e: ApiError): string | undefined {
+  if (e.code === EDGE_AUTH_ERROR_CODE) return t("lib-api.edge_auth_expired");
   if (e.code === "kb_disabled") return t("lib-api.knowledge_disabled");
   if (e.code === "kb_unavailable") return t("lib-api.knowledge_unavailable");
   if (e.code === "kb_read_only") return t("lib-api.knowledge_read_only");

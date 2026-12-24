@@ -7,6 +7,7 @@
 // three pinned, two shown); the complete list the block reads comes first.
 import { useMemo } from "react";
 import { t } from "../../i18n";
+import { sessionRowKey } from "../../lib/child-sessions";
 import { activityOf, sessionTitle, shortTime } from "../../lib/format";
 import { agentKey, pinnedSessions } from "../../lib/pins";
 import { navigate, useRoute } from "../../lib/router";
@@ -42,7 +43,7 @@ export default function PinnedQuickChip({ onNavigate, sessions: complete, classN
     current: rowKey(s) === activeKey,
     onSelect: () => {
       // the list stays where the reader left it: no jump up to the Pinned group
-      holdSidebarScroll(`s:${agentKey(s)}`);
+      holdSidebarScroll(sessionRowKey(s.machine_id, s.session_id));
       navigate({ name: "session", mid: s.machine_id, sid: s.session_id });
       onNavigate?.();
     },

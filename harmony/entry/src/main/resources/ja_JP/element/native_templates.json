@@ -1,0 +1,188 @@
+{
+  "string": [
+    {
+      "name": "native_templates_title",
+      "value": "テンプレート"
+    },
+    {
+      "name": "native_template_default_title",
+      "value": "デフォルト"
+    },
+    {
+      "name": "native_template_default_detail",
+      "value": "Persona を標準の表示に戻し、ネイティブ Agent コンソールの設定をすべて復元します。"
+    },
+    {
+      "name": "native_template_builtin_section",
+      "value": "組み込み"
+    },
+    {
+      "name": "native_template_in_use",
+      "value": "使用中"
+    },
+    {
+      "name": "native_template_input_placeholder",
+      "value": "リンクまたは JSON"
+    },
+    {
+      "name": "native_template_preview_action",
+      "value": "プレビュー"
+    },
+    {
+      "name": "native_template_apply_action",
+      "value": "適用"
+    },
+    {
+      "name": "native_template_footer_hint",
+      "value": "プレビューして適用するまで、この端末の表示は変更されません。外部会話は独立したタブではなく Agents に含まれます。"
+    },
+    {
+      "name": "native_template_import_review_notice",
+      "value": "このテンプレートはインポートされたものです。適用前にすべての変更内容を確認してください。"
+    },
+    {
+      "name": "native_template_status_will_change",
+      "value": "変更されます"
+    },
+    {
+      "name": "native_template_status_not_applied",
+      "value": "適用されません"
+    },
+    {
+      "name": "native_template_already_set_one",
+      "value": "1 件の項目はすでに設定済みです。"
+    },
+    {
+      "name": "native_template_already_set_other",
+      "value": "{count} 件の項目はすでに設定済みです。"
+    },
+    {
+      "name": "native_template_no_changes",
+      "value": "このテンプレートによる変更はありません。"
+    },
+    {
+      "name": "native_template_applied_toast",
+      "value": "テンプレートを適用しました"
+    },
+    {
+      "name": "native_template_apply_unsupported",
+      "value": "この端末では、シンプルメインチャット・アクティブな Agents・短縮設定を備えた Agent コンソールテンプレートのみ適用できます。元に戻すには「デフォルト」を使用してください。"
+    },
+    {
+      "name": "native_template_item_console",
+      "value": "Agent コンソール"
+    },
+    {
+      "name": "native_template_state_on",
+      "value": "オン"
+    },
+    {
+      "name": "native_template_state_off",
+      "value": "オフ"
+    },
+    {
+      "name": "native_template_note_console",
+      "value": "メインチャット、Agents、設定。実行中および外部の会話は Agents にまとまります。"
+    },
+    {
+      "name": "native_template_value_everything",
+      "value": "すべて"
+    },
+    {
+      "name": "native_template_value_plain_chat",
+      "value": "質問、返信、対応が必要な作業"
+    },
+    {
+      "name": "native_template_value_active_agents",
+      "value": "コンピュータ別の実行中 Agent"
+    },
+    {
+      "name": "native_template_value_every_category",
+      "value": "すべてのカテゴリ"
+    },
+    {
+      "name": "native_template_value_short_settings",
+      "value": "よく使うカテゴリとその他の設定"
+    },
+    {
+      "name": "native_template_item_hub_navigation",
+      "value": "Hub ナビゲーション"
+    },
+    {
+      "name": "native_template_note_hub_navigation",
+      "value": "HarmonyOS では Hub サイドバー配置を適用せず、3 つのネイティブタブを使用します。"
+    },
+    {
+      "name": "native_template_item_extensions",
+      "value": "拡張機能"
+    },
+    {
+      "name": "native_template_note_extensions",
+      "value": "拡張機能の変更は Web またはこの端末の「設定 › 連携」から適用してください。"
+    },
+    {
+      "name": "native_template_item_assistant_settings",
+      "value": "アシスタント設定"
+    },
+    {
+      "name": "native_template_note_assistant_settings",
+      "value": "この HarmonyOS プレビューではサーバー設定は変更されません。"
+    },
+    {
+      "name": "native_template_err_empty",
+      "value": "テンプレートのリンクまたは JSON を貼り付けてください。"
+    },
+    {
+      "name": "native_template_err_too_large",
+      "value": "テンプレートが大きすぎます。"
+    },
+    {
+      "name": "native_template_err_invalid_json",
+      "value": "テンプレートが有効な JSON ではありません。"
+    },
+    {
+      "name": "native_template_err_unreadable_link",
+      "value": "リンクに読み取り可能なテンプレートが含まれていません。"
+    },
+    {
+      "name": "native_template_err_not_object",
+      "value": "テンプレートは JSON オブジェクトである必要があります。"
+    },
+    {
+      "name": "native_template_err_version",
+      "value": "このテンプレートバージョンには対応していません。"
+    },
+    {
+      "name": "native_template_err_id",
+      "value": "テンプレート ID には小文字の英字・数字・ハイフンのみ使用できます。"
+    },
+    {
+      "name": "native_template_err_name",
+      "value": "テンプレートには名前が必要です。"
+    },
+    {
+      "name": "native_template_err_unknown_part",
+      "value": "不明なテンプレート項目: {part}"
+    },
+    {
+      "name": "native_template_err_browser",
+      "value": "無効なブラウザ設定: {part}"
+    },
+    {
+      "name": "agent_console_running",
+      "value": "実行中"
+    },
+    {
+      "name": "agent_console_external",
+      "value": "外部"
+    },
+    {
+      "name": "agent_console_more_settings",
+      "value": "その他の設定"
+    },
+    {
+      "name": "agent_console_common_settings",
+      "value": "よく使う設定"
+    }
+  ]
+}

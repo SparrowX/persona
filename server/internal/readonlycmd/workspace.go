@@ -29,12 +29,17 @@ func SafeWorkspaceWrite(raw json.RawMessage, cwd string) bool {
 // WorkspaceRead runs on the executing computer: every path the inspection
 // names, loop operands included, must stay in cwd once links resolve.
 func WorkspaceRead(raw json.RawMessage, cwd string) bool {
+	return WorkspaceReadWithExternal(raw, cwd, nil)
+}
+
+// WorkspaceReadWithExternal also proves configured commands whose arguments need no local workspace paths.
+func WorkspaceReadWithExternal(raw json.RawMessage, cwd string, external ExternalClassifier) bool {
 	physical, ok := localScope(cwd)
 	if !ok {
 		return false
 	}
 	physical.strictWorkspace = true
-	return physical.evaluatePaths(raw, physical.root, nil, func(file string) bool { return workspaceFile(file, cwd) }).Allowed
+	return physical.evaluatePaths(raw, physical.root, external, func(file string) bool { return workspaceFile(file, cwd) }).Allowed
 }
 
 func outputQuery(raw json.RawMessage) ([]string, string, bool) {

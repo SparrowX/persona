@@ -457,11 +457,13 @@ var ErrTranscriptExpired = errors.New("the transcript expired; only the minutes 
 var ErrRecordingIncomplete = errors.New("the transcript is not complete yet")
 
 // The model purposes of the meeting recordings' calls (docs/assistant/model-config.md): the minutes job, a question
-// asked during a meeting, an attended meeting's room conversation.
+// asked during a meeting, an attended meeting's room conversation, real-time auto-explanations, and direct private Q&A.
 const (
-	PurposeMeetingMinutes = "meeting.minutes"
-	PurposeMeetingAnswer  = "meeting.answer"
-	PurposeMeetingRoom    = "meeting.room"
+	PurposeMeetingMinutes    = "meeting.minutes"
+	PurposeMeetingAnswer     = "meeting.answer"
+	PurposeMeetingRoom       = "meeting.room"
+	PurposeMeetingExplainer  = "meeting.explainer"
+	PurposeMeetingPrivateAsk = "meeting.private_ask"
 	// PurposeMeetingTitle is the live title's: Information processing's, as chat titles are.
 	PurposeMeetingTitle = "meeting.title"
 )

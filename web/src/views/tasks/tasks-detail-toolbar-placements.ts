@@ -4,6 +4,10 @@ import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import type { WebUIPlacementEntryID, WebUIPlacementRegionID } from "../../lib/ui-placements-registry";
 import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
+import {
+  TASK_STORY_PLACEMENT_IDS,
+  type TaskStoryPlacementEntryID,
+} from "../assistant/task-story-placements";
 
 export const TASKS_DETAIL_TOOLBAR_REGION = "core/tasks.detail-toolbar" satisfies WebUIPlacementRegionID;
 
@@ -15,6 +19,7 @@ export const TASKS_OPEN_DELIVERABLES = "core/tasks.open-deliverables" satisfies 
 export const TASKS_HANDOFF = "core/tasks.handoff" satisfies WebUIPlacementEntryID;
 export const TASKS_WATCH_INFO = "core/tasks.watch-info" satisfies WebUIPlacementEntryID;
 export const TASKS_ROLE_PIPELINE = "core/tasks.role-pipeline" satisfies WebUIPlacementEntryID;
+export const TASKS_STORY_DIAGRAM = "core/tasks.story-diagram" satisfies WebUIPlacementEntryID;
 
 export const RELEASED_TASK_DETAIL_TOOL_IDS = [
   "core/tasks.split", "core/tasks.merge", "core/tasks.parent", "core/tasks.subtask", "core/tasks.trace",
@@ -43,14 +48,30 @@ export const tasksDetailToolbarPlacementBinding = {
     [TASKS_HANDOFF]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_WATCH_INFO]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [TASKS_ROLE_PIPELINE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASKS_STORY_DIAGRAM]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    "core/tasks.story-claim-link": { defaultVisibility: "hidden" },
+    "core/tasks.story-latest-claim": { defaultVisibility: "hidden" },
+    "core/tasks.story-recorded-claim": { defaultVisibility: "hidden" },
+    "core/tasks.story-reported-claim": { defaultVisibility: "hidden" },
+    "core/tasks.story-summary-change": { defaultVisibility: "hidden" },
+    "core/tasks.story-scene-change": { defaultVisibility: "hidden" },
+    "core/tasks.story-event-evidence": { defaultVisibility: "hidden" },
+    "core/tasks.story-history-events": { defaultVisibility: "hidden" },
+    "core/tasks.story-origin-event": { defaultVisibility: "hidden" },
+    "core/tasks.story-prior-decisions": { defaultVisibility: "hidden" },
+    "core/tasks.story-journey-body": { defaultVisibility: "hidden" },
+    "core/tasks.story-scene-journey": { defaultVisibility: "hidden" },
+    "core/tasks.story-shared-journey": { defaultVisibility: "hidden" },
   },
 } as const;
 
 export type TasksDetailToolbarEntryID = keyof typeof tasksDetailToolbarPlacementBinding.entries;
-export type TasksDetailHeaderActionID = Exclude<TasksDetailToolbarEntryID, typeof TASKS_OPEN_DELIVERABLES | typeof TASKS_WATCH_INFO>;
+export type TasksDetailHeaderActionID = Exclude<TasksDetailToolbarEntryID,
+  typeof TASKS_OPEN_DELIVERABLES | typeof TASKS_WATCH_INFO | typeof TASKS_STORY_DIAGRAM | TaskStoryPlacementEntryID>;
 
 export const TASKS_DETAIL_TOOLBAR_ENTRY_IDS = Object.keys(tasksDetailToolbarPlacementBinding.entries) as TasksDetailToolbarEntryID[];
 const KNOWN_IDS = new Set<string>(TASKS_DETAIL_TOOLBAR_ENTRY_IDS);
+const STORY_IDS = new Set<string>(TASK_STORY_PLACEMENT_IDS);
 
 export interface ProjectedTasksDetailToolbar {
   /** Header actions rendered directly in the sticky detail bar, in projected order. */
@@ -63,6 +84,8 @@ export interface ProjectedTasksDetailToolbar {
   showDeliverables: boolean;
   /** Whether command watch controls (`TaskWatchInfo`) are visible. */
   showWatchInfo: boolean;
+  /** Whether the optional Task Story evidence-filtering diagram is visible. */
+  showStoryDiagram: boolean;
   limit?: number;
 }
 
@@ -79,13 +102,15 @@ export function projectTasksDetailToolbar(
 ): ProjectedTasksDetailToolbar {
   const bucket = effectiveUIPlacements(placements, webUIPlacementScope(formFactor))
     .find(item => item.region_id === TASKS_DETAIL_TOOLBAR_REGION);
-  const visibility = { ...BUNDLED_VISIBILITY };
+  const visibility = new Map<TasksDetailToolbarEntryID, UIPlacementVisibility>(
+    Object.entries(BUNDLED_VISIBILITY) as [TasksDetailToolbarEntryID, UIPlacementVisibility][],
+  );
   const adopted = new Set<TasksDetailToolbarEntryID>();
   for (const entry of bucket?.entries ?? []) {
     if (!entry.binding?.hosts.includes("web") || !entry.visibility || !KNOWN_IDS.has(entry.id)) continue;
     const id = entry.id as TasksDetailToolbarEntryID;
     adopted.add(id);
-    visibility[id] = entry.visibility;
+    visibility.set(id, entry.visibility);
   }
 
   const order = orderPlacementGroup(TASKS_DETAIL_TOOLBAR_ENTRY_IDS, adopted);
@@ -95,26 +120,28 @@ export function projectTasksDetailToolbar(
   const explicitMoreHeader: TasksDetailHeaderActionID[] = [];
 
   for (const id of order) {
-    if (id === TASKS_OPEN_DELIVERABLES || id === TASKS_WATCH_INFO) continue;
-    const vis = visibility[id];
+    if (id === TASKS_OPEN_DELIVERABLES || id === TASKS_WATCH_INFO || id === TASKS_STORY_DIAGRAM || STORY_IDS.has(id)) continue;
+    const actionId = id as TasksDetailHeaderActionID;
+    const vis = visibility.get(id);
     if (vis === "pinned") {
       if (cap === undefined || pinnedHeader.length < cap) {
-        pinnedHeader.push(id);
+        pinnedHeader.push(actionId);
       } else {
-        visibility[id] = "more";
-        spilledHeader.push(id);
+        visibility.set(id, "more");
+        spilledHeader.push(actionId);
       }
     } else if (vis === "more") {
-      explicitMoreHeader.push(id);
+      explicitMoreHeader.push(actionId);
     }
   }
 
   return {
     pinnedHeader,
     moreHeader: [...spilledHeader, ...explicitMoreHeader],
-    visibility,
-    showDeliverables: visibility[TASKS_OPEN_DELIVERABLES] !== "hidden",
-    showWatchInfo: visibility[TASKS_WATCH_INFO] !== "hidden",
+    visibility: Object.fromEntries(visibility) as Record<TasksDetailToolbarEntryID, UIPlacementVisibility>,
+    showDeliverables: visibility.get(TASKS_OPEN_DELIVERABLES) !== "hidden",
+    showWatchInfo: visibility.get(TASKS_WATCH_INFO) !== "hidden",
+    showStoryDiagram: visibility.get(TASKS_STORY_DIAGRAM) !== "hidden",
     limit: bucket?.limit,
   };
 }

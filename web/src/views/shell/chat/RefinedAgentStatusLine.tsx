@@ -261,6 +261,7 @@ export function RefinedAgentStatusLine({
   compactBlocked,
   onJumpToItem,
   hasAction,
+  noContext = false,
 }: AgentStatusLineProps) {
   const isAssistant = Boolean(assistant || session.assistant);
   const { entries, variants, wants } = useStatusControls();
@@ -279,7 +280,7 @@ export function RefinedAgentStatusLine({
   const closeMenu = useCallback(() => setMenuOpen(false), []);
 
   const place = wants(COMPOSER_STATUS_WORKSPACE) && !isAssistant ? workingLocation(session) : null;
-  const hasContext = currentContextTokens(session) > 0 || hasSessionTokenUsage(items);
+  const hasContext = !noContext && (currentContextTokens(session) > 0 || hasSessionTokenUsage(items));
   const showContextInline = hasContext && wants("core/composer.context-meter");
   const runtime = wants(COMPOSER_STATUS_SOURCE) ? conciseRuntime(session, isAssistant, showSource) : null;
   const quotaAllowed = !isAssistant && wants(COMPOSER_STATUS_QUOTA);

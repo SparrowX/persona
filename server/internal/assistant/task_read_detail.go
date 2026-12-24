@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -113,12 +114,12 @@ func (s *Service) extensionTaskAllowed(w http.ResponseWriter, r *http.Request, t
 	if r.Header.Get(RoleHeader) != roleExtension {
 		return true
 	}
-	v, decided, err := s.extensionTodoVerdict(r.Context(), task.ID, &task, sessionsReadMap(sessions))
-	return !writeTaskSubjectRefusal(w, v, decided, err, assistantwire.CodeTaskNotFound, i18n.Err("assistant-task_reads.not_found"))
+	v, decided, err := s.extensionTodoVerdict(r.Context(), task.ID, &task, fleetinventory.BySession(sessions))
+	return !taskRefusal().Refuse(w, !decided || v == todoHidden, v == todoUntold, err)
 }
 
 func (s *Service) readTaskDetail(w http.ResponseWriter, r *http.Request) {
-	ctx, id := r.Context(), r.PathValue("id")
+	ctx, id := ownerReadCloseCtx(r.Context(), r), r.PathValue("id")
 	ext := r.Header.Get(RoleHeader) == roleExtension
 	t, sessions, found, err := s.viewedTodoRuns(ctx, id, ext, false)
 	if err != nil {
@@ -184,7 +185,7 @@ func taskDetailOf(t listedTodo, ext bool) taskDetailRow {
 		ReopenedAt: t.ReopenedAt, StartError: t.StartError, Quiet: t.Quiet,
 		Agents: nonNilSlice(t.Agents), Brief: t.Brief, Supervision: t.Supervision,
 		Stage: t.Stage, StageKind: t.StageKind, RuntimePhase: t.Phase, WaitState: t.WaitState,
-		Ask: t.Ask, DecisionReview: t.DecisionReview, Delivery: t.Delivery, Check: t.Check, ResultReport: t.ResultReport, ExternalRun: taskview.ExternalRun(t.ExternalRun),
+		Ask: taskview.ReleaseBriefingHold(t.Ask, func(a *todoAsk) *bool { return &a.ForBriefing }, t.View), DecisionReview: t.DecisionReview, Delivery: t.Delivery, Check: t.Check, ResultReport: t.ResultReport, ExternalRun: taskview.ExternalRun(t.ExternalRun),
 	}
 	// The detail neighborhood resolves direction with the sibling-aware pass; override the summary's pass with it.
 	row.EffectiveDirectionID, row.EffectiveDirectionName = wireids.ConversationID(t.EffectiveDirectionID), t.EffectiveDirectionName

@@ -186,9 +186,8 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		if task.PlacementConstraints != nil {
 			workload = []string{task.PlacementConstraints.Workload}
 		}
-		requireHub := task.PlacementConstraints != nil && task.PlacementConstraints.RequireHub
 		suitable := func(alt Device) bool {
-			return (requireHub || !s.isHubDevice(ctx, alt)) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
+			return s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
 		}
 		alt, ok := s.recommendMachine(placementrank.WithManifestConstraints(ctx, task.PlacementConstraints), machine, suitable, workload...)
 		if !ok {
@@ -499,7 +498,7 @@ func (s *Service) dispatchOverview(ctx context.Context, machine string, mine []d
 			online = append(online, m)
 		}
 	}
-	presets := s.presetsOn(ctx, online)
+	presets := s.models().PresetsOn(ctx, online)
 	for _, m := range targets {
 		state := "offline"
 		if m.Online || m.Reachable {
@@ -510,7 +509,7 @@ func (s *Service) dispatchOverview(ctx context.Context, machine string, mine []d
 			home = "home not reported"
 		}
 		fmt.Fprintf(&b, "- %s (id %s): %s, %s\n", m.Name, m.ID, state, home)
-		writePresets(&b, presets, m.ID)
+		models.WritePresets(&b, presets, m.ID)
 		n++
 	}
 	if n == 0 {

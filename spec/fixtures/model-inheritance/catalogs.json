@@ -215,6 +215,20 @@
         "revision": 0
       },
       {
+        "category_id": "agent.new",
+        "effective": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest.agent",
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Agents for private-chat guests",
+        "override": {},
+        "parent": "agent.new",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
         "category_id": "assistant",
         "effective": {
           "model": "gemini-pro-orchestrator",
@@ -664,6 +678,27 @@
         "override": {},
         "parent": "assistant",
         "provider_ids": ["launcher.screening", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "agent.new",
+        "effective": {"permission_mode": "acceptEdits", "provider": "launcher.unseen"},
+        "fields": ["provider", "model", "effort", "permission_mode"],
+        "group": "Agents",
+        "id": "larkx.guest.agent",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "agent.new",
+          "root_id": "agent.new"
+        },
+        "kind": "launcher",
+        "launch": "engine",
+        "name": "Agents for private-chat guests",
+        "override": {},
+        "parent": "agent.new",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
         "revision": 0
       },
       {
@@ -1508,6 +1543,48 @@
         "parent": "kb",
         "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
         "revision": 2
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Processing",
+        "id": "meeting.explainer",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Live meeting explanations",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
+      },
+      {
+        "category_id": "kb",
+        "effective": {"model": "claude-sonnet-5-5", "provider": "launcher.screening"},
+        "fields": ["provider", "model", "effort"],
+        "group": "Processing",
+        "id": "meeting.private_ask",
+        "inheritance": {
+          "kind": "child",
+          "model_state": "inherited",
+          "overridden_fields": [],
+          "parent_id": "kb",
+          "root_id": "kb"
+        },
+        "kind": "api",
+        "machine_id": "server",
+        "name": "Private meeting questions",
+        "override": {},
+        "parent": "kb",
+        "provider_ids": ["launcher.screening", "launcher.shared", "launcher.claude"],
+        "revision": 0
       },
       {
         "category_id": "kb",

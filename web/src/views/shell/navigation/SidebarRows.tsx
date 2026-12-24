@@ -82,10 +82,12 @@ import { needsYouAutoOpen } from "../../../lib/needs-you-auto-open";
 import type { UIColor } from "../../../lib/extension-ui-v6";
 import { deliverySummary } from "../../../lib/undelivered";
 import { spaceLabel } from "../../../lib/space-name";
+import { useAgentSelection } from "../../../lib/agent-selection-context";
 import { directionHint, type LeaderCounts } from "../../../lib/direction-names";
 import type { ConversationSubtaskStatus } from "../../../lib/conversation-subtask-status";
-import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "./ConversationRowDecorations";
+import { conversationMachineProps, renderConversationRowDecorations, renderConversationTodoTag, useConversationRowDisplay } from "./ConversationRowDecorations";
 import {
+  NAV_CONVERSATION_ROW_DIRECTION_BADGE,
   NAV_CONVERSATION_ROW_MACHINE,
   NAV_CONVERSATION_ROW_ORIGIN,
   NAV_CONVERSATION_ROW_SECONDARY_HINTS,
@@ -227,7 +229,7 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
 
 /** A subgroup title with a tally for folded rows and optional scope help when expanded. */
 const SUB_HEADING_TYPE = "text-[11px] font-semibold text-ink-3";
-export function SubHeading({ label, folded, onToggle, help, tally }: { label: string; folded?: boolean; onToggle?: () => void; help?: string; tally?: ReactNode }) {
+export function SubHeading({ label, folded, onToggle, help, tally, action, trailing }: { label: string; folded?: boolean; onToggle?: () => void; help?: string; tally?: ReactNode; action?: ReactNode; trailing?: ReactNode }) {
   return (
     <div data-conv-heading="" className="flex items-center gap-1 px-2 py-0.5">
       <div role="heading" aria-level={3} className={cx("min-w-0 flex-1", !onToggle && "truncate", SUB_HEADING_TYPE)}>
@@ -240,6 +242,7 @@ export function SubHeading({ label, folded, onToggle, help, tally }: { label: st
       </div>
       {tally}
       {!folded && help && <InfoTip name={label} text={help} className="justify-end [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:justify-center" />}
+      {trailing ?? action}
     </div>
   );
 }
@@ -539,6 +542,8 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   alignDirectionEnd?: boolean;
   /** Allow dragging this eligible Lark-originated conversation from Persona chats into Agents (#37843). */
   moveToAgents?: boolean;
+  /** Running now (#16898): draw the herdr tab name on its own line above the Agent session name. */
+  stackPrefix?: boolean;
   /** What waits on you here when the list counts it itself, in place of the row's own cards: the main chat's count also
    *  takes in what is asked of you outside it, as on its sidebar row (PersonaRow `badge`). */
   waiting?: number };
@@ -587,7 +592,7 @@ function RowTitleEditor({ session, title, onDone }: { session: Session; title: s
   );
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, groupRowId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, subtask, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false, waiting }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, groupRowId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, subtask, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false, stackPrefix = false, waiting }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -673,7 +678,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // (the Agents page, wide) keep it at the end.
   const hoverCard = useContext(InSidebarRoot);
   const tabIdentity = associatedTab && !hoverCard ? t("sidebar.tab_named", { label: associatedTab }) : "";
-  const tail = [hintFull ? hint : "", tabIdentity || structuralTabHint].filter(Boolean).join(" · ");
+  const tail = [hintFull ? hint : "", stackPrefix ? "" : tabIdentity || structuralTabHint].filter(Boolean).join(" · ");
   // Settings › Appearance › show details on agent rows (#2430): a second line under an agent's title — folder · model · context · age
   const details = useAgentDetails();
   const withDetail = details && showState && !s.assistant;
@@ -813,10 +818,18 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const timeGiveWay = "@max-[250px]:hidden";
   // Conversation origin icons (fork / Feishu / task) sit right after the title text so short timestamps never leave a gap.
   const hasInlineOrigin = Boolean((isConvRow ? rowDisplay.originMark : movedLark) && origin);
+  // The direction target icon joins the same inline title group on conversation rows (#40373): it must hug the title and
+  // origin mark instead of drifting beside the variable-width timestamp / subtask column.
+  const hasInlineDirection = Boolean(isConvRow && rowDisplay.directionBadge && isDirection);
+  const hasInlineTitleMark = hasInlineOrigin || hasInlineDirection;
+  // With an inline mark the title stays content-sized (`min-w-0`); below the 264px give-way the marks hide and the title
+  // grows to fill the row so the right-hand timestamp / count column stays pinned to R0.
+  const inlineTitleClass = hasInlineTitleMark ? "min-w-0 @max-[264px]:flex-1" : "flex-1";
   // a tab's name or a pane's code (#2, perf) after the title, not before it: the title is what a row is read by. A long
   // title no longer squeezes the name away (the owner, 2026-12-02): the name keeps its width up to 40% of the line,
-  // truncated past that, and the title gives way
-  const after = prefix ? <span className={cx(prefixClass, "shrink-0")} style={{ maxWidth: "40%" }}>{prefix}</span> : null;
+  // truncated past that, and the title gives way. In stacked mode (#16898), the tab name sits on its own line above.
+  const stackedTab = stackPrefix && prefix ? <span data-herdr-tab-line title={prefix} className={prefixClass}>{prefix}</span> : null;
+  const after = !stackPrefix && prefix ? <span className={cx(prefixClass, "shrink-0")} style={{ maxWidth: "40%" }}>{prefix}</span> : null;
   // the title, or while it is renamed in place (#36309) the field in its place
   const named = (className: string) => editing
     ? <RowTitleEditor session={row} title={displayTitle} onDone={() => setEditing(false)} />
@@ -851,14 +864,18 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const ultra = showState && ultracodeMarkShown(s);
   // its title renamed in place (#36309): a double-click on it with a mouse or trackpad, where renamesInPlace lets it.
   // The first click opened the row as any click does, so a single click waits for nothing; the second opens nothing
-  const renames = (e: React.MouseEvent) => e.detail > 1 && Boolean(onMenu) && hasFinePointer() && Boolean(titleRef.current?.contains(e.target as Node)) && renamesInPlace(row, displayTitle, preferTab);
+  const selection = useAgentSelection();
+  const selecting = Boolean(selection?.active && showState && !row.assistant && !row.archived && !row.deleted && to !== null);
+  const selected = selecting && selection!.isSelected(row);
+  const rowOnMenu = selecting ? undefined : onMenu;
+  const renames = (e: React.MouseEvent) => !selecting && e.detail > 1 && Boolean(onMenu) && hasFinePointer() && Boolean(titleRef.current?.contains(e.target as Node)) && renamesInPlace(row, displayTitle, preferTab);
   const RowTag = to && !editing ? "a" : "div";
   const inFill = useContext(InGroupFill);
   const linkProps = to ? {
     // the main chat as All Persona chats lists it: `/` would open the Start page in a new tab
     href: to.name === "persona" && !to.sid ? mainChatHref() : href(to),
     onPointerDown: (event: React.PointerEvent) => {
-      if (event.button === 0 && !active && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      if (!selecting && event.button === 0 && !active && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         prefetchSessionItems(row.machine_id, row.session_id);
       }
     },
@@ -868,6 +885,12 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   } : {};
   const destination = to ? {
     onClick: (event: React.MouseEvent) => {
+      if (selecting) {
+        event.preventDefault();
+        event.stopPropagation();
+        selection!.toggle(row);
+        return;
+      }
       if (renames(event)) return event.preventDefault();
       const anchor = event.currentTarget as HTMLElement;
       if (hintAction && anchor.hasAttribute("data-derived-open")) {
@@ -900,8 +923,8 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
       if (plainClick) onRowClick(row, anchor);
     },
   } : {};
-  const placeFrom = !noNativeDrag ? (movedLark ? "agents" : moveToAgents ? "chats" : null) : null;
-  const splitDragProps = !noNativeDrag && !row.assistant && to ? {
+  const placeFrom = !noNativeDrag && !selecting ? (movedLark ? "agents" : moveToAgents ? "chats" : null) : null;
+  const splitDragProps = !noNativeDrag && !selecting && !row.assistant && to ? {
     draggable: true,
     onDragStart: (event: React.DragEvent) => {
       startSplitDrag(
@@ -976,12 +999,19 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         "data-arrange-row": arrangeId,
         "data-group-row": groupRowId,
         // right click (at the pointer), the menu key and Shift+F10 (beside the row): the row's menu, the same as its ⋯
-        ...(onMenu ? contextMenuProps((at, el) => onMenu(s, el, at, readSource)) : {}),
+        ...(selecting
+          ? { onKeyDown: (e: React.KeyboardEvent) => selection!.onRowKey?.(e, row) }
+          : rowOnMenu ? contextMenuProps((at, el) => rowOnMenu(s, el, at, readSource)) : {}),
         onPointerEnter: rowHover.onPointerEnter,
         onPointerLeave: rowHover.onPointerLeave,
       })}
+      role={selecting ? "checkbox" : undefined}
+      aria-checked={selecting ? selected : undefined}
+      aria-label={selecting ? displayTitle : undefined}
+      data-agent-select-key={selecting ? `${row.machine_id}/${row.session_id}` : undefined}
+      data-agent-selected={selecting ? String(selected) : undefined}
       // the row's outermost element carries its key (ui/motion.ts useReorderGlide): this link when nothing wraps it
-      data-row-key={unified || onMenu ? undefined : k}
+      data-row-key={unified || rowOnMenu ? undefined : k}
       onMouseEnter={unified ? undefined : () => hover(k)}
       onFocus={editing ? undefined : (e: React.FocusEvent<HTMLElement>) => {
         if (!unified) hover(k);
@@ -991,29 +1021,32 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         if (!unified) hover(null);
         rowHover.onBlur(e);
       }}
-      aria-current={active ? "page" : undefined}
-      aria-haspopup={hasPopover ? "dialog" : undefined}
-      aria-expanded={hasPopover ? popoverOpen : undefined}
+      aria-current={!selecting && active ? "page" : undefined}
+      aria-haspopup={!selecting && hasPopover ? "dialog" : undefined}
+      aria-expanded={!selecting && hasPopover ? popoverOpen : undefined}
       // a touch screen: rows a finger can hit (44), and room at the end for the ⋯ that is always there; the open row
       // keeps its ⋯ too, so it has room for it
       className={cx(
         "relative z-10 flex w-full gap-2 rounded-row sidebar-row duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
+        selecting && "cursor-pointer select-none",
         // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
         inFill ? "transition-[background-color,transform]" : "transition-transform",
         unified ? (leading ? "pl-1" : "pl-0") : alignDirectionEnd ? "pl-2" : "px-2 sidebar-row-start",
         style === "list" ? "items-center" : "items-start py-1.5",
         style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline",
-        style === "cards" && !active && "bg-surface",
-        !unified && active && CURRENT_ROW,
-        !unified && inFill && !active && !onMenu && "hover:bg-hover",
+        style === "cards" && !active && !selected && "bg-surface",
+        selected && "bg-accent-tint ring-1 ring-inset ring-accent",
+        !unified && !selected && active && CURRENT_ROW,
+        !unified && inFill && !active && !selected && !rowOnMenu && "hover:bg-hover",
         // room for "N agents" and the ⋯ beside it (instead of the ⋯'s own)
         endRoom ? "pr-[108px] [@media(hover:none)]:pr-[120px]" : cx(
-          needsHoverClearance && "[@media(hover:hover)]:group-hover/row:pr-7 [@media(hover:hover)]:group-focus-within/row:pr-7",
+          !selecting && needsHoverClearance && "[@media(hover:hover)]:group-hover/row:pr-7 [@media(hover:hover)]:group-focus-within/row:pr-7",
           unified ? "pr-0" : alignDirectionEnd && "sidebar-direction-end",
-          !unified && onMenu && "[@media(hover:none)]:pr-11",
+          !unified && rowOnMenu && "[@media(hover:none)]:pr-11",
         ),
       )}
     >
+      {selecting && selection!.checkBox?.(selected, style !== "list")}
       {/* the coding Agent's bare colored mark + bottom-right cutout hosting engine badge, before its state */}
       {/* an Agent's row is one line, as the phone's Compact List: its coding agent's mark, its state, the title, then the
           time; a row without the agent's mark keeps the state in its own slot at the start */}
@@ -1048,7 +1081,8 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           workflow's start and end, so the mark does not fade in again */}
       {holdSides && <HoldSides mid={row.machine_id} sid={row.session_id} />}
       {ultra || detail.length > 0 || stall || undelivered || style !== "list" || (thin && subline) || !thin && (workflow || line || sideLine || childLine || plan) ? (
-        <span className={cx("flex flex-col", hasInlineOrigin ? "min-w-0" : "flex-1", titleMin, titleFirst)}>
+        <span className={cx("flex flex-col", inlineTitleClass, titleMin, titleFirst)}>
+          {stackedTab}
           {ultra ? (
             <span className="flex min-w-0 items-center gap-1">
               {named(cx("min-w-0 truncate text-[13px]", active ? "font-medium text-ink" : "text-ink-2", st === "unread" && !active && !usageLimitLabel(s) && "font-medium text-ink"))}
@@ -1134,14 +1168,19 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
       ) : keepTrailing ? (
         // a lead's name reads as a row, even with nothing second to say. Drawn here, in place of the plain title,
         // so the name shows once (it was drawn twice, "Per… Per…"). An unread reply takes the Agent rows' unread weight (#13425)
-        named(cx(hasInlineOrigin ? "min-w-0" : "flex-1", "truncate text-meta", titleMin, titleFirst, active || unread ? "font-medium text-ink" : "text-ink-2"))
+        named(cx(inlineTitleClass, "truncate text-meta", titleMin, titleFirst, active || unread ? "font-medium text-ink" : "text-ink-2"))
       ) : after ? (
-        <span className={cx("flex items-baseline gap-1.5", hasInlineOrigin ? "min-w-0" : "flex-1", titleMin, titleFirst)}>
+        <span className={cx("flex items-baseline gap-1.5", inlineTitleClass, titleMin, titleFirst)}>
           {named(cx("min-w-0 truncate text-meta", active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))}
           {after}
         </span>
+      ) : stackedTab ? (
+        <span className={cx("flex flex-col", inlineTitleClass, titleMin, titleFirst)}>
+          {stackedTab}
+          {named(cx("min-w-0 truncate text-meta", active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))}
+        </span>
       ) : (
-        named(cx(hasInlineOrigin ? "min-w-0" : "flex-1", "truncate text-meta", titleMin, titleFirst, active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))
+        named(cx(inlineTitleClass, "truncate text-meta", titleMin, titleFirst, active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink"))
       )}
       {/* while the title is a field (#36309) it has the row's room up to the ⋯: what follows the title steps aside until it is done */}
       {!editing && (
@@ -1151,14 +1190,34 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
               origin={origin}
               size={isConvRow ? 14 : 16}
               placementId={NAV_CONVERSATION_ROW_ORIGIN}
-              className={cx(isConvRow ? "-ml-1 mr-auto" : aside, asideItemsGiveWay)}
+              className={cx(
+                isConvRow ? "-ml-1" : aside,
+                // Only the last inline title mark owns the auto right margin; with the direction mark present it takes over.
+                isConvRow && !hasInlineDirection && "mr-auto",
+                asideItemsGiveWay,
+              )}
               session={s}
             />
           )}
+          {hasInlineDirection && (
+            <span
+              data-direction-indicator=""
+              data-ui-placement={NAV_CONVERSATION_ROW_DIRECTION_BADGE}
+              title={t("sidebar.direction_badge")}
+              aria-label={t("sidebar.direction_badge")}
+              className={cx("inline-flex shrink-0 items-center text-ink-3", "-ml-1 mr-auto", asideItemsGiveWay)}
+            >
+              <Icon name="target" size={11} stroke={1.9} />
+            </span>
+          )}
           {host && <span className={cx("shrink-0 rounded bg-hover px-1 text-[10px] leading-4 text-ink-3", aside, asideItemsGiveWay)}>{host}</span>}
-          {renderConversationRowDecorations({
-            rowDisplay, isDirection, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
-          })}
+          {isConvRow
+            ? renderConversationTodoTag({
+                rowDisplay, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
+              })
+            : renderConversationRowDecorations({
+                rowDisplay, isDirection, todo: showTodoTag && !thin ? s.todo : undefined, className: cx(aside, asideItemsGiveWay),
+              })}
           {(!isConvRow || rowDisplay.secondaryHints) && pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside, asideItemsGiveWay)} />}
           {(!isConvRow || rowDisplay.machineBadge) && execMachine && (
             <span
@@ -1232,7 +1291,10 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   const menuOverlay = onMenu ? (
     <span
       data-row-more-overlay
-      className="pointer-events-none absolute inset-y-0 right-0 z-20 flex items-center rounded-r-row pr-2 opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:pr-0 [@media(hover:none)]:opacity-100"
+      className={cx(
+        "pointer-events-none absolute inset-y-0 right-0 z-20 flex items-center rounded-r-row pr-2 opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:pr-0 [@media(hover:none)]:opacity-100",
+        selecting && "hidden",
+      )}
     >
       <button
         type="button"
@@ -1267,7 +1329,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         className={cx(
           "group/row relative z-10 flex items-center rounded-row sidebar-row-start pr-2",
           !leading && "w-full",
-          onMenu && "[@media(hover:none)]:pr-11",
+          onMenu && !selecting && "[@media(hover:none)]:pr-11",
           active && CURRENT_ROW,
           inFill && "transition-colors",
           inFill && !active && "hover:bg-hover",

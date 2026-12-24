@@ -492,6 +492,7 @@ class PluginHookSettingsTest(unittest.TestCase):
 
 
 TARGET = '{"command":"/weather","url":"http://127.0.0.1:8080/hook","reply":true}'
+FORWARD_TARGET = '{"command":"/relay","url":"http://127.0.0.1:8080/r","reply":true,"forward_from":[" relay "]}'
 
 
 class Fetcher:
@@ -578,6 +579,22 @@ class TargetTest(unittest.TestCase):
         h = Hooks.from_config({hooks.TARGETS: [TARGET]}, {hooks.SECRET: "k"})
         self.assertEqual((list(h.targets), h.secret), (["/weather"], "k"))
 
+    def test_forward_from_is_opt_in_and_needs_reply(self):
+        targets, problems = hooks.parse_targets([FORWARD_TARGET])
+        self.assertEqual(problems, [])
+        self.assertEqual(targets["/relay"], hooks.Target("/relay", "http://127.0.0.1:8080/r", True, frozenset({"relay"})))
+        self.assertEqual(hooks.parse_targets([TARGET])[0]["/weather"].forward_from, frozenset())
+        base = {"command": "/r", "url": "http://127.0.0.1:1/h", "reply": True}
+        for bad in ({"forward_from": ["relay"], "reply": False}, {"forward_from": ["relay"], "reply": None},
+                    {"forward_from": "relay"}, {"forward_from": [""]}, {"forward_from": [" "]}, {"forward_from": [1]},
+                    {"forward_from": ["c%d" % i for i in range(hooks.FORWARD_FROM_MOST + 1)]}):
+            entry = dict(base, **bad)
+            if entry["reply"] is None:
+                del entry["reply"]
+            self.assertEqual(hooks.parse_targets([json.dumps(entry)]), ({}, [hooks.BAD_TARGET]), bad)
+        empty = hooks.parse_targets([json.dumps(dict(base, forward_from=[]))])[0]["/r"]
+        self.assertEqual(empty.forward_from, frozenset())
+
 
 class AnswerTest(unittest.TestCase):
     def test_text_json_and_nothing(self):
@@ -602,6 +619,16 @@ class AnswerTest(unittest.TestCase):
     def test_long_text_is_cut(self):
         kind, text = hooks.parse_answer(200, "text/plain", ("字" * (hooks.REPLY_MOST + 50)).encode("utf-8"))
         self.assertEqual((kind, len(text), text[-1]), ("reply", hooks.REPLY_MOST, "…"))
+
+    def test_a_forward_answer_names_one_message_and_nothing_else(self):
+        P = hooks.parse_answer
+        self.assertEqual(P(200, "application/json", b'{"forward":{"message_id":"9001"}}'), ("forward", "9001"))
+        for value in ({"forward": {"message_id": "9001"}, "text": "x"}, {"forward": {"message_id": "9001", "chat": "c"}},
+                      {"forward": {"message_id": 9001}}, {"forward": {"message_id": "09001"}}, {"forward": {"message_id": ""}},
+                      {"forward": {"message_id": "9001 "}}, {"forward": {"message_id": "om_x"}}, {"forward": "9001"},
+                      {"forward": {}}, {"forward": {"message_id": "9" * 33}}):
+            self.assertEqual(P(200, "application/json", json.dumps(value).encode("utf-8")), ("error", ""), value)
+        self.assertEqual(P(200, "text/plain", b'{"forward":{"message_id":"9001"}}')[0], "reply")
 
     def test_rich_text_post_answer_and_fallback(self):
         P = hooks.parse_answer
@@ -650,11 +677,21 @@ class AnswerTest(unittest.TestCase):
 
 
 class ReplyTest(unittest.TestCase):
-    def answers(self, fetcher, **kwargs):
+    def answers(self, fetcher, target=TARGET, command="/weather", **kwargs):
         got = []
-        h = Hooks(targets=[TARGET], fetch=fetcher, secret="k", **kwargs)
-        h.answer({"command": "/weather", "delivery_id": "d", "text": "北京"}, h.targets["/weather"], got.append)
+        h = Hooks(targets=[target], fetch=fetcher, secret="k", **kwargs)
+        h.answer({"command": command, "delivery_id": "d", "text": "北京"}, h.targets[command], got.append)
         return got
+
+    def test_a_forward_answer_goes_back_only_from_a_target_that_allows_it(self):
+        answer = (200, "application/json", b'{"forward":{"message_id":"9001"}}')
+        lines = []
+        got = self.answers(Fetcher(answer), FORWARD_TARGET, "/relay", log=lines.append)
+        self.assertEqual(got, [{"forward": "9001", "forward_from": frozenset({"relay"}), "failed": hooks.FAILED % "/relay"}])
+        self.assertEqual(lines, ["command hook /relay answered (HTTP 200, forward)"])
+        lines.clear()
+        self.assertEqual(self.answers(Fetcher(answer), log=lines.append), [hooks.FAILED % "/weather"])
+        self.assertEqual(lines, ["command hook /weather answered (HTTP 200, error)"])
 
     def test_the_answer_is_handed_back_once_and_signed(self):
         f = Fetcher()
@@ -985,6 +1022,177 @@ class ConnectorReplyTest(unittest.TestCase):
         self.assertEqual((got.get("region"), got.get("locale")), ("lark", "en"))
         self.assertEqual(RealBackend("", "", "feishu").hook_locale(), ("feishu", "zh-Hans"))
         self.assertEqual(RealBackend("", "", "lark").hook_locale(), ("lark", "en"))
+
+
+class ConnectorForwardTest(unittest.TestCase):
+    """A target with forward_from: its forward answer forwards a known message into the command's own chat, once."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.backend = Backend()
+        self.forwards = []
+        self.forward_result = {"message_id": "9100"}
+        self.backend.forward_message = self.forward
+        self.hub = ChannelHub()
+        self.store = Store(os.path.join(self.dir.name, "x.db"))
+        self.fetcher = Fetcher((200, "application/json", b'{"forward":{"message_id":"9001"}}'))
+        self.c = Connector(self.backend, self.store, self.hub)
+        self.c.hooks = Hooks(targets=[FORWARD_TARGET], fetch=self.fetcher)
+        self.c._ready.set()
+        self.backend.poll = "done"
+        self.assertTrue(self.c.login_step({"step": "scan"})["done"])
+        self.addCleanup(self.c.close)
+        self.known("9001", "relay")
+
+    def known(self, ident, chat, **extra):
+        self.store.add_message(dict(message(ident, chat, 1, kind="group", sender="u_bot", text="result card"), **extra),
+                               "Bot", False)
+
+    def forward(self, message_id, target_chat_id, *, thread_id=None, cid=None):
+        self.forwards.append((message_id, target_chat_id, thread_id))
+        if isinstance(self.forward_result, Exception):
+            raise self.forward_result
+        return self.forward_result
+
+    def command(self, ident="m1", **kwargs):
+        self.c._on_live(message(ident, "g1", kwargs.pop("position", 1), kind="group", sender=ME, text="/relay go", **kwargs))
+
+    def settled(self, forwards=0, sent=0):
+        deadline = time.time() + 2
+        while (len(self.forwards) < forwards or len(self.backend.sent_calls) < sent) and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        self.assertEqual((len(self.forwards), len(self.backend.sent_calls)), (forwards, sent))
+
+    def test_the_message_is_forwarded_into_the_command_chat_once(self):
+        self.command()
+        self.settled(forwards=1)
+        self.assertEqual(self.forwards, [("9001", "g1", None)])
+        self.assertTrue(self.store.sent_message("9100", ME))
+        # The forwarded copy is the user's own message: it starts nothing, and the command is not handled again.
+        self.c._on_live(message("9100", "g1", 2, kind="group", sender=ME, text="/relay go"))
+        self.command()
+        self.settled(forwards=1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+        self.assertEqual(self.hub.received, [])
+
+    def test_inside_a_topic_the_forward_goes_into_it(self):
+        self.command(position=-1, root="7001", in_topic=True)
+        self.settled(forwards=1)
+        self.assertEqual(self.forwards, [("9001", "g1", "7001")])
+
+    def test_messages_outside_forward_from_or_not_forwardable_post_the_failure_line(self):
+        self.known("9002", "elsewhere")
+        self.known("9003", "relay", type="SYSTEM")
+        self.known("9004", "relay", recalled=True)
+        self.known("9005", "relay", deleted=True)
+        for index, ident in enumerate(("9002", "9003", "9004", "9005", "9999"), start=1):
+            self.fetcher.answer = (200, "application/json", json.dumps({"forward": {"message_id": ident}}).encode())
+            self.command("m%d" % index, position=index)
+            self.settled(sent=index)
+            sent = self.backend.sent_calls[-1]
+            self.assertEqual((sent["chat"], sent["text"], sent["root"]), ("g1", hooks.FAILED % "/relay", "m%d" % index))
+        self.assertEqual(self.forwards, [])
+
+    def test_cached_message_subsequently_deleted_or_recalled_is_refused(self):
+        self.known("9010", "relay")
+        self.known("9011", "relay")
+        self.known("9012", "relay")
+        # Subsequent updates via on_message or mark_deleted persist on already-cached rows.
+        self.assertFalse(self.c.on_message(dict(message("9010", "relay", 1, kind="group", sender="u_bot", text="x"),
+                                                deleted=True)))
+        self.assertTrue(self.store.message("9010")["deleted"])
+        self.store.mark_deleted("9011")
+        self.assertTrue(self.store.message("9011")["deleted"])
+        self.assertFalse(self.c.on_message(dict(message("9012", "relay", 1, kind="group", sender="u_bot", text="x"),
+                                                recalled=True)))
+        self.assertTrue(self.store.message("9012")["recalled"])
+        for index, ident in enumerate(("9010", "9011", "9012"), start=1):
+            self.fetcher.answer = (200, "application/json", json.dumps({"forward": {"message_id": ident}}).encode())
+            self.command("md%d" % index, position=index)
+            self.settled(sent=index)
+            self.assertEqual(self.backend.sent_calls[-1]["text"], hooks.FAILED % "/relay")
+        self.assertEqual(self.forwards, [])
+
+    def test_a_rejected_forward_posts_the_failure_line_once(self):
+        self.forward_result = SendRejectedError(status=1)
+        self.command()
+        self.settled(forwards=1, sent=1)
+        self.assertEqual(self.backend.sent_calls[0]["text"], hooks.FAILED % "/relay")
+        self.command()
+        self.settled(forwards=1, sent=1)
+
+    def test_a_payloadless_forward_response_is_uncertain_while_preparation_error_fails(self):
+        # Post-gateway payload-less ValueError must stay uncertain (claim kept, no failure line).
+        self.forward_result = ValueError("forward response has no payload")
+        self.command("m_nopayload", position=1)
+        self.settled(forwards=1, sent=0)
+        self.assertTrue(self.store.claimed("hook-reply:m_nopayload"))
+        # Pre-send SendPreparationError is a certain failure (claim released, failure line posted).
+        self.forward_result = SendPreparationError("invalid message_id")
+        self.command("m_prep", position=2)
+        self.settled(forwards=2, sent=1)
+        self.assertEqual(self.backend.sent_calls[-1]["text"], hooks.FAILED % "/relay")
+
+    def test_an_uncertain_forward_is_neither_retried_nor_replaced(self):
+        self.forward_result = TimeoutError("gateway")
+        self.command()
+        self.settled(forwards=1)
+        self.c._hook_reply(message("m1", "g1", 1, kind="group", sender=ME, text="/relay go"), ME,
+                           {"forward": "9001", "forward_from": frozenset({"relay"}), "failed": hooks.FAILED % "/relay"})
+        self.settled(forwards=1)
+
+    def test_a_forward_without_an_id_is_still_final(self):
+        self.forward_result = {"message_id": ""}
+        self.command()
+        self.settled(forwards=1)
+        self.assertTrue(self.store.claimed("hook-reply:m1"))
+        self.c._hook_reply(message("m1", "g1", 1, kind="group", sender=ME, text="/relay go"), ME, "text")
+        self.settled(forwards=1)
+
+    def test_a_forward_without_an_id_keeps_echoed_commands_suppressed(self):
+        self.known("9020", "relay", text="/relay go")
+        self.known("9021", "relay", text="/agent run")
+        self.forward_result = {"message_id": ""}
+        self.fetcher.answer = (200, "application/json", b'{"forward":{"message_id":"9020"}}')
+        self.command("m_cmd1", position=1)
+        self.settled(forwards=1)
+        # Live echo arrives AFTER the RPC returned without an id: must not re-trigger /relay or /agent.
+        self.c._on_live(message("9200", "g1", 2, kind="group", sender=ME, text="/relay go"))
+        self.settled(forwards=1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+        self.assertEqual(self.hub.received, [])
+        self.assertTrue(self.store.sent_message("9200", ME))
+        # A subsequent genuine user command still runs because the single expected echo was consumed.
+        self.fetcher.answer = (200, "application/json", b'{"forward":{"message_id":"9021"}}')
+        self.command("m_cmd2", position=3)
+        self.settled(forwards=2)
+        self.c._on_live(message("9201", "g1", 4, kind="group", sender=ME, text="/agent run"))
+        self.settled(forwards=2)
+        self.assertEqual(self.hub.received, [])
+        self.assertTrue(self.store.sent_message("9201", ME))
+
+    def test_an_uncertain_forward_keeps_echoed_commands_suppressed(self):
+        self.known("9030", "relay", text="/relay go")
+        self.forward_result = ValueError("forward response has no payload")
+        self.fetcher.answer = (200, "application/json", b'{"forward":{"message_id":"9030"}}')
+        self.command("m_unc", position=1)
+        self.settled(forwards=1)
+        # Even if Feishu actually delivered the forward, its echoed command must not loop.
+        self.c._on_live(message("9300", "g1", 2, kind="group", sender=ME, text="/relay go"))
+        self.settled(forwards=1)
+        self.assertEqual(len(self.fetcher.calls), 1)
+        self.assertEqual(self.hub.received, [])
+        self.assertTrue(self.store.sent_message("9300", ME))
+
+    def test_a_target_without_forward_from_cannot_forward(self):
+        self.c.hooks = Hooks(targets=['{"command":"/relay","url":"http://127.0.0.1:8080/r","reply":true}'],
+                             fetch=self.fetcher)
+        self.command()
+        self.settled(sent=1)
+        self.assertEqual(self.backend.sent_calls[0]["text"], hooks.FAILED % "/relay")
+        self.assertEqual(self.forwards, [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto'
-import { closeSync, realpathSync } from 'node:fs'
+import { closeSync, realpathSync, unlinkSync } from 'node:fs'
 import { access, appendFile, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -58,7 +58,9 @@ if (process.argv.includes('--list-models')) {
     groups.get(key).push({
       sessionId: session.info.sessionId,
       source: session.info.source ?? 'v2',
-      title: session.info.title,
+      // Real Kiro keeps the title at the top of the session file; a process that holds the session writes
+      // its own copy back with every save.
+      title: session.title ?? session.info.title,
       updatedAt: session.info.updatedAt,
       messageCount: session.updates?.length ?? 0,
     })
@@ -70,6 +72,50 @@ if (process.argv.includes('--list-models')) {
 }
 
 async function acp() {
+  // Real Kiro (3.14.0) reads agent configs once, when the process starts, and offers each as an ACP
+  // mode. A new session runs on `--agent` (else chat.defaultAgent). A session saves its agent with
+  // its first turn, and session/load restores that saved agent whatever `--agent` says; when the
+  // saved agent no longer exists it falls back to kiro_default. session/set_mode moves the session
+  // to any mode this process knows and is remembered. KIRO_TEST_IGNORE_AGENT makes the process skip
+  // the --agent file; KIRO_TEST_SET_MODE_FAIL makes set_mode fail.
+  const home = process.env.USERPROFILE || process.env.HOME
+  const agentAt = process.argv.indexOf('--agent')
+  const agentName = agentAt >= 0 ? process.argv[agentAt + 1] : ''
+  const agentConfigs = new Map()
+  try {
+    for (const file of await readdir(join(home, '.kiro', 'agents'))) {
+      if (!file.endsWith('.json')) continue
+      const name = file.slice(0, -5)
+      if (name === agentName && process.env.KIRO_TEST_IGNORE_AGENT &&
+          (process.env.KIRO_TEST_IGNORE_AGENT === '1' || name.startsWith(process.env.KIRO_TEST_IGNORE_AGENT))) continue
+      try { agentConfigs.set(name, JSON.parse(await readFile(join(home, '.kiro', 'agents', file), 'utf8'))) } catch {}
+    }
+  } catch {}
+  let defaultAgent = 'kiro_default'
+  try {
+    const configured = JSON.parse(await readFile(join(home, '.kiro', 'settings', 'cli.json'), 'utf8'))['chat.defaultAgent']
+    if (typeof configured === 'string' && agentConfigs.has(configured)) defaultAgent = configured
+  } catch {}
+  const knownModes = [...agentConfigs.keys(), 'kiro_default', 'kiro_planner']
+  const startAgent = agentName && agentConfigs.has(agentName) ? agentName : defaultAgent
+  let modeId = startAgent
+  const modes = () => ({ currentModeId: modeId, availableModes: knownModes.map((id) => ({ id, name: id })) })
+  // Tool tags the way Kiro's `tools` field names them; a missing field or '*' allows everything.
+  const toolAllowed = (call) => {
+    const tools = agentConfigs.get(modeId)?.tools
+    if (!Array.isArray(tools) || tools.includes('*')) return true
+    if (call.subagent) return tools.includes('subagent')
+    // A shell request whose tool_call never arrived is still Kiro's shell tool; `other` stands for a built-in such as use_aws.
+    if (call.untracked) return tools.includes('shell')
+    if (call.kind === 'other') return tools.includes('use_aws')
+    const tag = !call.kind ? '@' : { edit: 'write', write: 'write', patch: 'write', execute: 'shell', read: 'read', search: 'grep' }[call.kind] ?? call.kind
+    return tag === '@' ? tools.some((t) => t.startsWith('@')) : tools.includes(tag)
+  }
+  const policyText = () => {
+    const prompt = typeof agentConfigs.get(modeId)?.prompt === 'string' ? agentConfigs.get(modeId).prompt : ''
+    const at = prompt.indexOf('# Persona supervision policy\n\n')
+    return at >= 0 ? prompt.slice(at + '# Persona supervision policy\n\n'.length) : 'none'
+  }
   const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   const reply = (id, result) => write({ id, result })
   const update = (sessionId, update) => write({ method: 'session/update', params: { sessionId, update } })
@@ -86,6 +132,12 @@ async function acp() {
     const kind = rest[0]
     const argument = rest.slice(1).join(' ')
     if (kind === 'edit') return { toolCallId: 'tool-1', title: 'Edit file', kind: 'edit', rawInput: { file_path: argument } }
+    // Real Kiro's file write: `path` (not `file_path`) and a `command`.
+    if (kind === 'kiro-write') return { toolCallId: 'tool-1', title: 'Creating file', kind: 'edit', rawInput: { command: 'create', path: argument, content: 'x' } }
+    // An MCP tool call: no kind, a `Running: @server/tool` title and only the purpose as input.
+    if (kind === 'mcp') return { toolCallId: 'tool-1', title: `Running: @${argument || 'srv/tool'}`, rawInput: { __tool_use_purpose: 'probe' } }
+    // Real Kiro's sub-agent spawn: no kind, a `Spawning agent crew` title (kiro-cli 3.14.0).
+    if (kind === 'subagent') return { toolCallId: 'tool-1', title: 'Spawning agent crew', subagent: true, rawInput: { task: argument } }
     if (kind === 'write') return { toolCallId: 'tool-1', title: 'Write file', kind: 'write', rawInput: { file_path: argument, content: 'x' } }
     if (kind === 'execute') return { toolCallId: 'tool-1', title: 'Run command', kind: 'execute', rawInput: { command: argument } }
     if (kind === 'read') return { toolCallId: 'tool-1', title: 'Read file', kind: 'read', rawInput: { path: argument } }
@@ -142,6 +194,7 @@ async function acp() {
   let processModel = ''
   let setModelCalls = 0
   let closeAfterUsage = false
+  let lockFile
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const closeInput = () => {
@@ -167,9 +220,17 @@ async function acp() {
       case 'session/new':
         // process.cwd() is resolved; a temporary folder can be behind a link (macOS /var -> /private/var).
         if (process.cwd() !== realpathSync(params.cwd)) throw new Error('wrong worker directory')
+        // KIRO_TEST_HOLD_NEW keeps session/new waiting while `new-hold` exists, so a start stays in flight.
+        if (process.env.KIRO_TEST_HOLD_NEW) {
+          await writeFile(join(root, 'new-started'), '')
+          while (await access(join(root, 'new-hold')).then(() => true, () => false)) await delay(15)
+        }
         session = { info: { sessionId: randomUUID(), cwd: params.cwd }, updates: [], model: 'auto' }
+        modeId = startAgent
         await record({ type: 'new', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
-        reply(id, { sessionId: session.info.sessionId, models: models('auto') })
+        // Real Kiro saves a session file on session/new; most tests keep the older behaviour.
+        if (process.env.KIRO_TEST_SAVE_ON_NEW) await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
+        reply(id, { sessionId: session.info.sessionId, models: models('auto'), modes: modes() })
         break
       case 'session/set_model': {
         setModelCalls++
@@ -183,12 +244,40 @@ async function acp() {
         }
         break
       }
+      case 'session/set_mode':
+        if (process.env.KIRO_TEST_SET_MODE_FAIL || !knownModes.includes(params.modeId) || params.sessionId !== session?.info.sessionId) {
+          write({ id, error: { code: -32603, message: 'Internal error', data: `Mode '${params.modeId}' not found` } })
+          break
+        }
+        modeId = params.modeId
+        session.session_state ??= {}
+        session.session_state.agent_name = modeId
+        await record({ type: 'set_mode', modeId })
+        await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
+        reply(id, {})
+        break
       case 'session/load':
         session = JSON.parse(await readFile(join(root, params.sessionId + '.json'), 'utf-8'))
         if (process.cwd() !== realpathSync(session.info.cwd)) throw new Error('wrong restored worker directory')
         if (session.holdLoad) {
+          await record({ type: 'load-wait', sessionId: params.sessionId })
           await writeFile(join(root, 'load-started'), '')
-          while (await access(join(root, 'load-hold')).then(() => true, () => false)) await delay(15)
+          // holdLoad: true waits on `load-hold`; a string names the session's own hold file.
+          const hold = typeof session.holdLoad === 'string' ? session.holdLoad : 'load-hold'
+          while (await access(join(root, hold)).then(() => true, () => false)) await delay(15)
+        }
+        // KIRO_TEST_SESSION_LOCK: like real Kiro, a session another live process holds is refused.
+        if (process.env.KIRO_TEST_SESSION_LOCK) {
+          const lock = join(root, params.sessionId + '.lock')
+          const holder = Number(await readFile(lock, 'utf8').catch(() => '0'))
+          let alive = false
+          if (holder && holder !== process.pid) try { process.kill(holder, 0); alive = true } catch {}
+          if (alive) {
+            write({ id, error: { code: -32603, message: 'Internal error', data: 'Session is active in another process' } })
+            break
+          }
+          await writeFile(lock, String(process.pid))
+          lockFile = lock
         }
         if (session.failLoad) {
           delete session.failLoad
@@ -198,9 +287,12 @@ async function acp() {
         }
         // Kiro does not carry the model across worker processes.
         session.model = processModel || 'auto'
-        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
+        // A saved agent that no longer exists loads on kiro_default; the saved name is kept.
+        const savedAgent = session.session_state?.agent_name
+        modeId = !savedAgent ? startAgent : knownModes.includes(savedAgent) ? savedAgent : 'kiro_default'
+        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2), mode: modeId })
         for (const event of session.updates) update(params.sessionId, event)
-        reply(id, { models: models(session.model) })
+        reply(id, { models: models(session.model), modes: modes() })
         break
       case 'session/prompt': {
         if (active || params.sessionId !== session.info.sessionId) throw new Error('worker session overlap')
@@ -238,8 +330,15 @@ async function acp() {
           update(params.sessionId, agent('first ', 'one'))
           update(params.sessionId, agent('second', 'two'))
         } else if (text === 'permission' || text.startsWith('permission ')) {
+          // The agent's `tools` decide what the model can call at all (KIRO_TEST_IGNORE_TOOLS skips that, so a
+          // test can reach the companion's own refusal).
+          const wanted = permissionTool(text)
+          if (!toolAllowed(wanted) && !process.env.KIRO_TEST_IGNORE_TOOLS) {
+            await finish([agent('no tool')])
+            break
+          }
           active.permission = 'permission-' + ++permissionId
-          active.tool = permissionTool(text)
+          active.tool = wanted
           // Real Kiro streams the tool_call first, then asks with a toolCall that has no `kind`.
           const { kind: _kind, untracked, ...askedTool } = active.tool
           if (!untracked) update(params.sessionId, { sessionUpdate: 'tool_call', ...active.tool })
@@ -249,6 +348,12 @@ async function acp() {
               { kind: 'reject_once', optionId: 'deny' }, { kind: 'reject_always', optionId: 'never' },
             ],
           } })
+        } else if (text === 'which agent') {
+          await finish([agent('agent: ' + modeId)])
+        } else if (text.startsWith('which env ')) {
+          await finish([agent('env: ' + (process.env[text.slice('which env '.length)] ?? 'unset'))])
+        } else if (text === 'which policy') {
+          await finish([agent('policy: ' + policyText())])
         } else if (text === 'which engine') {
           const at = process.argv.indexOf('--agent-engine')
           await finish([agent('engine: ' + (at >= 0 ? process.argv[at + 1] : 'none'))])
@@ -290,6 +395,9 @@ async function acp() {
         }
     }
   }
+  // KIRO_TEST_SLOW_EXIT: the process takes that many ms to exit once its input closes, still holding its lock.
+  if (process.env.KIRO_TEST_SLOW_EXIT) await delay(Number(process.env.KIRO_TEST_SLOW_EXIT))
+  if (lockFile) try { unlinkSync(lockFile) } catch {}
 
   async function finish(events, reason = 'end_turn', live = events) {
     const { id } = active
@@ -313,6 +421,9 @@ async function acp() {
 
   async function save(events, credit, context) {
     session.info.updatedAt = new Date().toISOString()
+    // The first saved turn records the agent the session runs on.
+    session.session_state ??= {}
+    session.session_state.agent_name ??= modeId
     // Kiro saves the whole prompt as one user message, context block included.
     const userText = active.texts.length ? active.texts.join('\n') : ''
     session.updates.push(...active.images.map(userImage), ...(userText ? [user(userText)] : []), ...events)

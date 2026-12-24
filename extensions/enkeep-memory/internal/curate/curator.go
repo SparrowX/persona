@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/profile"
 	srcs "github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/sources"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
@@ -62,6 +63,10 @@ type Curator struct {
 	ProfileInput profile.InputProvider
 	// Workers > 1: the daily pass makes up to this many model calls at once (curate/prefetch.go); 0 or 1: one at a time.
 	Workers int
+	// Pressure, when set, is the host's pressure: the daily pass gives way to it (curate/yield.go). nil: never.
+	Pressure pressure.Source
+	// TuneGovernor adjusts a pass's governor before it starts (tests replace its clock; nil in production).
+	TuneGovernor func(*pressure.Governor)
 	// prefetchOpts overrides windowSize/probe in package-internal bounded-window tests;
 	// always zero-valued in production (written only by tests; default K = 3*W with internal watermark probe).
 	prefetchOpts prefetchOpts
@@ -161,9 +166,12 @@ type Curator struct {
 	// txf holds the files a daily pass writes beside the state until its commit (daily_txn.go).
 	txf txnFiles
 	// kbMu guards the persistent project-cache runtime and the dirty IDs from kb.changed. It is a leaf lock:
-	// never hold it across hub calls or the store lock.
-	kbMu sync.Mutex
-	kb   *kbProjectsRuntime
+	// never hold it across hub calls or the store lock. kbOnce initializes the runtime lazily; an isolated
+	// fast-path curator shares both with its parent so a staging store without a data directory still uses
+	// the disk cache loaded by the scheduled passes.
+	kbOnce sync.Once
+	kbMu   *sync.Mutex
+	kb     *kbProjectsRuntime
 	// stanceV2Hook holds test-only RSS sampler / unit-cap overrides for the
 	// isolated post-daily stance-v2 shadow pipeline.
 	stanceV2Hook stanceV2HookState
@@ -270,6 +278,7 @@ func (c *Curator) CloneForIsolatedRun(st *store.Store, src kbsrc.Source) *Curato
 		cp.pauseBg.Store(c.pauseBg.Load())
 		cp.pauseBgSet.Store(true)
 	}
+	c.shareKBProjects(cp)
 	return cp
 }
 
@@ -513,15 +522,43 @@ func formatRecordingBodyStateCursor(state string, bodyBytes int, updated time.Ti
 	return fmt.Sprintf("%s%s:%d", RecordingBodyStateCursorPrefix, state, bodyBytes)
 }
 
-func formatRecordingSkipCursor(reason string, updated time.Time) string {
+func recordingSkipReason(reason string) string {
 	reason = strings.ToLower(strings.TrimSpace(reason))
 	if reason == "" {
-		reason = "skipped"
+		return "skipped"
 	}
-	if !updated.IsZero() {
-		return fmt.Sprintf("%s%s:%d", RecordingSkipCursorPrefix, reason, updated.UTC().Unix())
+	return reason
+}
+
+func formatRecordingSkipCursor(reason string, updated time.Time) string {
+	if updated.IsZero() {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf("%s%s:%d", RecordingSkipCursorPrefix, recordingSkipReason(reason), updated.UTC().Unix())
+}
+
+// formatRecordingNonContentCursor keeps every deterministic non-content outcome in the synthetic
+// skip namespace, even when the listing has no Updated timestamp. A content signature must never
+// be reused as the cursor for an empty, private, missing, or triage-skipped recording: doing so
+// could make a later body arrival look unchanged.
+func formatRecordingNonContentCursor(reason string, updated time.Time) string {
+	if cur := formatRecordingSkipCursor(reason, updated); cur != "" {
+		return cur
+	}
+	return fmt.Sprintf("%s%s:0", RecordingSkipCursorPrefix, recordingSkipReason(reason))
+}
+
+// recordingContentSigUnchanged reports whether prev is the exact content signature currently
+// reported by the KB. Synthetic skip/body-state cursors never qualify. An empty current signature
+// fails open so recordings without version markers are still read and digested.
+func recordingContentSigUnchanged(prevRev, currRev string) bool {
+	prevRev = strings.TrimSpace(prevRev)
+	currRev = strings.TrimSpace(currRev)
+	if prevRev == "" || currRev == "" || prevRev != currRev {
+		return false
+	}
+	return !strings.HasPrefix(prevRev, RecordingSkipCursorPrefix) &&
+		!strings.HasPrefix(prevRev, RecordingBodyStateCursorPrefix)
 }
 
 func recordingBodyStateCursorUnchanged(prevRev string, updated time.Time) bool {
@@ -795,6 +832,9 @@ func (c *Curator) unitsWhereForKindsWithStatsAndResolutions(ctx context.Context,
 		byDay := kind == "chats" || srcs.DayKind(kind) // read with Day: listed whenever active since the day began
 		if kind == "" || !slices.Contains(unitKinds, kind) || (!byDay && !e.Updated.Before(end)) || (keep != nil && !keep(kind, e.ID)) {
 			continue
+		}
+		if err := yieldStep(ctx); err != nil {
+			return nil, 0, err
 		}
 		if kind == "recordings" {
 			if !c.recordingsEnabled() {
@@ -1344,6 +1384,10 @@ func (c *Curator) scanRecordingUnitsWithResolutions(ctx context.Context, day str
 		if !c.isRecordingDirty(id) && recordingSkipCursorUnchanged(c.recordingCursor(id), candidates[id].Updated) {
 			continue
 		}
+		// Each recording left is a read from the hub: give way between them.
+		if err := yieldStep(ctx); err != nil {
+			return nil, err
+		}
 		u, ok, err := c.recordingUnitWithResolutions(ctx, candidates[id], day, false, resolutions)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -1385,7 +1429,7 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 	}
 	d, err := c.src(ctx).Get(ctx, "recordings", e.ID)
 	if errors.Is(err, kbsrc.ErrNotFound) {
-		addRes("not_found", formatRecordingSkipCursor("not_found", e.Updated))
+		addRes("not_found", formatRecordingNonContentCursor("not_found", e.Updated))
 		return Unit{}, false, nil
 	}
 	if err != nil {
@@ -1393,10 +1437,7 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 		return Unit{}, false, err
 	}
 	if isPrivateMeta(d.Meta) {
-		skipCur := formatRecordingSkipCursor("private", e.Updated)
-		if skipCur == "" {
-			skipCur, _ = RecordingVersionSig(d)
-		}
+		skipCur := formatRecordingNonContentCursor("private", e.Updated)
 		addRes("private", skipCur)
 		return Unit{}, false, nil
 	}
@@ -1435,24 +1476,26 @@ func (c *Curator) recordingUnitWithResolutions(ctx context.Context, e wire.KBEnt
 		// preserving DirtyRecordings and cursors for retry.
 		if strings.TrimSpace(meta.BodyState) == "" {
 			if (prevRev != "" && currRev != "" && prevRev == currRev) || recordingSkipCursorUnchanged(prevRev, e.Updated) {
-				emptyCur := formatRecordingSkipCursor("empty", e.Updated)
-				if emptyCur == "" {
-					emptyCur = currRev
-				}
+				emptyCur := formatRecordingNonContentCursor("empty", e.Updated)
 				addRes("empty", emptyCur)
 			}
 		}
 		return Unit{}, false, nil
 	}
 	if len(rendered) == 0 {
-		emptyCur := formatRecordingSkipCursor("empty", e.Updated)
-		if emptyCur == "" {
-			emptyCur = currRev
-		}
+		emptyCur := formatRecordingNonContentCursor("empty", e.Updated)
 		addRes("empty", emptyCur)
 		return Unit{}, false, nil
 	}
 	c.clearBodyStateSkip("recordings/" + e.ID)
+	// A metadata-only change can dirty a recording whose content signature did not move. The body
+	// is known to be present here and the previous cursor is that same content signature, so no
+	// extraction or upgrade pass is needed. Returning no Unit also keeps prior entries out of the
+	// recording-upgrade retirement path. Skip/body-state cursors and empty signatures fail open.
+	if resolutions != nil && dirty && recordingContentSigUnchanged(prevRev, currRev) {
+		addRes("unchanged", "")
+		return Unit{}, false, nil
+	}
 	if currRev == "" {
 		currRev = "content:" + hash(strings.Join(rendered, "\n"))[:12]
 		if !forceInclude && !dirty && prevRev != "" && prevRev == currRev {

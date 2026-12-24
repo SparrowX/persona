@@ -9,8 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -20,73 +20,24 @@ var transcriptionReadyInterval = 30 * time.Second
 const transcriptionInfoTimeout = 3 * time.Second
 
 func meetingTranscriptionDefaultOf(v Settings) string {
-	if v.MeetingTranscriptionDefault != nil && *v.MeetingTranscriptionDefault == "hub" {
-		return "hub"
-	}
-	return "device"
+	return settings.MeetingTranscriptionDefault(v.MeetingTranscriptionDefault)
 }
 
 func meetingTranscriptionExtensionOf(v Settings) string {
-	if v.MeetingTranscriptionExtension != nil {
-		return *v.MeetingTranscriptionExtension
-	}
-	return ""
+	return settings.MeetingTranscriptionExtension(v.MeetingTranscriptionExtension)
 }
 
 func meetingGlossaryOf(v Settings) []string {
-	if v.MeetingGlossary != nil {
-		if terms, err := cleanGlossary(*v.MeetingGlossary); err == nil {
-			return terms
-		}
-	}
-	return []string{}
+	return settings.MeetingGlossary(v.MeetingGlossary)
 }
 
-// cleanGlossary keeps spellings, not instructions: one line per term, with the first spelling of a repeat kept.
-func cleanGlossary(terms []string) ([]string, error) {
-	out := make([]string, 0, min(len(terms), 200))
-	for _, term := range terms {
-		term = strings.Join(strings.Fields(term), " ")
-		if utf8.RuneCountInString(term) > 40 {
-			return nil, i18n.Err("assistant-meeting.bad_glossary")
-		}
-		if term == "" || slices.ContainsFunc(out, func(old string) bool { return strings.EqualFold(old, term) }) {
-			continue
-		}
-		out = append(out, term)
-		if len(out) > 200 {
-			return nil, i18n.Err("assistant-meeting.bad_glossary")
-		}
-	}
-	return out, nil
+func cleanGlossary(in []string) ([]string, error) {
+	return settings.CleanMeetingGlossary(in)
 }
 
-// readMeetingTranscriptionSettings decodes the raw fields so even wrong JSON types have their documented codes.
-// A missing field leaves it unchanged; null is not a string or a list of strings.
 func (s *Service) readMeetingTranscriptionSettings(v *Settings, mode, glossary, extension json.RawMessage) string {
-	if mode != nil {
-		if err := json.Unmarshal(mode, &v.MeetingTranscriptionDefault); err != nil || v.MeetingTranscriptionDefault == nil ||
-			(*v.MeetingTranscriptionDefault != "device" && *v.MeetingTranscriptionDefault != "hub") {
-			return "bad_transcription_mode"
-		}
-	}
-	if glossary != nil {
-		var terms []*string
-		if err := json.Unmarshal(glossary, &terms); err != nil || terms == nil {
-			return "bad_glossary"
-		}
-		values := make([]string, 0, len(terms))
-		for _, term := range terms {
-			if term == nil {
-				return "bad_glossary"
-			}
-			values = append(values, *term)
-		}
-		clean, err := cleanGlossary(values)
-		if err != nil {
-			return "bad_glossary"
-		}
-		v.MeetingGlossary = &clean
+	if code := settings.DecodeMeetingTranscriptionModeGlossary(&v.MeetingTranscriptionDefault, &v.MeetingGlossary, mode, glossary); code != "" {
+		return code
 	}
 	if extension != nil {
 		if err := json.Unmarshal(extension, &v.MeetingTranscriptionExtension); err != nil || v.MeetingTranscriptionExtension == nil {
@@ -375,63 +326,24 @@ func (s *Service) setMeetingTranscriptionDefault(ctx context.Context, raw json.R
 	}}, nil
 }
 
-// The owner's reminders while a meeting records (#22603, docs/assistant/meeting-minutes.md "Reminders while a meeting
-// records"): hub transcription bills by the second, and a meeting nobody ended (its recorder out of reach, or simply
-// forgotten) billed hours of room noise. The recording module reminds after quiet minutes with no speech and at the
-// limit of recording, and with the auto-end on ends a quiet meeting whose reminder nobody answered. Decided with the
-// owner: reminders on by default, the auto-end off. A calendar-matched meeting is reminded at the limit too: calendar
-// items carry no end yet (a follow-up reminds at its end plus 30 minutes once they do).
-
-// The defaults and bounds, in minutes; 0 turns a reminder off.
-const (
-	defaultMeetingQuietMinutes = 20
-	defaultMeetingLimitMinutes = 180
-	minMeetingQuietMinutes     = 5
-	maxMeetingQuietMinutes     = 240
-	minMeetingLimitMinutes     = 30
-	maxMeetingLimitMinutes     = 720
-)
-
-// codeBadMeetingGuard: a reminder's minutes are out of bounds.
-const codeBadMeetingGuard = "bad_meeting_guard"
+const codeBadMeetingGuard = settings.CodeBadMeetingGuard
 
 func meetingQuietMinutesOf(v Settings) int {
-	if m := v.MeetingQuietMinutes; m != nil && meetingMinutesOK(*m, minMeetingQuietMinutes, maxMeetingQuietMinutes) {
-		return *m
-	}
-	return defaultMeetingQuietMinutes
+	return settings.MeetingQuietMinutes(v.MeetingQuietMinutes)
 }
-
 func meetingLimitMinutesOf(v Settings) int {
-	if m := v.MeetingLimitMinutes; m != nil && meetingMinutesOK(*m, minMeetingLimitMinutes, maxMeetingLimitMinutes) {
-		return *m
-	}
-	return defaultMeetingLimitMinutes
+	return settings.MeetingLimitMinutes(v.MeetingLimitMinutes)
 }
-
 func meetingQuietAutoEndOf(v Settings) bool {
 	return v.MeetingQuietAutoEnd != nil && *v.MeetingQuietAutoEnd
 }
-
 func meetingRoomWebReadOf(v Settings) bool {
 	return v.MeetingRoomWebRead != nil && *v.MeetingRoomWebRead
 }
-
-// meetingMinutesOK: m is 0 (off) or within [lo, hi].
-func meetingMinutesOK(m, lo, hi int) bool { return m == 0 || m >= lo && m <= hi }
-
-// checkMeetingGuard refuses a PUT whose reminder minutes are out of bounds.
 func checkMeetingGuard(in Settings) error {
-	if m := in.MeetingQuietMinutes; m != nil && !meetingMinutesOK(*m, minMeetingQuietMinutes, maxMeetingQuietMinutes) {
-		return i18n.Err("assistant-meeting.bad_quiet_minutes", i18n.Args{"min": minMeetingQuietMinutes, "max": maxMeetingQuietMinutes})
-	}
-	if m := in.MeetingLimitMinutes; m != nil && !meetingMinutesOK(*m, minMeetingLimitMinutes, maxMeetingLimitMinutes) {
-		return i18n.Err("assistant-meeting.bad_limit_minutes", i18n.Args{"min": minMeetingLimitMinutes, "max": maxMeetingLimitMinutes})
-	}
-	return nil
+	return settings.CheckMeetingGuard(in.MeetingQuietMinutes, in.MeetingLimitMinutes)
 }
 
-// putMeetingGuard writes what the PUT says of the reminders into v.
 func putMeetingGuard(v *Settings, in Settings) {
 	if in.MeetingQuietMinutes != nil {
 		v.MeetingQuietMinutes = in.MeetingQuietMinutes

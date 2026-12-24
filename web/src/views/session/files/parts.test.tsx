@@ -1,8 +1,9 @@
 // The empty state every page shares (Empty): its line under the title wraps between words, so an English sentence is
 // never cut inside a word ("make sure t / he hub", web usability audit item 86); only a string too long for a line of
 // its own (a path, an id) may break inside it. Chrome's line breaking itself is checked by web/e2e/shell-connection.mjs.
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { fileKinds } from "./file-glyph";
 import { Empty, FileGlyph } from "./parts";
 
 describe("Empty", () => {
@@ -16,6 +17,8 @@ describe("Empty", () => {
 });
 
 describe("FileGlyph", () => {
+  beforeAll(() => fileKinds.load());
+
   it("renders restrained neutral text-ink-3 glyphs for both folders and files", () => {
     const folder = renderToStaticMarkup(<FileGlyph name="src" dir size={14} />);
     expect(folder).toContain("text-ink-3");
@@ -26,25 +29,20 @@ describe("FileGlyph", () => {
     expect(file).not.toContain("text-accent");
   });
 
-  it("uses distinct inline glyphs and reuses each glyph across its extensions", () => {
-    const groups = [
-      // the languages share file-code (the icon library: a language is said by the file's name, not by letters drawn)
-      ["app.py", "app.PY", "main.go", "app.ts", "app.tsx", "app.js", "app.jsx"],
-      ["README.md", "README.markdown"], ["script.sh", "script.bash", "script.zsh"], ["seed.sql"],
-      ["data.json", "data.jsonl", "data.yml", "data.yaml", "data.toml", "data.xml"],
-      ["Package.swift", "index.html"], ["notes.txt", "notes.docx"], ["table.csv", "table.xlsx"],
-      ["photo.png", "photo.jpeg"], ["Makefile", "backup.zip", "paper.pdf"],
-    ];
-    const glyph = (name: string) => renderToStaticMarkup(<FileGlyph name={name} inline />);
-    const variants = groups.map(([first, ...aliases]) => {
-      const html = glyph(first);
-      expect(html).toContain('stroke="currentColor"');
-      expect(html).toContain('aria-hidden="true"');
-      for (const alias of aliases) expect(glyph(alias)).toBe(html);
-      return html;
-    });
-    expect(new Set(variants).size).toBe(groups.length);
-    const folder = renderToStaticMarkup(<FileGlyph name="folder.py" dir inline />);
-    expect(variants).not.toContain(folder);
+  it("draws the same glyph in the same color in a link and in a listing", () => {
+    const drawn = (html: string) => [/style="([^"]*)"/.exec(html)?.[1] ?? "", html.slice(html.indexOf(">") + 1)];
+    for (const name of ["README.md", "paper.pdf", "table.csv", "clip.mp4", "backup.zip", "app.ts", "Makefile"]) {
+      const [link, listing] = [renderToStaticMarkup(<FileGlyph name={name} inline />), renderToStaticMarkup(<FileGlyph name={name} />)];
+      expect(link).toContain('aria-hidden="true"');
+      expect(link).toContain('class="path-link-glyph"');
+      expect(drawn(link)[1], name).toContain("<path");
+      expect(drawn(link), name).toEqual(drawn(listing));
+    }
+    expect(renderToStaticMarkup(<FileGlyph name="folder.py" dir inline />)).toBe(renderToStaticMarkup(<FileGlyph name="folder" dir inline />));
+  });
+
+  it("colors a kind of file and leaves the others the color of their place", () => {
+    expect(renderToStaticMarkup(<FileGlyph name="paper.pdf" />)).toContain("--hue-red");
+    for (const name of ["app.ts", "backup.zip", "Makefile"]) expect(renderToStaticMarkup(<FileGlyph name={name} />), name).not.toContain("style=");
   });
 });

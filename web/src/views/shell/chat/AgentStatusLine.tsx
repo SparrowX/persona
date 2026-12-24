@@ -33,6 +33,8 @@ export interface AgentStatusLineProps {
   onCompact?: () => boolean | void | Promise<boolean | void | unknown>;
   compactBlocked?: boolean;
   onJumpToItem?: (id: string) => void;
+  /** The plain main chat (#16898, lib/looks.ts): no context meter. */
+  noContext?: boolean;
 }
 
 function pathParts(path: string | undefined): string[] {
@@ -102,14 +104,14 @@ export function useStatusControls(entry?: ComposerEntry) {
 
 import { AGENT_STATUS_ITEM_CLASS } from "../../chat/ChatControlAtoms";
 
-function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompact, compactBlocked, onJumpToItem, entry, leading, trailing, hasAction }: AgentStatusLineProps) {
+function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompact, compactBlocked, onJumpToItem, entry, leading, trailing, hasAction, noContext = false }: AgentStatusLineProps) {
   const setBottomActionEl = useContext(ComposerBottomActionSlot)?.[1];
   const { entries, variants, wants } = useStatusControls(entry);
   const isAssistant = Boolean(assistant || session.assistant);
   const source = wants(COMPOSER_STATUS_SOURCE) && showSource && sourceSubtitle(session)
     ? <ComposerSource session={session} assistant variant={variants[COMPOSER_STATUS_SOURCE]} /> : null;
   const place = wants(COMPOSER_STATUS_WORKSPACE) && !isAssistant ? workingLocation(session) : null;
-  const hasContext = wants("core/composer.context-meter") && (currentContextTokens(session) > 0 || hasSessionTokenUsage(items));
+  const hasContext = !noContext && wants("core/composer.context-meter") && (currentContextTokens(session) > 0 || hasSessionTokenUsage(items));
   const needQuota = !isAssistant && wants(COMPOSER_STATUS_QUOTA);
   const accounts = useUsageWindows(needQuota);
   const now = useNow(30_000, needQuota && accounts.length > 0);

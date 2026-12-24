@@ -241,6 +241,7 @@ func (s *Service) storedInboxItem(ctx context.Context, id string) (InboxItem, bo
 // rows, holding b.saving as InboxForget does, so a source's data deleted meanwhile does not come back (a reopen of
 // items memory has does not wait for the saves under way). The next round forgets one that stays done.
 func (s *Service) restoreInbox(ctx context.Context, ids []string) {
+	s.syncInboxMainHandoff(ctx)
 	st := s.inboxDB()
 	if st == nil {
 		return

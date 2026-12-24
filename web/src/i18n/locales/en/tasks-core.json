@@ -129,7 +129,6 @@
   "start_detail_launcher": "Launcher",
   "start_detail_folder": "Folder",
   "section_brief": "Brief & acceptance criteria",
-  "brief_only": "Brief",
   "brief_goal": "Goal",
   "brief_expect": "Expected time",
   "brief_expect_minutes": "{minutes} min",

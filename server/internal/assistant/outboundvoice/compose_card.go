@@ -22,6 +22,9 @@ import (
 const (
 	composeOriginalDraftMaxRunes = 600
 	composeInboxNoteMaxRunes     = 600
+	preSendWarningsMaxItems      = 4
+	preSendWarningsMaxItemRunes  = 200
+	preSendWarningsMaxTotalRunes = 600
 )
 
 // ValidateMessageSendPurpose validates the optional purpose field on message_send
@@ -180,6 +183,50 @@ func PrependSummaryHint(lang i18n.Lang, summary, hint string) string {
 		return hint
 	}
 	return hint + "\n\n" + summary
+}
+
+// FormatPreSendWarningsHint formats sender-only pre-send warnings into a single bounded,
+// localized read-only notice line for message_send approval cards. It strips control and
+// invisible format characters, flattens newlines/tabs into spaces, clips each item to 200
+// runes, deduplicates, keeps at most 4 items, and bounds the formatted line to 600 runes.
+// Returns "" when no non-empty warnings remain.
+func FormatPreSendWarningsHint(lang i18n.Lang, warnings []string) string {
+	if len(warnings) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, min(len(warnings), preSendWarningsMaxItems))
+	items := make([]string, 0, min(len(warnings), preSendWarningsMaxItems))
+	for _, raw := range warnings {
+		if len(items) >= preSendWarningsMaxItems {
+			break
+		}
+		clean := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' || r == '\t' || r == '\u2028' || r == '\u2029' {
+				return ' '
+			}
+			if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, strings.TrimSpace(raw))), " ")
+		if clean == "" {
+			continue
+		}
+		clean = clipComposeRunes(clean, preSendWarningsMaxItemRunes)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		items = append(items, clean)
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	sep := i18n.T(lang, "assistant-outbound.compose_pre_send_warnings_sep")
+	formatted := i18n.T(lang, "assistant-outbound.compose_pre_send_warnings", i18n.Args{
+		"warnings": strings.Join(items, sep),
+	})
+	return clipComposeRunes(formatted, preSendWarningsMaxTotalRunes)
 }
 
 // AttachComposeInboxAnnotations clones wireReport (NEVER mutating TelemetryLintReport) and attaches
@@ -702,6 +749,7 @@ func BuildMessageSendCardArtifacts(
 	composed bool,
 	baselineText string,
 	missingDecisionAsk, dialectResidual bool,
+	preSendWarnings ...string,
 ) (
 	wireReport, rawReport *proto.VoiceLintReport,
 	draftSHA, summary string,
@@ -724,6 +772,9 @@ func BuildMessageSendCardArtifacts(
 			normalizeLineEndings(prepared.EditableText) != normalizeLineEndings(baselineText)
 		composeAnnotated = wantOrig || missingDecisionAsk || dialectResidual
 		wireReport, summary = AttachComposeCardAnnotations(lang, wireReport, summary, composed, prepared.EditableText, baselineText, missingDecisionAsk, dialectResidual)
+	}
+	if hint := FormatPreSendWarningsHint(lang, preSendWarnings); hint != "" {
+		summary = PrependSummaryHint(lang, summary, hint)
 	}
 	mentions := outboundtext.PreparedMentions(prepared.Bindings)
 	envPrep = PrepareMessageSendEnvelope(channel, target, replyTo, replyInThread, string(defaultSender), sourceAccount, prepared.EditableText, mentions, nil, nil)

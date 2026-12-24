@@ -11,10 +11,12 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { setSidebarCollapsed } from "../lib/layout";
+import { setLook } from "../lib/looks";
 import { getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
 import { addPageGroup } from "../lib/sidebar-page-more";
 import { reset } from "../lib/store";
 import { SidebarPagesGroup } from "./settings/SidebarPages";
+import { arrangePageList, SidebarPageList } from "./SidebarPageList";
 import { NavGrid, Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,7 +103,7 @@ describe("更多 in the sidebar", () => {
     expect(pageLinks()).not.toContain("待办");
     act(() => more.click());
     expect(more.getAttribute("aria-expanded")).toBe("true");
-    expect(moreRows()).toEqual(["收件箱", "待办", "外部评审", "定时任务", "知识库", "资源", "设置"]);
+    expect(moreRows()).toEqual(["收件箱", "待办", "定时任务", "知识库", "资源", "设置"]);
     expect(localStorage.getItem("fold:pages:more")).toBe("0");
     // the head's assistant menu lists no pages, only its own Settings row
     const head = await headMenuRows();
@@ -165,8 +167,8 @@ describe("更多 in the sidebar", () => {
     const labels = [...host.querySelectorAll("nav a")].map((a) => a.getAttribute("aria-label"));
     expect(labels).not.toContain("收件箱");
     const more = host.querySelector<HTMLButtonElement>('nav button[aria-haspopup="menu"]')!;
-    // Inbox, put away, and the pages used now and then
-    expect(more.getAttribute("aria-label")).toBe("更多（6 个页面）");
+    // Inbox, put away, and the pages used now and then (review-center is opt-in)
+    expect(more.getAttribute("aria-label")).toBe("更多（5 个页面）");
     act(() => more.click());
     await flush();
     expect(menuRows()).toContain("收件箱");
@@ -202,7 +204,7 @@ describe("设置 › 通用 › 侧栏", () => {
     expect(topPageLinks()).toEqual(["总览", "收件箱", "待办"]);
 
     // pages tucked under More by default appear switched off in Settings, including Settings itself (never locked)
-    for (const [label, key] of [["外部评审", "review-center"], ["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
+    for (const [label, key] of [["定时任务", "routines"], ["知识库", "kb"], ["资源", "machines"], ["设置", "settings"]] as const) {
       expect(sw(label).getAttribute("aria-checked"), label).toBe("false");
       expect(sw(label).disabled, label).toBe(false);
       expect(rowText(key), label).toContain("位于「更多」中");
@@ -344,5 +346,69 @@ describe("设置 › 通用 › 侧栏", () => {
     expect(host.textContent).not.toContain("显示「更多」");
     expect(getSidebarPrefs().hidden).toEqual(["kb"]);
     expect(host.textContent).toContain("位于「更多」中");
+  });
+
+  it("hides Pages and custom u: groups in Agents-only mode on both expanded Sidebar and collapsed SidebarRail while keeping Settings in the assistant menu (#40459)", async () => {
+    const work = addPageGroup([""], "自定义分组");
+    setPageGroup("kb", work);
+    setPageShown("settings", true);
+    setLook("sidebar_view", "agents");
+
+    // Expanded sidebar: Pages, More, and custom u: group are hidden; Settings stays in the assistant menu.
+    act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    expect(host.querySelector(`[data-page-group="${work}"]`)).toBeNull();
+    expect(host.querySelector('a[href="/settings"]')).toBeNull();
+    expect(moreButton()).toBeUndefined();
+    expect(await headMenuRows()).toContain("设置");
+
+    // Collapsed rail: Pages icons, custom u: group, and rail More menu are hidden; Settings stays in the assistant menu.
+    act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const railNav = host.querySelector<HTMLElement>('[data-sidebar-rail] nav[aria-label="页面"]')!;
+    expect(railNav.querySelectorAll("a")).toHaveLength(0);
+    expect(railNav.querySelectorAll("button")).toHaveLength(0);
+    expect(await headMenuRows()).toContain("设置");
+  });
+
+  it("omits hidden destinations (New group, Top, More) from an extension page's Move menu in Agents-only mode (#40459)", async () => {
+    setLook("sidebar_view", "agents");
+    const extA = { k: "p:ext-a/home", label: "Ext A", icon: "plug" as const, to: { name: "home" as const } };
+    const extB = { k: "p:ext-b/home", label: "Ext B", icon: "plug" as const, to: { name: "home" as const } };
+    const singleGroupList = arrangePageList([{ id: "ext-a", title: "Ext A Group", pages: [extA] }], []);
+    const twoGroupList = arrangePageList(
+      [
+        { id: "ext-a", title: "Ext A Group", pages: [extA] },
+        { id: "ext-b", title: "Ext B Group", pages: [extB] },
+      ],
+      [],
+    );
+
+    // Single extension group: no Move to group submenu (no other visible destination).
+    act(() => root.render(<SidebarPageList list={singleGroupList} reg={() => () => {}} hover={() => {}} activeKey="" go={() => () => {}} />));
+    await flush();
+    const singleRow = host.querySelector<HTMLAnchorElement>('[data-page-group="ext-a"] a')!;
+    act(() => singleRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    expect(menuRows().some((r) => r.includes("移动到分组"))).toBe(false);
+    await closeMenu();
+
+    // Two extension groups: Move to group lists only visible extension groups, never New group / Top / More.
+    act(() => root.render(<SidebarPageList list={twoGroupList} reg={() => () => {}} hover={() => {}} activeKey="" go={() => () => {}} />));
+    await flush();
+    const rowA = host.querySelector<HTMLAnchorElement>('[data-page-group="ext-a"] a')!;
+    act(() => rowA.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })));
+    await flush();
+    const moveItem = [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((el) => el.textContent?.includes("移动到分组"))!;
+    expect(moveItem).toBeDefined();
+    act(() => moveItem.click());
+    await flush();
+    const subItems = menuRows();
+    expect(subItems).toContain("Ext A Group");
+    expect(subItems).toContain("Ext B Group");
+    expect(subItems.some((r) => r.includes("新建分组"))).toBe(false);
+    expect(subItems).not.toContain("更多");
+    expect(subItems).not.toContain("顶部");
+    await closeMenu();
   });
 });

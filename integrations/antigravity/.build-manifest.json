@@ -10,9 +10,9 @@
   },
   "files": {
     "src/acp.js": {
-      "srcSha256": "84f82a862d878b249a1f270f2db77cb2cee33116e24a5748d75b9e1a133411c5",
+      "srcSha256": "1e58ade5022db9d842da26e693c78c0e0ad0d410c6231859d18f1b7d84b7d618",
       "out": "lib/acp.js",
-      "outSha256": "e3294131a15063fd1d2261bc13bb88f004c372d1e573aff7dc2938a881f1518f"
+      "outSha256": "cd5f4fa7ed5046120b61e29c5693a524917b80af342b01207f4f5725013c6587"
     },
     "src/background.js": {
       "srcSha256": "aff826d6aae304938df42901117187e6f8a760016347da1440666148a113f7af",
@@ -160,9 +160,9 @@
       "outSha256": "0693357600bbc3b70467fea6b6d9ee4d3550799c64297ecd10cd8598a0cef37f"
     },
     "src/turn-lifecycle.ts": {
-      "srcSha256": "c1fbae8bd544bcbc98412278ea5d4d0fe8fd08ea5048ca168e960567abc879af",
+      "srcSha256": "e77c6cbc4d1d17b21e05a50f9a0ca6f68f95fd764a0fc8401e79430f23dbdb03",
       "out": "lib/turn-lifecycle.js",
-      "outSha256": "6cfd8b839dcfb55d0318ae28e20a333acba1a7829180a1c768e19c4beaeb24fa"
+      "outSha256": "408e225af832663ac56cab5281d400554072a8cb38e3b62a361df9781efdd44c"
     },
     "src/turn-machine.ts": {
       "srcSha256": "6018e9b9571b6f241a40f31d5cfe6102a87cf310e976834401351f9f8019a6d0",
@@ -180,9 +180,9 @@
       "outSha256": "ce78aa2924d3f1baab5cd23731dcd82ac12d55a25d111fcb4e3228e3e413c5b9"
     },
     "src/work-progress.ts": {
-      "srcSha256": "3251b98a139b5e32167efee20f609af75935fc05925eb51664382cae068b8dcf",
+      "srcSha256": "930ae8402f126bd63f7af7a5436cd367d7ea4dbfeeafd6383feb4379d3535452",
       "out": "lib/work-progress.js",
-      "outSha256": "2809ff7754c4f4fd40d3591f67de3a2b76dc762eca6f8063f894c8ad2d98546a"
+      "outSha256": "9845ccbfd72cb84753d985a6735c328f0cf23829e71b5b158ce0c7dd3fb93c87"
     }
   }
 }

@@ -46,6 +46,8 @@ internal class SpatialServerEventDispatcher(
     private val onApplyTerminalEvent: (TerminalEvent, Long?) -> Unit,
     private val onApplyTerminalControlEvent: (TerminalControlEvent, Long?) -> Unit,
     private val onEventStreamHello: (Hello, Long?) -> Unit,
+    private val onEventStreamHelloDeliveredLocked: (Hello, Long, OkHttpHubConnection?) -> Unit = { _, _, _ -> },
+    private val onIsEventStreamHelloCurrentForSocketLocked: (Long, OkHttpHubConnection) -> Boolean = { _, _ -> true },
     private val onEventStreamPong: (String?, Long?) -> Unit,
     private val onEnsureTerminalPreview: (SessionKey, Long?, Boolean) -> Unit,
     private val onRefreshLiveSnapshot: suspend (
@@ -63,7 +65,15 @@ internal class SpatialServerEventDispatcher(
     private val onSavedPromptsEvent: (manager: String?, hubGen: Long) -> Unit,
     private val onStarredMessagesEvent: (manager: String?, hubGen: Long) -> Unit,
     private val onHubUpdateEvent: (update: persona.core.contracts.api.HubUpdateStatus, redacted: Boolean, hubGen: Long) -> Unit,
+    private val onManagersEvent: (hubGen: Long) -> Unit = {},
+    private val onExtensionOperationEvent: (event: persona.core.contracts.ExtensionOperationEvent, hubGen: Long) -> Unit = { _, _ -> },
+    private val onPrepareMachinesManagementReconcileLocked: (
+        hubGen: Long,
+        current: SpatialUiState,
+        machines: List<persona.core.contracts.Machine>,
+    ) -> ((SpatialUiState) -> SpatialUiState) = { _, _, _ -> { st -> st } },
     private val onReconcileSessionsLocked: (incoming: List<Session>, complete: Boolean, machineId: String?) -> List<SessionKey>,
+    private val onReconcileModelsAfterSessionsMergedLocked: (incoming: List<Session>, removedKeys: List<SessionKey>) -> Unit = { _, _ -> },
     private val onVisibilityChanged: () -> Unit,
     private val onLiveSessionActivity: (hubGen: Long) -> Unit,
     private val onMessageDeliveredOrKeptLocked: (SessionKey, String) -> Unit,
@@ -125,7 +135,14 @@ internal class SpatialServerEventDispatcher(
         }
     }
 
-    fun applyServerEventForTest(event: ServerEvent, expectedHubGen: Long? = null) {
+    @Volatile
+    internal var liveConnectionStateOverrideForTest: ((OkHttpHubConnection) -> persona.core.contracts.api.ConnectionState)? = null
+
+    fun applyServerEventForTest(
+        event: ServerEvent,
+        expectedHubGen: Long? = null,
+        liveConnectionOverride: OkHttpHubConnection? = null,
+    ) {
         val hubGen: Long
         val hubScope: HubScope
         val transport: ChatTransport?
@@ -136,7 +153,7 @@ internal class SpatialServerEventDispatcher(
             hubScope = runtime.activeHubScope ?: HubScope("test-hub", "gen-$hubGen")
             transport = runtime.activeChatTransport
             activeScope = runtime.hubCoroutineScope ?: defaultScope
-            liveConn = runtime.activeLiveConnection
+            liveConn = liveConnectionOverride ?: runtime.activeLiveConnection
         }
         applyServerEvent(
             event = event,
@@ -160,9 +177,31 @@ internal class SpatialServerEventDispatcher(
         when (event) {
             is MachinesEvent -> synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != hubGen) return
+                val isRevokedLive = (state.value.workspaceMode as? WorkspaceMode.Live)?.connectionState ==
+                    persona.core.contracts.api.ConnectionState.Revoked
+                if (liveConnection != null) {
+                    val liveConnState = liveConnectionStateOverrideForTest?.invoke(liveConnection) ?: liveConnection.state.value
+                    if (runtime.activeLiveConnection !== liveConnection ||
+                        liveConnState == persona.core.contracts.api.ConnectionState.Revoked ||
+                        isRevokedLive
+                    ) {
+                        return
+                    }
+                    // Require validated FIFO Hello provenance for every live MachinesEvent — including during
+                    // the disconnected interval when currentHello is null — so delayed prior-socket frames can
+                    // never overwrite fresher state or advance roster sequences.
+                    if (!onIsEventStreamHelloCurrentForSocketLocked(hubGen, liveConnection)) {
+                        return
+                    }
+                } else if (runtime.activeDemoHub == null && isRevokedLive) {
+                    return
+                }
                 runtime.machinesEventSeq += 1L
+                runtime.machinesRosterAuthoritySeq += 1L
+                val applyManagementReconcile = onPrepareMachinesManagementReconcileLocked(hubGen, state.value, event.machines)
                 state.update { current ->
-                    runtime.reconcileMachinesForRemoteScreenLocked(current, event.machines)
+                    val withMachines = runtime.reconcileMachinesForRemoteScreenLocked(current, event.machines)
+                    applyManagementReconcile(withMachines)
                 }
             }
             is SessionsEvent -> {
@@ -196,6 +235,9 @@ internal class SpatialServerEventDispatcher(
                         val combined = runtime.mergeMachineSessionsEventLocked(current.sessions, event.machineId, effectiveSessions)
                         current.copy(sessions = combined)
                     }
+                    // R54-P2-9: Reconcile assistant models AFTER merging incoming machine rows into `state.sessions`
+                    // so a temporarily absent session returning after TTL sees the updated `activeAssistantSession`!
+                    onReconcileModelsAfterSessionsMergedLocked(effectiveSessions, confirmedRemovals)
                     promotedTerminalKeys = onFindPromotedStubTerminalsLocked(previousSessions)
                     val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     assistantManagerChanged = prevManager != nextManager
@@ -223,6 +265,7 @@ internal class SpatialServerEventDispatcher(
                         if (nextSessions === current.sessions) current else current.copy(sessions = nextSessions)
                     }
                     confirmedRemovals = onReconcileSessionsLocked(listOf(event.session), false, null)
+                    onReconcileModelsAfterSessionsMergedLocked(listOf(event.session), confirmedRemovals)
                     promotedTerminalKeys = onFindPromotedStubTerminalsLocked(previousSessions)
                     val nextManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     assistantManagerChanged = prevManager != nextManager
@@ -322,13 +365,22 @@ internal class SpatialServerEventDispatcher(
                 runtime.recordInteractionReansweredLocked()
                 state.update { current -> SpatialServerEventProjection.applyInteractionReanswered(current, event) }
             }
-            is Hello -> onEventStreamHello(event, hubGen)
+            is Hello -> {
+                synchronized(runtime.hubStorageLock) {
+                    if (runtime.lifecycleGen == hubGen) {
+                        onEventStreamHelloDeliveredLocked(event, hubGen, liveConnection)
+                    }
+                }
+                onEventStreamHello(event, hubGen)
+            }
             is Pong -> onEventStreamPong(event.id, hubGen)
             is TerminalEvent -> onApplyTerminalEvent(event, hubGen)
             is TerminalControlEvent -> onApplyTerminalControlEvent(event, hubGen)
             is SavedPromptsEvent -> onSavedPromptsEvent(event.manager, hubGen)
             is StarredMessagesEvent -> onStarredMessagesEvent(event.manager, hubGen)
             is persona.core.contracts.HubUpdateEvent -> onHubUpdateEvent(event.update, event.redacted, hubGen)
+            is persona.core.contracts.ManagersEvent -> onManagersEvent(hubGen)
+            is persona.core.contracts.ExtensionOperationEvent -> onExtensionOperationEvent(event, hubGen)
             else -> {
                 if (liveConnection == null) return
                 when (SpatialServerEventProjection.classifyRefreshSignal(event)) {

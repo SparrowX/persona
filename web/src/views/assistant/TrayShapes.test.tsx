@@ -210,6 +210,25 @@ describe("tray row and fold shapes (#24596)", () => {
     expect(host.querySelector<HTMLButtonElement>("[data-verify-pick='task:v2']")?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("keeps the server recheck notice free of claimed-result provenance styling", async () => {
+    const recheck = makeTodo({
+      id: "recheck",
+      title: "Recheck delivery",
+      supervision: {
+        supervisor: "main",
+        state: "user_check",
+        acceptance_recheck: { reason: "delivery", requested_at: at, queued: true },
+        progress: { kind: "done", text: "Agent says it is live", at },
+        reviews: [{ verdict: "accepted", at, note: "Earlier result" }],
+      },
+    });
+    await serveTodos([recheck]);
+    await renderTray("verify", entriesWith({ verify: [needsTask(recheck, "done")] }));
+    const row = host.querySelector<HTMLElement>('[data-needs-row="task:recheck"]')!;
+    expect(row.textContent).toContain(t("assistant-brief.recheck_returned", { reason: t("assistant-brief.recheck_reason_delivery") }));
+    expect(row.querySelector("[data-story-confidence]")).toBeNull();
+  });
+
   it("keeps direction provenance and the pending-verification kicker in the verify drawer picker and header (#32441)", async () => {
     await act(async () => {
       applyLeadersEvent([{ id: "dir-release", name: "Release Pipeline" }]);

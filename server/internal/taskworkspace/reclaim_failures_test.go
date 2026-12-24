@@ -60,3 +60,22 @@ func TestReclaimTemporaryRefusalsNeverPause(t *testing.T) {
 		}
 	}
 }
+
+func TestPreClaimPermanentInspectFailureDeadLetters(t *testing.T) {
+	closed := time.Now().UTC()
+	for _, code := range []string{"workspace_drift", "identity_mismatch", "git_layout_mismatch", "not_found"} {
+		t.Run(code, func(t *testing.T) {
+			r := *testWorkspaceRecord("ready", nil, nil)
+			reply := Record{Error: Failure(code, "inspect", r.OperationID, "repo", r.Plan.RootPath)}
+			for i := 1; i <= reclaimFailureLimit; i++ {
+				r.ApplyReclaimReply(closed, reply)
+				if r.ReclaimClaim != nil {
+					t.Fatalf("attempt %d: unexpected claim", i)
+				}
+				if r.ReclaimPaused(closed) != (i == reclaimFailureLimit) {
+					t.Fatalf("attempt %d: paused=%v, failures=%+v", i, r.ReclaimPaused(closed), r.ReclaimFailures)
+				}
+			}
+		})
+	}
+}

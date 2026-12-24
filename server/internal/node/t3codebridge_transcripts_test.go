@@ -82,7 +82,7 @@ func TestT3CodeClaudeThreadIsListedOnceAndTakesWhatIsSentToItsTranscript(t *test
 	f := newFakeT3Code(t)
 	f.threads = []map[string]any{
 		{"threadId": "thr-1", "projectId": "proj-1", "title": "Tidy the build", "status": "completed",
-			"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "runtimeMode": "full-access",
+			"providerInstanceId": "custom", "model": "gpt-5", "runtimeMode": "full-access",
 			"interactionMode": "default", "latestRunId": "run:thread:thr-1:ordinal:3", "itemCount": 5,
 			"updatedAt": "2026-12-04T10:00:00.000Z"},
 		{"threadId": "thr-2", "projectId": "proj-2", "title": "Docs", "status": "completed",
@@ -93,7 +93,7 @@ func TestT3CodeClaudeThreadIsListedOnceAndTakesWhatIsSentToItsTranscript(t *test
 	useFakeT3Code(t, f)
 	db := t3codeStateDBIn(t, filepath.Join(os.Getenv("T3CODE_HOME"), "userdata"))
 	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "claudeAgent", earlier, 1, 2)
-	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "claudeAgent", sdkSession, 3, 3)
+	t3codeProviderThread(t, db, "thr-1", "claudeAgent", "custom", sdkSession, 3, 3)
 	t3codeProviderThread(t, db, "thr-2", "codex", "codex", "019ae000-0000-7000-8000-000000000001", 1, 1)
 	n, _ := runtimeNode(t)
 	t3codeTranscript(t, n, sdkSession, answer)

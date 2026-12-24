@@ -1754,3 +1754,51 @@ test('Wave 63 R5 (Astra R4-P2-02): mixed-owner quiet projection matches per-row 
   assert.equal(c3.visibleIds.has('f-exp'), false);
   assert.equal(c3.promoteForeignExplicit, true);
 });
+
+test('Running terminal mode filters pane_source/desktop origins and keeps machine grouping forced across setter calls (#40479)', async () => {
+  const sessions = [
+    agent('term-live', { pane_id: 'w1:p1', pane_source: 'terminal' }),
+    agent('feishu-by-pane-source', { pane_id: 'botmux:t1', pane_source: 'feishu' }),
+    agent('feishu-by-prefix', { pane_id: 'botmux:t2' }),
+    agent('desktop-by-pane-source', { pane_id: 'w1:p2', pane_source: 'desktop' }),
+    agent('desktop-paseo-with-pane', { pane_id: 'orca:tab:leaf', host: 'paseo', source_kind: 'runtime' }),
+    agent('desktop-orca-chat-with-pane', { pane_id: 'w1:p3', source_kind: 'runtime', source_instance_id: 'orca' }),
+    agent('desktop-codex-app-with-pane', { pane_id: 'w1:p4', space_kind: 'codex_app' })
+  ];
+  const { workspace, state } = await opened({ sessions, machines: [machine('m1')] });
+
+  workspace.setGroupingMode('space');
+  assert.equal(workspace.groupingMode, 'space');
+
+  // Entering Running mode filters out Feishu/Botmux and desktop sessions and forces machine grouping.
+  workspace.setRunningTerminalOnly(true);
+  assert.equal(workspace.groupingMode, 'machine');
+  assert.deepEqual(workspace.visibleRows().map((r) => r.id), ['term-live']);
+  assert.ok(workspace.groups.every((g) => g.id.startsWith('machine/')));
+
+  // Calling setGroupingMode while Running mode is active remembers the new preference without leaving machine grouping.
+  workspace.setGroupingMode('repo');
+  assert.equal(workspace.groupingMode, 'machine', 'effective grouping stays forced to machine in Running mode');
+  assert.ok(workspace.groups.every((g) => g.id.startsWith('machine/')));
+  assert.deepEqual(workspace.visibleRows().map((r) => r.id), ['term-live']);
+
+  // Leaving Running mode restores the user's updated preferred grouping ('repo') and all rows.
+  workspace.setRunningTerminalOnly(false);
+  assert.equal(workspace.groupingMode, 'repo', 'exiting Running mode restores saved preference');
+  assert.equal(workspace.unpinnedRows.length, sessions.length);
+  assert.equal(workspace.sourceRows.length, sessions.length);
+
+  // Persisted view payload reflects the updated preferred grouping.
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  const saved = JSON.parse(state.views.get('hub:work:agent-workspace') || '{}');
+  assert.equal(saved.grouping, 'repo');
+
+  // Re-entering Running mode and calling setGroupingMode('space') also preserves machine grouping.
+  workspace.setRunningTerminalOnly(true);
+  assert.equal(workspace.groupingMode, 'machine');
+  workspace.setGroupingMode('space');
+  assert.equal(workspace.groupingMode, 'machine', 'switching preference to space keeps machine forced in Running mode');
+  workspace.setRunningTerminalOnly(false);
+  assert.equal(workspace.groupingMode, 'space');
+  assert.equal(workspace.visibleRows().length, sessions.length);
+});

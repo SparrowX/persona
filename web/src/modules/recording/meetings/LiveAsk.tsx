@@ -1,7 +1,10 @@
-// Just me on the live meeting (docs/web/web.md "Meetings", Just me): a box to ask Persona privately (only the owner
-// sees it, a lock says so), the last few questions with their answers read back from the main chat as they are written,
-// a retry where one didn't go out, and a way to the main chat where the exchange stays.
-import { useEffect, useState, useSyncExternalStore } from "react";
+// Just me on the live meeting (docs/web/web.md "Meetings", Just me):
+// - Default ("direct") mode: fast independent direct model answers grounded in live captions, auto-explanations,
+//   optional follow-up card context, and prior private Q&A history — running in parallel with auto-explainer
+//   without queuing behind the main chat.
+// - Explicit ("main_chat") mode: keeps reading answers back from the main chat as they are written.
+// - Shows ALL private Q&As of the session (no 3-item truncation), hidden entirely when disabled in Settings.
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../../i18n";
 import { api, sessionPath } from "../../../lib/api";
 import { navigate, routePath } from "../../../lib/router";
@@ -10,12 +13,20 @@ import type { ItemsPage } from "../../../lib/types";
 import { Spinner } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { MEETING_CONVERSATION_FEATURE } from "../meeting-thread";
-import { askJustMe, justMeAnswer, justMeAsks, justMeRecording, retryJustMe, subscribeJustMe, type JustMeAsk } from "./just-me";
+import { liveClock } from "./meeting-parts";
+import {
+  askJustMe,
+  justMeAnswer,
+  justMeAsks,
+  justMeRecording,
+  retryJustMe,
+  subscribeJustMe,
+  type JustMeAsk,
+  type JustMeRef,
+} from "./just-me";
 import type { Recording } from "./recorder";
 
-/** How many of the meeting's questions the card shows (the main chat keeps them all). */
-const SHOWN = 3;
-/** The main chat's newest turns read for an answer. */
+/** The main chat's newest turns read for an answer (used only in main_chat mode). */
 const TURNS = "turns=20&fold_work=1&lazy_images=1";
 
 /** Just me goes with the meeting conversation (`meeting_conversation`, phase 1): a hub without it has no `…/just-me`. */
@@ -23,26 +34,111 @@ export function useJustMeOn(): boolean {
   return useStore((s) => s.features.includes(MEETING_CONVERSATION_FEATURE));
 }
 
-export function LiveAsk({ rec }: { rec: Recording }) {
+export function LiveAsk({
+  rec,
+  enabled = true,
+  mode = "direct",
+  followUp,
+  onClearFollowUp,
+  onAfterSend,
+}: {
+  rec: Recording;
+  enabled?: boolean;
+  mode?: "direct" | "main_chat";
+  followUp?: JustMeRef | null;
+  onClearFollowUp?: () => void;
+  onAfterSend?: () => void;
+}) {
   const asks = useSyncExternalStore(subscribeJustMe, justMeAsks, justMeAsks);
   const [text, setText] = useState("");
-  const mine = justMeRecording() === rec.id ? asks.slice(-SHOWN) : [];
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const mine = justMeRecording() === rec.id ? asks : [];
+
+  useEffect(() => {
+    if (followUp && enabled) {
+      inputRef.current?.focus();
+    }
+  }, [followUp, enabled]);
+
+  useEffect(() => {
+    if (listRef.current && mine.length > 0) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [mine.length]);
+
+  if (!enabled) return null;
+
   return (
-    <div className="flex flex-col gap-2">
-      {mine.map((a) => (
-        <AskRow key={a.id} ask={a} />
-      ))}
+    <div
+      data-testid="meeting-ask-panel"
+      data-mode={mode}
+      className="flex flex-col gap-2 rounded-card border border-line bg-inset/60 p-3"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon name="lock" size={13} className="shrink-0 text-ink-3" />
+        <h3 className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{t("recording.meet_ask_title")}</h3>
+        <span className="shrink-0 rounded-full bg-field px-2 py-0.5 text-submeta text-ink-3">
+          {mode === "main_chat" ? t("recording.meet_ask_mode_main_chat") : t("recording.meet_ask_mode_direct")}
+        </span>
+        {mine.length > 0 && (
+          <span className="shrink-0 text-label text-ink-3 tabular-nums" data-testid="meeting-ask-count">
+            {t("recording.meet_ask_count", { count: mine.length })}
+          </span>
+        )}
+      </div>
+
+      <div ref={listRef} data-testid="meeting-ask-list" className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+        {mine.length === 0 ? (
+          <p className="py-1 text-label leading-relaxed text-ink-3">{t("recording.meet_ask_empty")}</p>
+        ) : (
+          mine.map((a) => <AskRow key={a.id} ask={a} />)
+        )}
+      </div>
+
+      {followUp?.term && (
+        <div
+          data-testid="meeting-ask-followup-chip"
+          className="flex items-center gap-1.5 rounded-control bg-accent-tint px-2.5 py-1 text-label text-accent-ink"
+        >
+          <Icon name="sparkles" size={12} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {t("recording.meet_explainer_follow_up_chip", { term: followUp.term })}
+            {(followUp.clock || typeof followUp.at === "number") && (
+              <span className="ml-1.5 opacity-75 tabular-nums">
+                {followUp.clock || liveClock((followUp.at ?? 0) * 1000)}
+              </span>
+            )}
+          </span>
+          {onClearFollowUp && (
+            <button
+              type="button"
+              onClick={onClearFollowUp}
+              aria-label={t("recording.meet_explainer_follow_up_clear")}
+              className="flex size-5 shrink-0 items-center justify-center rounded-full hover:bg-hover"
+            >
+              <Icon name="x" size={11} stroke={2.2} />
+            </button>
+          )}
+        </div>
+      )}
+
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          const q = text;
+          const q = text.trim();
+          if (!q) return;
+          const ref = followUp ?? undefined;
           setText("");
-          void askJustMe(rec.id, q);
+          onClearFollowUp?.();
+          void askJustMe(rec.id, q, ref).then(() => onAfterSend?.());
         }}
-        className="flex items-center gap-2 rounded-control bg-field pl-3 pr-1"
+        className="flex items-center gap-2 rounded-control border border-line bg-surface pl-3 pr-1 focus-within:border-accent"
       >
         <Icon name="lock" size={13} className="shrink-0 text-ink-3" />
         <input
+          ref={inputRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={t("recording.meet_ask_placeholder")}
@@ -52,7 +148,14 @@ export function LiveAsk({ rec }: { rec: Recording }) {
           disabled={rec.phase === "starting"}
           className="h-9 min-w-0 flex-1 bg-transparent text-meta text-ink outline-none placeholder:text-ink-3"
         />
-        <button type="submit" disabled={!text.trim()} aria-label={t("recording.meet_ask_send")} title={t("recording.meet_ask_send")} className="flex size-7 shrink-0 items-center justify-center rounded-full text-ink-2 enabled:hover:bg-hover disabled:opacity-40">
+        <button
+          type="submit"
+          disabled={!text.trim() || rec.phase === "starting"}
+          aria-label={t("recording.meet_ask_send")}
+          title={t("recording.meet_ask_send")}
+          data-testid="meeting-ask-send"
+          className="flex size-7 shrink-0 items-center justify-center rounded-full text-ink-2 enabled:hover:bg-hover disabled:opacity-40"
+        >
           <Icon name="send" size={14} stroke={2.1} />
         </button>
       </form>
@@ -60,14 +163,14 @@ export function LiveAsk({ rec }: { rec: Recording }) {
   );
 }
 
-/** The answer to a question that went out, read from the main chat whenever its transcript grows, and every few
- *  seconds until the first words come (a chat on another manager may tell this page nothing). */
+/** The answer to a question that went out to main chat, read from the main chat whenever its transcript grows. */
 function useAnswer(ask: JustMeAsk): { text: string | null } | null {
   const [answer, setAnswer] = useState<{ text: string | null } | null>(null);
   const [tick, setTick] = useState(0);
-  const mid = ask.conversation?.machine_id ?? "";
-  const sid = ask.conversation?.session_id ?? "";
-  const cmid = ask.clientMsgId ?? "";
+  const isDirect = ask.mode === "direct";
+  const mid = isDirect ? "" : (ask.conversation?.machine_id ?? "");
+  const sid = isDirect ? "" : (ask.conversation?.session_id ?? "");
+  const cmid = isDirect ? "" : (ask.clientMsgId ?? "");
   useEffect(() => {
     if (!mid || !sid) return;
     return listenSession(mid, sid, { rev: () => setTick((n) => n + 1) });
@@ -102,28 +205,64 @@ export function keptAnswer(was: { text: string | null } | null, read: { text: st
 }
 
 function AskRow({ ask }: { ask: JustMeAsk }) {
-  const answer = useAnswer(ask);
-  const conv = ask.conversation;
+  const mainChatAnswer = useAnswer(ask);
+  const answerText = ask.mode === "direct" ? (ask.answer ?? null) : (mainChatAnswer?.text ?? null);
+  const conv = ask.mode === "direct" ? undefined : ask.conversation;
+  const resolvedState =
+    ask.state === "failed"
+      ? "failed"
+      : answerText
+        ? "answered"
+        : ask.state;
+
   return (
-    <div data-testid="meeting-ask" data-state={ask.state === "sent" && answer?.text ? "answered" : ask.state} className="flex flex-col gap-1 rounded-control bg-inset px-3 py-2 text-meta">
+    <div
+      data-testid="meeting-ask"
+      data-state={resolvedState}
+      className="flex flex-col gap-1 rounded-control border border-line/80 bg-surface px-3 py-2 text-meta"
+    >
+      {ask.ref?.term && (
+        <div className="flex items-center gap-1 text-submeta text-accent-ink">
+          <Icon name="sparkles" size={10} />
+          <span className="truncate">{ask.ref.term}</span>
+          {(ask.ref.clock || typeof ask.ref.at === "number") && (
+            <span className="opacity-75 tabular-nums">
+              {ask.ref.clock || liveClock((ask.ref.at ?? 0) * 1000)}
+            </span>
+          )}
+        </div>
+      )}
       <p className="flex items-start gap-1.5 text-ink-2">
         <Icon name="lock" size={12} className="mt-1 shrink-0 text-ink-3" />
-        <span className="min-w-0">{ask.text}</span>
+        <span className="min-w-0 font-medium text-ink">{ask.text}</span>
       </p>
       {ask.state === "failed" ? (
-        <button type="button" onClick={() => void retryJustMe(ask.id)} className="self-start text-label text-orange hover:underline">
-          {t("recording.meet_ask_failed")}
-        </button>
-      ) : answer?.text ? (
-        <p className="whitespace-pre-wrap text-ink">{answer.text}</p>
+        ask.error === "private_ask_disabled" ? (
+          <p className="text-label text-ink-3">{t("recording.meet_ask_disabled_notice")}</p>
+        ) : (
+          <button type="button" onClick={() => void retryJustMe(ask.id)} className="self-start text-label text-orange hover:underline">
+            {t("recording.meet_ask_failed")}
+          </button>
+        )
+      ) : answerText ? (
+        <>
+          <p className="whitespace-pre-wrap text-label leading-relaxed text-ink">{answerText}</p>
+          {ask.model && (
+            <span className="self-end text-submeta text-ink-3">{ask.model}</span>
+          )}
+        </>
       ) : (
         <p className="flex items-center gap-2 text-label text-ink-3">
           <Spinner size={12} />
           {t("recording.meet_ask_thinking")}
         </p>
       )}
-      {answer?.text && conv && (
-        <button type="button" onClick={() => navigate(routePath({ name: "persona", sid: conv.session_id, mid: conv.machine_id }))} className="self-start text-label text-accent-ink hover:underline">
+      {answerText && conv && (
+        <button
+          type="button"
+          onClick={() => navigate(routePath({ name: "persona", sid: conv.session_id, mid: conv.machine_id }))}
+          className="self-start text-label text-accent-ink hover:underline"
+        >
           {t("recording.meet_ask_open_chat")}
         </button>
       )}

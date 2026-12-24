@@ -19,4 +19,12 @@ type MeetingPolicy struct {
 	RoomWebRead bool
 	// SpeakerTurnsImport enables PUT /api/v1/recordings/{id}/speakers/turns.
 	SpeakerTurnsImport bool
+	// LiveExplainerEnabled is the global default for real-time auto-explanations (default false).
+	LiveExplainerEnabled bool
+	// LiveExplainerContext is the optional default scene/filter guidance for real-time explanations.
+	LiveExplainerContext string
+	// PrivateAskEnabled controls whether private questions are available during meetings (default true).
+	PrivateAskEnabled bool
+	// PrivateAskMode selects "direct" (default independent direct model) or "main_chat" (follow main chat).
+	PrivateAskMode string
 }

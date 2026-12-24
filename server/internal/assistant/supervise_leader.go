@@ -141,8 +141,8 @@ func (s *Service) effectiveSupervisor(ctx context.Context, cfg Settings, t Todo)
 // plannedLead is the direction lead that handed out t with task_plan before the supervisor source was recorded: the
 // lead its saved plan task named, else the lead conversation it came from ("a task from conversation X", Origin).
 // "" when neither is a lead now.
-func (s *Service) plannedLead(ctx context.Context, t Todo) string {
-	if p, err := s.loadPlan(ctx, t.PlanID); err == nil {
+func (s *Service) plannedLead(ctx context.Context, t Todo, plans map[string]*TaskPlan) string {
+	if p := plans[t.PlanID]; p != nil {
 		for _, task := range p.Tasks {
 			if task.TodoID == t.ID && s.supervisionRoleOf(ctx, task.Supervisor).IsLeader() {
 				return task.Supervisor
@@ -165,14 +165,15 @@ func (s *Service) plannedLead(ctx context.Context, t Todo) string {
 // leaders' workers, explicit transfers and tasks other conversations planned keep their recorded supervisor.
 func (s *Service) backfillPlanSupervisors(ctx context.Context) {
 	cfg := s.settings(ctx)
-	todos := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && !t.Supervision.assigned() })
+	todos := trackedTodoHeaders(&s.todos, func(t *Todo) bool { return t.Supervision != nil && !t.Supervision.assigned() })
+	plans, _ := loadTodoPlans(ctx, s, todos)
 	moved := map[string]map[string]bool{} // former supervisor → the tasks the lead took back
 	for _, t := range todos {
 		old := t.Supervision.Supervisor
 		if _, _, worker := parseLeaderRef(old); worker {
 			continue
 		}
-		lead := s.plannedLead(ctx, t)
+		lead := s.plannedLead(ctx, t, plans)
 		if lead == "" || t.PlanID == "" && old == lead && len(t.Agents) == 0 {
 			continue // a direction to-do with no Agent yet stays unmarked; no-plan Agent work still needs its source
 		}
@@ -565,7 +566,7 @@ func (s *Service) leaderCandidateSession(ctx context.Context, cfg Settings, id s
 		if !ok || !c.Assistant || c.Archived || c.IsDeleted() {
 			return proto.Session{}, false
 		}
-		if c.Origin == OriginMeeting || isMeetingRoomCwd(c.Cwd) || s.isGuest(ctx, machine, id) {
+		if c.Origin == OriginMeeting || isMeetingRoomCwd(c.Cwd) || s.isGuest(ctx, machine, id) || isRouterSessionRestricted(ctx, s, id) {
 			return proto.Session{}, false
 		}
 		c.MachineID = cmp.Or(c.MachineID, machine)
@@ -622,6 +623,9 @@ func (s *Service) leaderList(ctx context.Context, cfg Settings, in []string) ([]
 		if id == cfg.BackgroundSupervisor {
 			return nil, errors.New("the background supervisor is built in and follows up the tasks no leader supervises: a leader is another side conversation")
 		}
+		if err := checkNotRouterRole(ctx, s, id, "a direction leader"); err != nil {
+			return nil, err
+		}
 		if d := s.directionOf(id); d != nil && d.Outside != nil {
 			list = append(list, id) // a created conversationless direction survives whole-list edits
 			continue
@@ -636,7 +640,7 @@ func (s *Service) leaderList(ctx context.Context, cfg Settings, in []string) ([]
 		list = append(list, id)
 	}
 	if len(list) > leadersMost {
-		return nil, fmt.Errorf("at most %d leader conversations", leadersMost)
+		return nil, convpins.DirectionLimitError(leadersMost)
 	}
 	return list, nil
 }

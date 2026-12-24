@@ -73,6 +73,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/composer.open-attachments=pinned core/composer.model=pinned module/voice/dictation=pinned core/composer.context-meter=pinned
 			core/composer.attach-local=more core/composer.attach-plan=more core/composer.reference-file=more
 			core/composer.reference-session=more core/composer.reference-skill=more core/composer.permission-mode=pinned core/composer.follow-up-mode=hidden`},
+		{"core/composer.draft-tools", "core/composer.draft-preview=hidden"},
 		{"core/composer.status-bar", `
 			core/composer.status-source=pinned core/composer.status-workspace=pinned core/composer.status-quota=pinned`},
 		{"core/navigation.sidebar-header", `
@@ -84,10 +85,11 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/navigation.conversation-pinned-section=pinned core/navigation.conversation-tag-groups=pinned
 			core/navigation.conversation-waiting-section=pinned core/navigation.conversation-recent-section=pinned
 			core/navigation.conversation-direction-todos=pinned core/navigation.conversation-direction-details=pinned
-			core/navigation.conversation-row-todo-tag=pinned core/navigation.conversation-row-machine=pinned
+			core/navigation.conversation-row-todo-tag=pinned core/navigation.conversation-row-machine=hidden
 			core/navigation.conversation-row-origin=pinned core/navigation.conversation-row-timestamp=pinned
 			core/navigation.conversation-row-secondary-hints=pinned
-			core/navigation.conversation-row-direction-badge=hidden`},
+			core/navigation.conversation-row-direction-badge=pinned
+			core/navigation.conversation-create-direction=hidden`},
 		{"core/navigation.sidebar-hover-card", `
 			core/navigation.hover-preview=pinned core/navigation.hover-chips=pinned core/navigation.hover-activity=pinned
 			core/navigation.hover-machine=pinned core/navigation.hover-workspace=pinned core/navigation.hover-branch=pinned
@@ -110,6 +112,28 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 	} {
 		t.Run(tc.region.String(), func(t *testing.T) {
 			want := strings.Fields(tc.want)
+			if tc.region == "core/navigation.sidebar-conversations" {
+				// Global/form-factor scopes ("regular", "compact") keep the global hidden default for
+				// conversation-row-direction-badge so native scopes stay hidden, while Web scopes
+				// ("web:regular", "web:compact") promote it to pinned via scopedNavigationDefaults.
+				wantGlobal := slices.Clone(want)
+				for i, entry := range wantGlobal {
+					if entry == "core/navigation.conversation-row-direction-badge=pinned" {
+						wantGlobal[i] = "core/navigation.conversation-row-direction-badge=hidden"
+					}
+				}
+				for _, scope := range []assistantwire.UIPlacementScope{"regular", "compact"} {
+					if got := placementsOn(state.Effective, scope, tc.region, "web"); !slices.Equal(got, wantGlobal) {
+						t.Fatalf("%s Web placements = %v, want %v", scope, got, wantGlobal)
+					}
+				}
+				for _, scope := range []assistantwire.UIPlacementScope{"web:regular", "web:compact"} {
+					if got := placementsOn(state.Effective, scope, tc.region, "web"); !slices.Equal(got, want) {
+						t.Fatalf("%s Web placements = %v, want %v", scope, got, want)
+					}
+				}
+				return
+			}
 			if got := placementsOn(state.Effective, "regular", tc.region, "web"); !slices.Equal(got, want) {
 				t.Fatalf("regular Web placements = %v, want %v", got, want)
 			}
@@ -135,7 +159,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		"core/navigation.sidebar-agents", "core/navigation.sidebar-footer", "core/message.more",
 		"core/conversation.header-actions",
 		"core/conversation.header-overflow",
-		"core/composer.attachments-menu", "core/composer.trailing-actions",
+		"core/composer.attachments-menu", "core/composer.trailing-actions", "core/composer.draft-tools",
 		"core/composer.status-bar", "core/conversation.chrome", "core/conversation.task-tray", "core/usage.popover",
 	}
 	webItems := []assistantwire.UIPlacementID{
@@ -143,6 +167,9 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		"core/message.turn-sources",
 	}
 	for _, bucket := range state.Recommendation.Baseline {
+		if bucket.Scope != "global" {
+			continue
+		}
 		for _, entry := range bucket.Entries {
 			if !slices.Contains(webRegions, bucket.RegionID) && !slices.Contains(webItems, entry.ID) {
 				continue

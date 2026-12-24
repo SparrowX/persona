@@ -1,0 +1,188 @@
+{
+  "string": [
+    {
+      "name": "native_templates_title",
+      "value": "模板"
+    },
+    {
+      "name": "native_template_default_title",
+      "value": "默认"
+    },
+    {
+      "name": "native_template_default_detail",
+      "value": "恢复 Persona 原始外观，还原所有原生 Agent 控制台选项。"
+    },
+    {
+      "name": "native_template_builtin_section",
+      "value": "内置"
+    },
+    {
+      "name": "native_template_in_use",
+      "value": "使用中"
+    },
+    {
+      "name": "native_template_input_placeholder",
+      "value": "链接或 JSON"
+    },
+    {
+      "name": "native_template_preview_action",
+      "value": "预览"
+    },
+    {
+      "name": "native_template_apply_action",
+      "value": "应用"
+    },
+    {
+      "name": "native_template_footer_hint",
+      "value": "仅在你预览并确认应用后，模板才会更改这台设备。外部会话会归入 Agents，不会新增单独标签页。"
+    },
+    {
+      "name": "native_template_import_review_notice",
+      "value": "此模板来自外部导入，应用前请逐项检查变更。"
+    },
+    {
+      "name": "native_template_status_will_change",
+      "value": "将变更"
+    },
+    {
+      "name": "native_template_status_not_applied",
+      "value": "不会应用"
+    },
+    {
+      "name": "native_template_already_set_one",
+      "value": "有 1 项已是目标状态。"
+    },
+    {
+      "name": "native_template_already_set_other",
+      "value": "有 {count} 项已是目标状态。"
+    },
+    {
+      "name": "native_template_no_changes",
+      "value": "此模板在当前设备上没有任何变更。"
+    },
+    {
+      "name": "native_template_applied_toast",
+      "value": "已应用模板"
+    },
+    {
+      "name": "native_template_apply_unsupported",
+      "value": "此设备仅支持应用包含精简主对话、活跃 Agents 与精简设置的 Agent 控制台模板。如需还原请使用“默认”。"
+    },
+    {
+      "name": "native_template_item_console",
+      "value": "Agent 控制台"
+    },
+    {
+      "name": "native_template_state_on",
+      "value": "开"
+    },
+    {
+      "name": "native_template_state_off",
+      "value": "关"
+    },
+    {
+      "name": "native_template_note_console",
+      "value": "主对话、Agents 与设置。运行中与外部会话均归入 Agents。"
+    },
+    {
+      "name": "native_template_value_everything",
+      "value": "全部内容"
+    },
+    {
+      "name": "native_template_value_plain_chat",
+      "value": "问答、回复与需要你的工作"
+    },
+    {
+      "name": "native_template_value_active_agents",
+      "value": "按电脑分组的运行中 Agent"
+    },
+    {
+      "name": "native_template_value_every_category",
+      "value": "全部分类"
+    },
+    {
+      "name": "native_template_value_short_settings",
+      "value": "常用分类与更多设置"
+    },
+    {
+      "name": "native_template_item_hub_navigation",
+      "value": "Hub 导航"
+    },
+    {
+      "name": "native_template_note_hub_navigation",
+      "value": "鸿蒙端不应用 Hub 侧边栏编排，而是使用三个原生标签页。"
+    },
+    {
+      "name": "native_template_item_extensions",
+      "value": "扩展"
+    },
+    {
+      "name": "native_template_note_extensions",
+      "value": "请在网页端或本机“设置 › 集成”中修改扩展配置。"
+    },
+    {
+      "name": "native_template_item_assistant_settings",
+      "value": "助手设置"
+    },
+    {
+      "name": "native_template_note_assistant_settings",
+      "value": "此鸿蒙端预览不会修改服务端设置。"
+    },
+    {
+      "name": "native_template_err_empty",
+      "value": "请粘贴模板链接或 JSON。"
+    },
+    {
+      "name": "native_template_err_too_large",
+      "value": "模板内容过大。"
+    },
+    {
+      "name": "native_template_err_invalid_json",
+      "value": "模板不是有效的 JSON。"
+    },
+    {
+      "name": "native_template_err_unreadable_link",
+      "value": "该链接不包含可读取的模板。"
+    },
+    {
+      "name": "native_template_err_not_object",
+      "value": "模板必须是 JSON 对象。"
+    },
+    {
+      "name": "native_template_err_version",
+      "value": "不支持该模板版本。"
+    },
+    {
+      "name": "native_template_err_id",
+      "value": "模板 ID 只能包含小写字母、数字和连字符。"
+    },
+    {
+      "name": "native_template_err_name",
+      "value": "模板缺少名称。"
+    },
+    {
+      "name": "native_template_err_unknown_part",
+      "value": "未知的模板字段：{part}"
+    },
+    {
+      "name": "native_template_err_browser",
+      "value": "无效的浏览器外观设置：{part}"
+    },
+    {
+      "name": "agent_console_running",
+      "value": "运行中"
+    },
+    {
+      "name": "agent_console_external",
+      "value": "外部"
+    },
+    {
+      "name": "agent_console_more_settings",
+      "value": "更多设置"
+    },
+    {
+      "name": "agent_console_common_settings",
+      "value": "常用"
+    }
+  ]
+}

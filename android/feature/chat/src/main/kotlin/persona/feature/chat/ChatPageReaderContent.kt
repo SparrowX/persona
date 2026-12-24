@@ -75,6 +75,7 @@ internal fun ChatPageReaderContent(
     snapshot: ChatSnapshot,
     deferCount: Boolean,
     placed: persona.core.domain.lines.PlacedMessages,
+    undeliveredPlacement: UndeliveredPlacement,
     pendingDay: java.time.LocalDate?,
     heldRows: List<persona.core.contracts.HeldAgentMessage>,
     heldActions: persona.core.contracts.api.HeldAgentActions?,
@@ -203,8 +204,8 @@ internal fun ChatPageReaderContent(
     }
     PrepareVisibleReplies(virtualReplies, list, lines, restoreLineKey, replyStreams.text, textUpdates,
         replyStreams.ids, closeoutReplyId, chatList, excludeFromTiling)
-    val plainRows = !hasBlockRows && placed.before.isEmpty()
-    val transcriptRows = if (plainRows) emptyList() else remember(lines, placed.before, virtualReplies, selection, picking) {
+    val plainRows = !hasBlockRows && placed.before.isEmpty() && undeliveredPlacement.before.isEmpty()
+    val transcriptRows = if (plainRows) emptyList() else remember(lines, placed.before, undeliveredPlacement.before, virtualReplies, selection, picking) {
         derivedStateOf {
             buildList {
                 for (line in lines) {
@@ -217,6 +218,7 @@ internal fun ChatPageReaderContent(
                         }
                     }
                     placed.before[line.id].orEmpty().asReversed().forEach { add(TranscriptListRow.Outbox(it)) }
+                    undeliveredPlacement.before[line.id].orEmpty().asReversed().forEach { add(TranscriptListRow.Undelivered(it)) }
                 }
             }
         }
@@ -388,7 +390,7 @@ internal fun ChatPageReaderContent(
                         }
                     }
                 }
-                undeliveredRows.asReversed().forEach { row ->
+                undeliveredPlacement.rest.asReversed().forEach { row ->
                     item(key = "undelivered-${row.id}", contentType = "undelivered") {
                         Box(Modifier.fillMaxWidth().then(rowGap("undelivered-${row.id}", true)).animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                             UndeliveredBubble(row, glass, row.id in undeliveredBusy, canSend,
@@ -498,6 +500,11 @@ internal fun ChatPageReaderContent(
                                 .animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
                                 outboxBubble(row.message)
                             }
+                            is TranscriptListRow.Undelivered -> Box(Modifier.fillMaxWidth().then(rowGap(row.key, true))
+                                .animateItem(fadeInSpec = null, placementSpec = listPlacementSpec, fadeOutSpec = null)) {
+                                UndeliveredBubble(row.message, glass, row.message.id in undeliveredBusy, canSend,
+                                    if (onUndeliveredAction == null) null else ({ action -> onUndeliveredAction(row.message, action) }))
+                            }
                         }
                 }
                 if (earlierEngines != null) earlierEngineHistory(earlierEngines, scope, loader, renderStyle,
@@ -555,6 +562,11 @@ private sealed interface TranscriptListRow {
     data class Outbox(val message: OutboxMessage) : TranscriptListRow {
         override val key: String get() = "outbox-${message.clientMessageId}"
         override val contentType: String get() = "outbox"
+    }
+
+    data class Undelivered(val message: UndeliveredMessage) : TranscriptListRow {
+        override val key: String get() = "undelivered-${message.id}"
+        override val contentType: String get() = "undelivered"
     }
 }
 

@@ -31,6 +31,15 @@ var (
 	ErrVisitorBusy       = errors.New("visitor isolation changed while the previous assistant process is busy")
 )
 
+// CodedGuestRefusal is err as the hub is answered: guest, the refusal of a guest on an agent whose built-in tools the node
+// cannot take away, has the code the hub tells it by.
+func CodedGuestRefusal(err, guest error) error {
+	if !errors.Is(err, guest) {
+		return err
+	}
+	return &rpc.Error{Code: "visitor_unsupported", Message: err.Error()}
+}
+
 type visitorCtxKey struct{}
 
 // WithVisitor marks ctx as carrying a hub-endorsed visitor session into runtime start/send helpers.
@@ -265,6 +274,30 @@ func RemoveClaudeTranscriptFiles(transcript, sessionID string) error {
 	return nil
 }
 
+// RuntimeEnv converts a process environment to the runtime wire format.
+func RuntimeEnv(entries []string) map[string]string {
+	env := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			env[name] = value
+		}
+	}
+	return env
+}
+
+// GuestRuntimeEnv starts with only the operation guard and a clean PATH.
+// No owner skills, profiles, gate wrappers or proxy leases enter the worker.
+func GuestRuntimeEnv(dir, home string, guard func([]string, string) []string) map[string]string {
+	if dir == "" && home != "" {
+		dir = filepath.Join(home, ".persona")
+	}
+	env := RuntimeEnv(guard(nil, dir))
+	if _, ok := env["PATH"]; !ok {
+		env["PATH"] = cmp.Or(os.Getenv("PATH"), "/usr/bin:/bin")
+	}
+	return env
+}
+
 // ApplyGuestPolicyParams attaches guest_policy and guest_token (and optional assistant/mode/env) onto a runtime RPC map.
 func ApplyGuestPolicyParams(params map[string]any, token string, policy any, env map[string]string, forceDefaultMode bool) {
 	params["guest_token"] = token
@@ -394,11 +427,11 @@ func CheckAttestedGuestStart(attestedID string, attested bool, sessionID, permMo
 		if attestedID != sessionID {
 			clean(attestedID)
 		}
-		return errors.New("guest session failed isolation attestation")
+		return &rpc.Error{Code: "visitor_start_unconfirmed", Message: "guest session failed isolation attestation"}
 	}
 	if permMode != "" && permMode != "default" {
 		clean(sessionID)
-		return errors.New("guest session escalated permission mode")
+		return &rpc.Error{Code: "visitor_start_unconfirmed", Message: "guest session escalated permission mode"}
 	}
 	return nil
 }
@@ -456,6 +489,9 @@ func GuestMCPFlags(bin string, env map[string]string, kind, defaultBuiltins, web
 	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", builtins, "--allowedTools", strings.Join(allowed, ",")}
 }
 
+// RouterToolDeniedMessage explains a router-session PreToolUse or PermissionRequest hook denial.
+const RouterToolDeniedMessage = "This router session may only call Persona MCP tools permitted by its tool visibility policy."
+
 // VisitorMCPFlags builds the Claude CLI MCP and tool flags for a visitor conversation: Persona's MCP server alone,
 // --strict-mcp-config, --tools "" (zero built-ins), and --allowedTools restricted to Persona MCP.
 func VisitorMCPFlags(bin string, env map[string]string, allowed string, legacyMCP bool) []string {
@@ -463,6 +499,13 @@ func VisitorMCPFlags(bin string, env map[string]string, allowed string, legacyMC
 		"command": bin, "args": []string{"mcp"}, "env": env,
 	}}, legacyMCP)})
 	return []string{"--mcp-config", string(mcp), "--strict-mcp-config", "--tools", "", "--allowedTools", allowed}
+}
+
+// RouterMCPFlags builds the Claude CLI MCP and tool flags for an explicit router session: Persona's
+// MCP server alone with --strict-mcp-config, zero built-in tools (--tools ""), and --allowedTools
+// restricted to Persona MCP so Bash/Read/Write/Edit and extension MCP servers stay closed.
+func RouterMCPFlags(bin string, env map[string]string, allowed string, legacyMCP bool) []string {
+	return VisitorMCPFlags(bin, env, allowed, legacyMCP)
 }
 
 // VisitorHookAllowsTool reports whether a PreToolUse / PermissionRequest hook tool name belongs to Persona's MCP
@@ -478,4 +521,48 @@ func VisitorHookAllowsTool(toolName string) bool {
 		}
 	}
 	return false
+}
+
+// ClaudeShellBuiltins expands Bash to PowerShell,Bash on Windows while leaving other platforms unchanged.
+func ClaudeShellBuiltins(goos, tools string) string {
+	if goos != "windows" {
+		return tools
+	}
+	names := strings.Split(tools, ",")
+	for i, name := range names {
+		if name == "Bash" {
+			names[i] = "PowerShell,Bash"
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// LocalizeSupervisionRefusal localizes supervision account and runtime rpc errors while preserving
+// existing delivery evidence in re.Data.
+func LocalizeSupervisionRefusal(err error, accountCode, runtimeCode, accountMsg string, runtimeRefusal func() *rpc.Error) error {
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		return err
+	}
+	if re.Code == accountCode {
+		copied := *re
+		copied.Message = accountMsg
+		return &copied
+	}
+	if re.Code != runtimeCode {
+		return err
+	}
+	localized := runtimeRefusal()
+	var data map[string]any
+	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) != nil {
+		return err
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	var inventory map[string]any
+	_ = json.Unmarshal(localized.Data, &inventory)
+	data["launchers"] = inventory["launchers"]
+	localized.Data, _ = json.Marshal(data)
+	return localized
 }

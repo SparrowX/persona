@@ -24,10 +24,12 @@ const (
 
 // Model slot constants fixed by the host.
 const (
-	ModelSlotMinutes  = "minutes"
-	ModelSlotCompress = "compress"
-	ModelSlotTitle    = "title"
-	ModelSlotAnswer   = "answer"
+	ModelSlotMinutes    = "minutes"
+	ModelSlotCompress   = "compress"
+	ModelSlotTitle      = "title"
+	ModelSlotAnswer     = "answer"
+	ModelSlotExplainer  = "explainer"
+	ModelSlotPrivateAsk = "private_ask"
 )
 
 // Bound session modes.

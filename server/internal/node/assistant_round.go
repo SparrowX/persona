@@ -212,7 +212,17 @@ func (n *Node) superviseRound(ctx context.Context, r *roundResult, id string, p 
 // init (readAssistant). A round goes in as before then (superviseRound), and so does a message that needs every tool
 // (assistantSend).
 func (p *assistantProc) workingLocked() bool {
-	if p.busy || len(p.tasks) > 0 || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked) {
+	return len(p.tasks) > 0 || p.workingBesidesTasksLocked()
+}
+
+// onlyTerminalsLocked: all that keeps Codex process p working is its background terminals (p.mu held). They never wake
+// the conversation, so a queued settings edit, which leaves them running, does not wait for them (#39558).
+func (p *assistantProc) onlyTerminalsLocked() bool {
+	return p.agent == "codex" && p.alive() && len(p.tasks) > 0 && !p.workingBesidesTasksLocked()
+}
+
+func (p *assistantProc) workingBesidesTasksLocked() bool {
+	if p.busy || p.compacting || p.manual || slices.ContainsFunc(p.written, p.holdsLocked) {
 		return true
 	}
 	if p.cx != nil {
@@ -359,7 +369,11 @@ func (n *Node) roundSettled(p *assistantProc) {
 		if !p.workingLocked() && !subagentActive {
 			wait -= p.quiet()
 		}
+		turnOver := p.onlyTerminalsLocked() && p.quiet() >= assistantSettle
 		p.mu.Unlock()
+		if turnOver {
+			n.settleConversationEdit(p)
+		}
 		time.AfterFunc(wait, func() { p.ownerOr(n).roundSettled(p) })
 		return
 	}
@@ -488,9 +502,7 @@ func (n *Node) awaitRoundTurn(ctx context.Context, p *assistantProc) {
 // (awaitRoundTurn): that process stops now, under its lock so the wait cannot end in between, and the message goes into
 // a plain resume with every tool. True when it did; false leaves the Stop to go on as ever.
 func (n *Node) stopAwaited(id string) bool {
-	n.mu.Lock()
-	p := n.processes.Session(id)
-	n.mu.Unlock()
+	p := n.localSessionProc(id)
 	if p == nil {
 		return false
 	}

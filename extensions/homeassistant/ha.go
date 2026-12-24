@@ -150,7 +150,13 @@ func newHA(base, token string, insecure bool) *ha {
 	if insecure {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the user's choice, for a self-signed LAN certificate
 	}
-	return &ha{base: strings.TrimRight(base, "/"), token: token, http: &http.Client{Timeout: 15 * time.Second, Transport: tr}}
+	return &ha{base: strings.TrimRight(base, "/"), token: token, http: &http.Client{
+		Timeout: 15 * time.Second, Transport: tr,
+		// Never follow a redirect: the long-lived Home Assistant token is attached to every request
+		// (including camera snapshots), and Go keeps Authorization for another port on the same host.
+		// A 3xx answer is reported as a non-2xx error by sendTyped instead.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (h *ha) configured() bool { return h != nil && h.base != "" && h.token != "" }

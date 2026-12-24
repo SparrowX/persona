@@ -70,3 +70,25 @@ func (b *Bridge) Run(ctx context.Context, version string) error { return b.run(c
 
 // WithinCeiling reports whether a runtime mode is at/under the approval ceiling.
 func WithinCeiling(runtimeMode string) bool { return t3codeWithinCeiling(runtimeMode) }
+
+// LaunchedClaude accepts direct children and one T3 process launcher. A grandparent match or argv alone
+// would let an unrelated child of the server stand in for that launcher.
+func (s ServerState) LaunchedClaude(pid int, parent func(int) (int, error), argv func(int) ([]string, error), executable func(int) string) bool {
+	server := s.PID
+	p, err := parent(pid)
+	if err != nil || p <= 1 {
+		return false
+	}
+	if p == server {
+		return true
+	}
+	if pp, err := parent(p); err != nil || pp != server {
+		return false
+	}
+	args, err := argv(p)
+	if err != nil || len(args) != 2 || args[1] != "__process-launcher" {
+		return false
+	}
+	exe := executable(server)
+	return filepath.Base(exe) == "t3" && executable(p) == exe
+}

@@ -391,7 +391,12 @@ async function scenario(browser, width, theme) {
 
     await legacyPages(page, `${width}-${theme}`);
     await page.goto("/settings?tab=automation");
+    // Agent follow-up is a collapsed expert group; reveal it before reaching its forward row.
+    const agentsToggle = page.locator('[data-settings-group="agents"] [data-group-title] button[aria-expanded]');
+    await agentsToggle.waitFor();
+    if ((await agentsToggle.getAttribute("aria-expanded")) !== "true") await agentsToggle.click();
     const forwarding = page.locator('[data-settings-row="inbox-todo-forward"]');
+    await forwarding.waitFor({ state: "visible" });
     await forwarding.scrollIntoViewIfNeeded();
     if (shots) await page.screenshot({ path: join(shots, `forwarding-${width}-${theme}.png`) });
     await forwarding.click();

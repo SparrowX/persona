@@ -9,6 +9,7 @@ import { ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { refreshAssistant } from "../../../lib/store";
 import { Loading, toast } from "../../../ui/atoms";
 import { MeetingGlossaryRow, MeetingServiceRow } from "../MeetingTranscriptionRows";
+import { hasMeetingCompanionFields, MeetingCompanionRows, type MeetingCompanionPatch } from "../MeetingCompanionRows";
 import {
   Group,
   Row,
@@ -29,6 +30,10 @@ interface VoiceMeetingsProfile {
   meeting_transcription_extension?: string;
   meeting_glossary?: string[];
   meeting_transcription_ready?: boolean;
+  meeting_live_explainer?: boolean;
+  meeting_live_explainer_context?: string;
+  meeting_private_ask_enabled?: boolean;
+  meeting_private_ask_mode?: string;
   meeting_quiet_minutes?: number;
   meeting_limit_minutes?: number;
   meeting_quiet_auto_end?: boolean;
@@ -275,6 +280,47 @@ function VoiceMeetingsSections({
     }
   };
 
+  const saveMeetingCompanion = async (patch: MeetingCompanionPatch): Promise<boolean> => {
+    setBusyField("meeting_companion");
+    try {
+      const saved = await transport.put<VoiceMeetingsProfile>("/assistant", patch);
+      if (saved.manager !== manager) throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      if (patch.meeting_live_explainer !== undefined && saved.meeting_live_explainer !== patch.meeting_live_explainer) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (
+        patch.meeting_live_explainer_context !== undefined &&
+        (saved.meeting_live_explainer_context ?? "") !== patch.meeting_live_explainer_context
+      ) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (patch.meeting_private_ask_enabled !== undefined && saved.meeting_private_ask_enabled !== patch.meeting_private_ask_enabled) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      if (patch.meeting_private_ask_mode !== undefined && saved.meeting_private_ask_mode !== patch.meeting_private_ask_mode) {
+        throw new Error(t("settings-assistantsettings.meeting_attendance_unconfirmed"));
+      }
+      setInfo((cur) =>
+        cur
+          ? {
+              ...cur,
+              meeting_live_explainer: saved.meeting_live_explainer,
+              meeting_live_explainer_context: saved.meeting_live_explainer_context,
+              meeting_private_ask_enabled: saved.meeting_private_ask_enabled,
+              meeting_private_ask_mode: saved.meeting_private_ask_mode,
+            }
+          : saved,
+      );
+      void refreshAssistant().catch(() => {});
+      return true;
+    } catch (e) {
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+      return false;
+    } finally {
+      setBusyField(null);
+    }
+  };
+
   const saveRetention = async (field: RetentionField, days: number) => {
     setBusyField("retention");
     try {
@@ -310,6 +356,7 @@ function VoiceMeetingsSections({
     (typeof info.meeting_attendance_default === "string" ||
       typeof info.meeting_transcription_extension === "string" ||
       Array.isArray(info.meeting_glossary));
+  const hasCompanion = includeRecording && hasMeetingCompanionFields(info);
   const hasReminders =
     includeRecording &&
     typeof info.meeting_quiet_minutes === "number" &&
@@ -321,7 +368,7 @@ function VoiceMeetingsSections({
     typeof info.recording_audio_days === "number";
   const hasLegacyRetention = includeRecording && !hasSplitRetention && typeof info.recording_days === "number";
 
-  if (!hasDictation && !hasMeetings && !hasReminders && !hasSplitRetention && !hasLegacyRetention) {
+  if (!hasDictation && !hasMeetings && !hasCompanion && !hasReminders && !hasSplitRetention && !hasLegacyRetention) {
     if (hideWhenUnavailable) return null;
     return (
       <Group anchor={scope === "recording" ? "meetings" : "voice-dictation"} title={sectionTitle}>
@@ -446,6 +493,19 @@ function VoiceMeetingsSections({
               onSave={(terms) => saveMeetingTranscription({ meeting_glossary: terms })}
             />
           )}
+        </Group>
+      )}
+
+      {hasCompanion && (
+        <Group anchor="meeting-companion" title={t("settings-assistantsettings.meeting_companion_title")}>
+          <MeetingCompanionRows
+            liveExplainer={info.meeting_live_explainer}
+            liveExplainerContext={info.meeting_live_explainer_context}
+            privateAskEnabled={info.meeting_private_ask_enabled}
+            privateAskMode={info.meeting_private_ask_mode}
+            disabled={ownerMismatch || busyField === "meeting_companion"}
+            onSave={saveMeetingCompanion}
+          />
         </Group>
       )}
 

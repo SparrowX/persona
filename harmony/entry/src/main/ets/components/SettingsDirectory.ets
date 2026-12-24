@@ -32,6 +32,7 @@ import {
   OnboardingChecklist,
   saveOnboardingPersistence
 } from './OnboardingChecklist';
+import { PhoneAgentSettingsPage } from './PhoneAgentSettingsPage';
 
 const AGENT_OPTIONS:string[] = ['phone_agent_followup','phone_agent_folders','phone_claude_config','phone_codex_config','phone_agy_config','triage'];
 const LOCAL_SEARCH_ROUTES:string[] = ['phone_agent_folders','launchers','engine','schedules','privacy','ssh','node_update','ledger','diagnostics'];
@@ -622,6 +623,7 @@ export struct PhoneSettingsOptions {
   @Require @Param page:string;
   @Require @Param label:(page:string)=>string;
   @Event onOpen:(page:string)=>void = () => {};
+  @Event onTemplateApplied:()=>void = () => {};
   private mounted:boolean = false;
 
   @Computed get inlinePickerScale(): number {
@@ -662,7 +664,9 @@ export struct PhoneSettingsOptions {
     }).catch(() => {});
   }
   build() {
-    List() {
+    if (this.page === 'phone_agent_templates') {
+      PhoneAgentSettingsPage({ model: this.model, page: this.page, elevated: this.elevated, onTemplateApplied: () => this.onTemplateApplied() })
+    } else List() {
       if (this.page === 'phone_agent_options') {
         PhoneDefaultPermissionSection({model:this.model,elevated:this.elevated,emptyInset:17.5})
         ListItem() {

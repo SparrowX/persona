@@ -11,6 +11,11 @@ vi.mock("../../lib/ui-placements-client", async (importOriginal) => {
   return { ...actual, usePublicUIPlacements: () => placementsState.value };
 });
 
+vi.mock("./task-story-placements", async (original) => {
+  const actual = await original<typeof import("./task-story-placements")>();
+  return { ...actual, projectTaskStory: () => actual.projectTaskStory(visibleTaskStoryPlacements, "regular") };
+});
+
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.IntersectionObserver ??= class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } } as unknown as typeof IntersectionObserver;
@@ -28,6 +33,7 @@ import type { Session } from "../../lib/types";
 import { loadFeed, type TaskPlan } from "../../lib/feed";
 import { defaultManager } from "../../lib/manager-choice";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { visibleTaskStoryPlacements } from "./task-story-placements.test-fixture";
 import {
   uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
   type UIPlacementVisibility,
@@ -180,6 +186,7 @@ it("renders notes, acceptance criteria, links, a deadline and quick actions with
   await act(async () => details()!.querySelector<HTMLButtonElement>('[data-testid="task-panel-wait"] button')!.click());
   await expect.poll(() => details()?.querySelector("[data-wait-reason]")?.textContent, { timeout: 5_000 }).toContain("Wait for the release notice");
   // the description is over the card, its links as written
+  expect(details()?.className).toContain("space-y-3");
   const description = details()!.querySelector('[data-testid="task-description"]')!;
   expect(description.textContent).toContain("Rollout steps and reference");
   expect(description.compareDocumentPosition(details()!.querySelector('[data-testid="task-glance"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -282,6 +289,92 @@ it("answers a rolled-up step's decision from its task panel", async () => {
   ]);
 });
 
+it("renders full decision options for a top-level task without part_of in the side panel", async () => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Pick a rollout", question: "Which rollout track should run?",
+      recommend: "Canary", options: [
+        { label: "Canary", leads_to: "Rolls out to 10% first" },
+        { label: "Full", leads_to: "Rolls out to everyone" },
+      ],
+    },
+    view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-decision-question]")?.textContent).toBe(decisionTask.ask?.question);
+  const labels = [...host.querySelectorAll("aside [data-decision-option]")].map((el) => el.textContent);
+  expect(labels).toEqual(["Canary", "Full"]);
+  expect(host.querySelector('aside [data-testid="todo-ask"]')).toBeNull();
+  expect(host.querySelector('aside [data-testid="decision-later"], aside [data-testid="decision-dismiss"]')).toBeNull();
+  const fullButton = [...host.querySelectorAll<HTMLButtonElement>("aside button")].find((button) => button.querySelector("[data-decision-option]")?.textContent === "Full");
+  expect(fullButton).toBeDefined();
+  await act(async () => fullButton!.click());
+  const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+  expect(writes.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+    [`/api/v1/tasks/${decisionTask.id}/accept`, { asked_at: at, option: "Full" }],
+  ]);
+});
+
+it.each([
+  ["can_wait section", { phase: "waiting", section: "can_wait", reason: "can_wait", rank: 2 } as Todo["view"]],
+  ["missing view (N-1 hub)", undefined],
+])("renders full decision options in the side panel when %s", async (_, view) => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Choose a cadence", question: "How often should the check run?",
+      for_briefing: view?.section === "can_wait",
+      recommend: "Daily", options: [
+        { label: "Daily", leads_to: "Runs each morning" },
+        { label: "Weekly", leads_to: "Runs on Mondays" },
+      ],
+    },
+    view,
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-decision-question]")?.textContent).toBe(decisionTask.ask?.question);
+  const labels = [...host.querySelectorAll("aside [data-decision-option]")].map((el) => el.textContent);
+  expect(labels).toEqual(["Daily", "Weekly"]);
+  expect(host.querySelector('aside [data-testid="todo-ask"]')).toBeNull();
+});
+
+it("displays finding drop scope on decision options with drops_findings in the side panel", async () => {
+  const decisionTask: Todo = {
+    ...task([]),
+    supervision: { state: "needs_user", supervisor: "example-conversation" },
+    ask: {
+      asked_at: at, outcome: "decide", verdict: "Choose scope", question: "Which findings should be resolved?",
+      recommend: "Fix all", options: [
+        { label: "Fix all", leads_to: "Keeps every finding in scope" },
+        {
+          label: "Ship now",
+          leads_to: "Proceeds without the remaining items",
+          drops_findings: ["finding-auth-gap", "finding-retry-leak"],
+        },
+      ],
+    },
+  };
+  await open({ kind: "task", todo: decisionTask.id }, decisionTask, []);
+  await expect.poll(() => host.querySelector("aside [data-finding-drop-scope]")?.textContent).toContain("finding-auth-gap");
+  const scope = host.querySelector("aside [data-finding-drop-scope]")!;
+  expect(scope.textContent).toContain(t("assistant-decisionrow.findings_to_drop"));
+  expect(scope.textContent).toContain("finding-auth-gap");
+  expect(scope.textContent).toContain("finding-retry-leak");
+});
+
+it("keeps TodoAskLine for non-decision asks in the side panel", async () => {
+  const doneAskTask: Todo = {
+    ...task([]),
+    ask: { asked_at: at, outcome: "done", verdict: "Deployed to staging" },
+  };
+  await open({ kind: "task", todo: doneAskTask.id }, doneAskTask, []);
+  await expect.poll(() => host.querySelector('aside [data-testid="todo-ask"]')?.textContent).toContain("Deployed to staging");
+  expect(host.querySelector("aside [data-decision-question]")).toBeNull();
+});
+
 describe("Agent panel new-window destination", () => {
   it("shows the list's full verification report before the detail refresh returns", async () => {
     const todo: Todo = {
@@ -298,6 +391,8 @@ describe("Agent panel new-window destination", () => {
     expect(fetch.mock.calls.some(([url]) => String(url).endsWith(`/todos/${todo.id}`))).toBe(true);
     expect(host.textContent).toContain(todo.brief?.goal);
     expect(host.textContent).toContain("Both transfers checked");
+    expect(host.querySelectorAll("[data-testid=review-checklist]")).toHaveLength(1);
+    expect(host.querySelector("[data-task-story-criteria]")).toBeNull();
 
     await act(async () => respond(Response.json({ error: "Detail unavailable" }, { status: 503 })));
     expect(host.querySelector("[role=alert]")).toBeNull();
@@ -819,5 +914,215 @@ describe("collaboration-role pipeline upgrade (Labs)", () => {
     await clickMore();
     const labels = [...document.querySelectorAll('[role="menuitem"]')].map((row) => row.querySelector("span")?.textContent);
     expect(labels).not.toContain(t("assistant-taskpanel.start_role_pipeline"));
+  });
+});
+
+describe("close guard in task panel details footer", () => {
+  it.each([
+    ["outside_decision_pending", "assistant-taskpanel.close_guard_outside_decision"],
+    ["investigation_review_required", "assistant-taskpanel.close_guard_investigation_review"],
+    ["investigation_findings_open", "assistant-taskpanel.close_guard_investigation_findings"],
+    ["investigation_handoff_open", "assistant-taskpanel.close_guard_investigation_handoff"],
+    ["future_server_guard", "assistant-taskpanel.close_guard_generic"],
+  ] as const)("hides the Done button and renders the blocker reason for %s", async (code, key) => {
+    const todo: Todo = {
+      ...task([]),
+      view: { phase: "todo", section: "todo", reason: "rest", rank: 0, close_guard: { code } },
+    };
+    await open({ kind: "task", todo: todo.id }, todo, []);
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.textContent, { timeout: 5_000 }).toContain(t(key));
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code")).toBe(code);
+    const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain(t("todos.complete"));
+    expect(details()?.querySelector(`a[href="${href({ name: "todos", id: todo.id, manager: todo.manager })}"]`)?.textContent?.trim()).toBe(t("assistant-taskpanel.open_todo"));
+  });
+
+  it("keeps the Done button when close_guard is absent (including N-1 hubs)", async () => {
+    const todo: Todo = {
+      ...task([]),
+      view: { phase: "todo", section: "todo", reason: "rest", rank: 0 },
+    };
+    await open({ kind: "task", todo: todo.id }, todo, []);
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details(), { timeout: 5_000 }).not.toBeNull();
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')).toBeNull();
+    const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("todos.complete"));
+    expect(done).toBeDefined();
+  });
+
+  it("hides the Done button when Core /tasks/{id} returns close_guard without legacy view", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", tasks_kernel: true, conversations: [] } });
+    await act(async () => { patchAssistant({ tasks_kernel: true }); });
+    const id = "core-guarded-task";
+    const coreTask = {
+      id,
+      manager: "assistant",
+      title: "Fix handoff gap",
+      phase: "todo",
+      updated_at: at,
+      created_at: at,
+      close_guard: { code: "investigation_handoff_open" as const },
+    };
+    const coreListHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+      "X-Persona-Tasks-Close-Guard": "1",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.endsWith(`/tasks/${id}/repositories`)) {
+        return new Response(JSON.stringify({ schema_version: 1, manager: defaultManager(), todo_id: id, revision: 0, repositories: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.endsWith(`/tasks/${id}`)) {
+        return new Response(JSON.stringify({ task: coreTask, criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
+      if (target.includes("/tasks")) {
+        return new Response(JSON.stringify({ tasks: [coreTask], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
+    act(() => {
+      openPanel({ kind: "task", todo: id });
+      root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
+    });
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.textContent, { timeout: 5_000 })
+      .toContain(t("assistant-taskpanel.close_guard_investigation_handoff"));
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code")).toBe("investigation_handoff_open");
+    const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain(t("todos.complete"));
+  });
+
+  it("restores the Done button when a fresh Core list clears close_guard even if detail refresh fails", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", tasks_kernel: true, conversations: [] } });
+    await act(async () => { patchAssistant({ tasks_kernel: true }); });
+    const id = "core-cleared-task";
+    let guarded = true;
+    let failDetail = false;
+    const makeCoreTask = () => ({
+      id,
+      manager: "assistant",
+      title: "Fix handoff gap",
+      phase: "todo",
+      updated_at: at,
+      created_at: at,
+      ...(guarded ? { close_guard: { code: "investigation_handoff_open" as const } } : {}),
+    });
+    const coreListHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+      "X-Persona-Tasks-Close-Guard": "1",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.endsWith(`/tasks/${id}/repositories`)) {
+        return new Response(JSON.stringify({ schema_version: 1, manager: defaultManager(), todo_id: id, revision: 0, repositories: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.endsWith(`/tasks/${id}`)) {
+        if (failDetail) return new Response("unavailable", { status: 503 });
+        return new Response(JSON.stringify({ task: makeCoreTask(), criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
+      if (target.includes("/tasks")) {
+        return new Response(JSON.stringify({ tasks: [makeCoreTask()], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: coreListHeaders });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
+    expect(getState().todos.find((row) => row.id === id)?.close_guard_known).toBe(true);
+    act(() => {
+      openPanel({ kind: "task", todo: id });
+      root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
+    });
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code"), { timeout: 5_000 })
+      .toBe("investigation_handoff_open");
+
+    // Parent reassigns the handoff: receiver updated_at is unchanged, authoritative list omits close_guard, detail refresh fails.
+    guarded = false;
+    failDetail = true;
+    await act(async () => { await refreshTodos(); });
+    for (let i = 0; i < 4; i++) await settle();
+
+    expect(getState().todos.find((row) => row.id === id)?.close_guard).toBeUndefined();
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]'), { timeout: 5_000 }).toBeNull();
+    const done = [...details()!.querySelectorAll("button")].find((button) => button.textContent?.trim() === t("todos.complete"));
+    expect(done).toBeDefined();
+  });
+
+  it("keeps cached close_guard on detail 503 when an older hub omits X-Persona-Tasks-Close-Guard from /tasks", async () => {
+    Object.assign(getState(), { assistant: { manager: "assistant", tasks_kernel: true, conversations: [] } });
+    await act(async () => { patchAssistant({ tasks_kernel: true }); });
+    const id = "old-hub-guarded-task";
+    let failDetail = false;
+    const oldHubSummary = {
+      id,
+      manager: "assistant",
+      title: "Fix handoff gap",
+      phase: "todo",
+      updated_at: at,
+      created_at: at,
+    };
+    const detailTask = { ...oldHubSummary, close_guard: { code: "investigation_handoff_open" as const } };
+    const oldHubHeaders = {
+      "Content-Type": "application/json",
+      "X-Persona-Tasks-Owner-Rows": "1",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const target = String(url);
+      if (target.endsWith(`/tasks/${id}/repositories`)) {
+        return new Response(JSON.stringify({ schema_version: 1, manager: defaultManager(), todo_id: id, revision: 0, repositories: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.endsWith(`/tasks/${id}`)) {
+        if (failDetail) return new Response("unavailable", { status: 503 });
+        return new Response(JSON.stringify({ task: detailTask, criteria: [], rounds: [], decisions: [], ask: null }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (target.includes("/tasks?") && target.includes("filter=closed")) {
+        return new Response(JSON.stringify({ tasks: [], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: oldHubHeaders });
+      }
+      if (target.includes("/tasks")) {
+        return new Response(JSON.stringify({ tasks: [oldHubSummary], counts: { open: 1, closed: 0, needs_you: 0 } }), { headers: oldHubHeaders });
+      }
+      return new Response(JSON.stringify({}), { headers: { "Content-Type": "application/json" } });
+    }));
+
+    await act(async () => {
+      applyCompleteSessions([]);
+      await refreshTodos();
+    });
+    expect(getState().todos.map((row) => row.id)).toContain(id);
+    expect(getState().todos.find((row) => row.id === id)?.close_guard_known).toBeUndefined();
+    act(() => {
+      openPanel({ kind: "task", todo: id });
+      root.render(<StrictMode><SidePanel /><Toasts /></StrictMode>);
+    });
+    const details = () => host.querySelector('[data-testid="task-panel-details"]');
+    await expect.poll(() => details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code"), { timeout: 5_000 })
+      .toBe("investigation_handoff_open");
+
+    failDetail = true;
+    await act(async () => { await refreshTodos(); });
+    for (let i = 0; i < 4; i++) await settle();
+
+    expect(details()?.querySelector('[data-testid="task-panel-close-guard"]')?.getAttribute("data-close-guard-code")).toBe("investigation_handoff_open");
+    const buttons = [...details()!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(buttons).not.toContain(t("todos.complete"));
   });
 });

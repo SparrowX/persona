@@ -9,6 +9,7 @@ import { useTagGroupFolds } from "../../../lib/use-tag-group-folds";
 import { useGroupPreview } from "../../../lib/conversation-groups";
 import { useRecentCount } from "../../../lib/sidebar-recent";
 import { useSidebarDerivedNav } from "../../../lib/labs";
+import { isExtensionPageGroupId, useAgentsSidebar } from "../../../lib/looks";
 import { useShownManager } from "../../../lib/manager-choice";
 import { storedValue } from "../../../lib/compatibility";
 import { useTaskChatFallback } from "../../../lib/task-chat-origins";
@@ -88,10 +89,15 @@ const RAIL_ITEM = `touch-hit relative flex size-9 shrink-0 items-center justify-
  * conversations are what fold away; ⌘K finds any of them.
  */
 export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false, onPeek }: { route: Route; onSearch: () => void; onNewAgent: () => void; hideCollapse?: boolean; /** A mouse or a pen came onto it (true) or left it (false): it may unfold over the page (SidebarPeek). */ onPeek?: (on: boolean) => void }) {
-  const { phase, online, total, main, more: allMore, sections } = useNavPages();
+  const { phase, online, total, main, more: allMore, sections: allSections } = useNavPages();
+  const agentsSidebar = useAgentsSidebar();
+  const sections = useMemo(
+    () => (agentsSidebar ? allSections.filter((g) => isExtensionPageGroupId(g.id)) : allSections),
+    [agentsSidebar, allSections],
+  );
   // the open sidebar's order, standing up: the assistant, search, the main chat and a new chat, then the pages in the
   // open sidebar's groups, a line between groups (P-D4); a folded group's pages and More wait behind the rail's More
-  const list = arrangePageList(sections, allMore);
+  const list = arrangePageList(sections, agentsSidebar ? [] : allMore);
   const { runs, tucked: more } = railPageRuns(list);
   const assistant = useStore((s) => s.assistant);
   const hasAssistant = Boolean(assistant);

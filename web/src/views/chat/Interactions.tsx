@@ -8,6 +8,7 @@ import { answerCard, interruptCardAnswer, usePendingLine, type AnswerFrom } from
 import { isCommandPrompt } from "../../lib/command-prompt";
 import { cardKeyAction, focusComposer } from "../../lib/card-keys";
 import { composing } from "../../lib/send-history";
+import { COMPOSER_INPUT } from "../../lib/dock-focus";
 import { EDITABLE } from "../../lib/shortcuts";
 import { lazyPage } from "../../lib/lazy-page";
 import { reloadCardChunk } from "../../lib/card-chunk-reload";
@@ -26,7 +27,8 @@ import { isSessionReview } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, isNativeAsyncQuestion, safeWebURL, sessionCan } from "../../lib/format";
+import { answerBlock, isNativeAsyncQuestion } from "../../lib/answer-target";
+import { safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
@@ -748,7 +750,8 @@ export function QuestionCard({ ix, canApprove, onAnswer }: { ix: Interaction; ca
         return;
       }
       const el = e.target instanceof Element ? e.target : null;
-      if (el && (el.closest(EDITABLE) || el.closest("[data-context-view], [data-question-body]") || (el as HTMLElement).isContentEditable || (el.closest("[data-card-keys]") ?? root) !== root)) return;
+      if (el && (el.closest(`${EDITABLE}, ${COMPOSER_INPUT}, [data-context-view], [data-question-body]`) ||
+        (el as HTMLElement).isContentEditable || (el.closest("[data-card-keys]") ?? root) !== root)) return;
       const opt = q.options?.[Number(e.key) - 1];
       if (!opt || (localOnly && opt.action !== "defer")) return;
       e.preventDefault();

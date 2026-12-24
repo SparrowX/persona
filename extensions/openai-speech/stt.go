@@ -74,9 +74,7 @@ func glossaryPrompt(terms []string) string {
 }
 
 func transcribeWAV(ctx context.Context, client *http.Client, endpoint, key, model, langHint, prompt string, pcm []byte, chunkStart float64) (sttResult, error) {
-	if client == nil {
-		client = &http.Client{}
-	}
+	client = guardRedirects(client)
 	wav := encodeWAV(pcm)
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)

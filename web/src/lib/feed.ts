@@ -15,7 +15,7 @@ import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
 import type { PlanStartView, PlanTaskCoveredBy } from "./plan-start-wire";
-import type { PlanTaskPrerequisite, Todo, TodoAsk } from "./todos";
+import { failedToStart, type PlanTaskPrerequisite, type Todo, type TodoAsk } from "./todos";
 export type { PlanTaskPrerequisite };
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
 import { currentRoster, initialRosterRead, managerOf } from "./managers";
@@ -65,6 +65,14 @@ export interface PlanTask {
     require_hub?: boolean;
     workload?: string;
     candidate_machines?: string[];
+  };
+  /** The hub's placement decision once the task started, carrying the chosen computer and session_id when confirmed. */
+  placement?: {
+    status?: string;
+    target?: string;
+    choice?: string;
+    session_id?: string;
+    at?: string;
   };
   cwd: string;
   workspace?: TaskWorkspace;
@@ -1122,18 +1130,21 @@ export const acceptBrief: typeof import("./accept-brief").acceptBrief = (...args
  * — its plan's, while it has no agent. Undefined while it may still start.
  */
 export function startFailure(todo: Todo, plans: Record<string, TaskPlan>): string | undefined {
-  if (todo.start_error) return todo.start_error;
+  if (todo.start_error) return failedToStart(todo) ? todo.start_error : undefined;
   if ((todo.agents ?? []).length > 0 || !todo.plan_id) return undefined;
   return plans[todo.plan_id]?.tasks.find((t) => t.todo_id === todo.id)?.error || undefined;
 }
 
 /**
- * Whether an Agent is being started for a to-do with none up yet (#7552): a plan made it (`plan_id`), or a plan that is
- * not dismissed holds it as a task (a to-do a plan takes over keeps no `plan_id`), and that start has not failed.
+ * Whether an Agent is being started for a to-do with none up yet (#7552).
  * A to-do nobody dispatched (`todo_create`, a leader's piece, one made by hand) is not starting: it is "Not started".
  */
 export function startInFlight(todo: Todo, plans: Record<string, TaskPlan>): boolean {
-  if (todo.done_at || startFailure(todo, plans)) return false;
+  if (todo.done_at || todo.start_error || startFailure(todo, plans)) return false;
+  if (!todo.view && todo.phase !== undefined) {
+    if (todo.phase !== "working") return false;
+    if (todo.working) return todo.working.reason === "starting";
+  }
   if (todo.plan_id) return true;
   return Object.values(plans).some((p) => p.state !== "dismissed" && p.tasks.some((t) => t.todo_id === todo.id && !t.error));
 }

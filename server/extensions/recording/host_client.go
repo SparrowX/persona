@@ -40,6 +40,7 @@ type runtimeApp struct {
 	kb             *kbport.Client
 	store          kbport.Store
 	sessions       *sessionport.Client
+	roomData       c5dRoomDataPort
 	audio          *audioport.Client
 	transcribe     *transcribeport.Client
 	docs           recordingDocs
@@ -66,22 +67,36 @@ type runtimeApp struct {
 	askMu      sync.Mutex
 	askRunning map[askRunKey]chan struct{}
 
+	// Pipeline A (real-time auto-explainer): strictly isolated lock and timers.
+	explainerMu sync.Mutex
+	explainers  map[string]*explainerRunState
+
+	// Pipeline B (direct private ask): strictly isolated lock and in-flight map.
+	privateAskMu      sync.Mutex
+	privateAskRunning map[privateAskRunKey]chan struct{}
+
 	// Photo forwarding retry bookkeeping.
 	photoMu      sync.Mutex
 	photoPending map[string]struct{}
 	photoRescan  bool
 
 	// Tunables (zero uses the production defaults; tests may shorten them).
-	ownerName    string
-	zone         *time.Location
-	stopGrace    time.Duration
-	askHold      time.Duration
-	askTimeout   time.Duration
-	askLiveWait  time.Duration
-	askLivePoll  time.Duration
-	guardKeep    time.Duration
-	guardAutoEnd time.Duration
-	guardEvery   time.Duration
+	ownerName         string
+	zone              *time.Location
+	stopGrace         time.Duration
+	askHold           time.Duration
+	askTimeout        time.Duration
+	askLiveWait       time.Duration
+	askLivePoll       time.Duration
+	guardKeep         time.Duration
+	guardAutoEnd      time.Duration
+	guardEvery        time.Duration
+	explainerInterval time.Duration
+	explainerMinChars int
+	explainerTimeout  time.Duration
+	explainerMaxItems int
+	privateAskHold    time.Duration
+	privateAskTimeout time.Duration
 }
 
 // phoneIDLock is a reference-counted per-recording mutex serializing phone
@@ -144,13 +159,14 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	store := &recordingKBStore{Client: kb}
 	docs := docwriter.New(store)
 	app := &runtimeApp{
-		kb: kb, store: store, sessions: sessions, audio: audio, transcribe: transcribe,
+		kb: kb, store: store, sessions: sessions, roomData: sessions, audio: audio, transcribe: transcribe,
 		docs: docs, hub: hub, zone: time.UTC,
 		apiBroadcast: func(ctx context.Context, event string, payload any) error {
 			return hub.APIBroadcast(ctx, event, payload)
 		},
 		policySnapshot: sessions.PolicySnapshot,
 	}
+	store.onLiveLines = app.onLiveLines
 	notifier := summaryNotifier{app: app}
 	summaries := summarywriter.New(store, &hostModel{sessions: sessions},
 		summarywriter.WithNotifier(summarywriter.Notifier{
@@ -289,22 +305,14 @@ func (a *runtimeApp) resumeAdmission() {
 
 // recordingKBStore adds the controlled live-log projection to the eight Store
 // methods promoted from the bridge client. All other live fields (asks,
-// topics, highlights and delivery markers) are preserved as raw JSON.
+// topics, highlights, explainer, explanations, private_asks and delivery markers)
+// are preserved as raw JSON, and writes retry cleanly on SHA CAS conflict.
 type recordingKBStore struct {
 	*kbport.Client
+	onLiveLines func(string)
 }
 
 func (s *recordingKBStore) SaveLiveProjection(ctx context.Context, id kbdoc.DomainID, segments []docwriter.Segment) error {
-	found, raw, sha, err := s.AuxRead(ctx, string(id), liveProjectionFile)
-	if err != nil {
-		return err
-	}
-	top := make(map[string]json.RawMessage)
-	if found && len(raw) > 0 {
-		if err := json.Unmarshal(raw, &top); err != nil {
-			return err
-		}
-	}
 	encodedSegments, err := json.Marshal(segments)
 	if err != nil {
 		return err
@@ -313,14 +321,42 @@ func (s *recordingKBStore) SaveLiveProjection(ctx context.Context, id kbdoc.Doma
 	if err != nil {
 		return err
 	}
-	top["segments"] = encodedSegments
-	top["bytes"] = encodedBytes
-	next, err := json.Marshal(top)
-	if err != nil {
+	const maxAttempts = 8
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		found, raw, sha, err := s.AuxRead(ctx, string(id), liveProjectionFile)
+		if err != nil {
+			return err
+		}
+		top := make(map[string]json.RawMessage)
+		if found && len(raw) > 0 {
+			if err := json.Unmarshal(raw, &top); err != nil {
+				return err
+			}
+		}
+		top["segments"] = encodedSegments
+		top["bytes"] = encodedBytes
+		next, err := json.Marshal(top)
+		if err != nil {
+			return err
+		}
+		_, _, err = s.AuxWrite(ctx, string(id), liveProjectionFile, next, sha, !found)
+		if err == nil {
+			if s.onLiveLines != nil && len(segments) > 0 {
+				s.onLiveLines(string(id))
+			}
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeConflict || kbdoc.ErrorCodeOf(err) == kbdoc.CodeUnavailable {
+			continue
+		}
 		return err
 	}
-	_, _, err = s.AuxWrite(ctx, string(id), liveProjectionFile, next, sha, !found)
-	return err
+	return lastErr
 }
 
 func liveTextBytes(segments []docwriter.Segment) int {

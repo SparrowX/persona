@@ -34,6 +34,7 @@ import { util } from '@kit.ArkTS';
 import type { AgentReadingHeader } from '../models/AgentReadingHeader';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { nativeTemplateStore, NativeTemplateStore } from '../platform/NativeTemplateStore';
 import { DeviceLook, deviceLook } from '../models/DeviceLook';
 import type { JsonObject, ToolTurnProjection } from '../core/Domain';
 import { SessionLinks } from './SessionLinks';
@@ -277,6 +278,10 @@ export struct Conversation {
   @Event onOpenResource: (row: ResourceRow) => void = () => {};
   @Local feed: AssistantFeedModel = new AssistantFeedModel();
   @Local look: DeviceLook = deviceLook;
+  @Local private templateStore: NativeTemplateStore = nativeTemplateStore;
+  @Monitor('templateStore.enabled') private nativeTemplateChanged(): void {
+    this.syncTimeline();
+  }
   @Local attachments: ChatAttachments = new ChatAttachments();
   @Local takingOver: boolean = false;
   @Local private dropHighlighted: boolean = false;
@@ -3076,7 +3081,7 @@ export struct Conversation {
   }
 
   @LocalBuilder taskDock() {
-    if (this.isAssistantConversationRow() && this.model.connected) {
+    if (this.isAssistantConversationRow() && this.model.connected && !this.templateStore.plainMainChat) {
       AssistantCards({
         model: this.model, feed: this.feed, active: this.active && this.model.connected, dockOnly: true,
         decisionPager: this.decisionPager, dockRoom: this.dock.availableHeight, composerHeight: this.dock.assistantFooterHeight,

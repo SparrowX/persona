@@ -10,10 +10,14 @@ import { bufferEarlyErrors, discardEarlyErrors } from "./lib/error-hook";
 import { recoverStartup } from "./lib/startup-recovery";
 import { deferMainRestCatalog } from "./lib/first-screen-gate";
 import { startEarlyReads } from "./lib/early-reads";
+import { settleSidebarConversationTreeMigration } from "./lib/sidebar-conversation-tree";
 
 // A provider import link (#5420) may hold a key: out of the address bar before the page waits for anything, the
 // language's strings or App (lib/import-link.ts). Any other fragment stays, so a sign-in link's `#token=` still signs in.
 takeImportLinkOnStart();
+
+// Pin the browser's sidebar conversation tree generation before sign-in or settings writes mutate localStorage.
+settleSidebarConversationTreeMigration();
 
 // Theme color and text size (docs/web/web.md "Theme color and text size") before anything draws.
 applyLook();

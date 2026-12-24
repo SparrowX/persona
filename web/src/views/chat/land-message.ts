@@ -121,7 +121,11 @@ export function landCommentPassage(message: HTMLElement, scroller: HTMLElement, 
   }
   const words = reply && (anchor.turn || message.dataset.items?.split(/\s+/).includes(anchor.item)) ? rangeInMessage(message, anchor) : null;
   if (words?.getClientRects().length) {
-    land(words, offset);
+    // A tall table's header stays at the top of the chat while the table scrolls (ui/table-head.css): aimed at, its words
+    // would move along with the jump. Its place is the table's top.
+    const at = words.commonAncestorContainer;
+    const head = (at instanceof Element ? at : at.parentElement)?.closest("[data-tall-table] > table > thead");
+    land(head?.parentElement ?? words, offset);
     flash(words);
   } else {
     light(message);

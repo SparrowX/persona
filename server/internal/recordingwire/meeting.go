@@ -166,6 +166,12 @@ const (
 	PartHighlights = "highlights"
 	// PartSpeakers is the meeting's speaker list, state and timeline (#17674, meeting.json).
 	PartSpeakers = "speakers"
+	// PartExplainer is the per-meeting real-time explainer configuration (live.json).
+	PartExplainer = "explainer"
+	// PartExplanations is the owner-private stream of real-time concept explanations (live.json).
+	PartExplanations = "explanations"
+	// PartPrivateAsks is the owner-private Q&A list during the meeting (live.json).
+	PartPrivateAsks = "private_asks"
 )
 
 // Hand-off states and how many a meeting keeps.

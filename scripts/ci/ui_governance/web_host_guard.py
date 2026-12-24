@@ -944,8 +944,45 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                 if child and child != path and child not in owners.pages and not owners.internal(child):
                     mounts.setdefault(child, []).append((path, item))
 
-    extracted = {child: refs[0] for child, refs in mounts.items()
-                 if len(refs) == 1 and summaries[child]["entries"]}
+    # A child with one base mount keeps that attribution when it gains callers. Match the original
+    # caller/import/binding, but always use the current item (including its current condition). Any
+    # additional mount stays outside `extracted` and is charged independently.
+    previous_mounts = {}
+    if previous is not None:
+        for prev_path, prev_text in previous.items():
+            if prev_path in owners.pages:
+                continue
+            prev_module = parse(prev_path, prev_text)
+            for prev_item in prev_module["entries"]:
+                prev_local = prev_item["local"]
+                if prev_local not in prev_module["imports"] or prev_item.get("shadowed"):
+                    continue
+                prev_specifier, _ = prev_module["imports"][prev_local]
+                prev_child = next((p for p in prior_locate(prev_path, prev_specifier) if p in previous), None)
+                if prev_child and prev_child != prev_path and prev_child not in owners.pages and not owners.internal(prev_child):
+                    previous_mounts.setdefault(prev_child, []).append((prev_path, prev_item))
+
+    extracted = {}
+    for child, refs in mounts.items():
+        if len(refs) == 1:
+            if summaries[child]["entries"]:
+                extracted[child] = refs[0]
+            continue
+        if previous is None:
+            continue
+        prior_child = previous_key(child) or child
+        old_refs = previous_mounts.get(prior_child, [])
+        if len(old_refs) != 1:
+            continue
+        old_path, old_item = old_refs[0]
+        old_module = parse(old_path, previous[old_path])
+        old_binding = bind(old_path, old_module, old_item["local"], prior_locate)
+        matches = [ref for ref in refs
+                   if (previous_key(ref[0]) or ref[0]) == old_path
+                   and ref[1]["local"] == old_item["local"]
+                   and bind(ref[0], summaries[ref[0]], ref[1]["local"], locate) == old_binding]
+        if len(matches) == 1:
+            extracted[child] = matches[0]
     frames = {child: ref for child, ref in extracted.items()
               if child in catalog.banner_hosts and ref[1].get("banner")}
     prior_scene_choices, prior_scene_samples = set(), set()

@@ -7,6 +7,9 @@ import { ToastCenter, toastCenter } from '../models/ToastCenter';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Haptics } from '../platform/Haptics';
 import { WorkingArcSpinner } from './StatusMotionMarks';
+import { AgentConsoleTabBar } from './PhoneAgentSettingsPage';
+import { resolveAgentConsoleTab, type AgentConsoleTab } from '../core/NativeTemplates';
+import { nativeTemplateStore, NativeTemplateStore } from '../platform/NativeTemplateStore';
 
 /**
  * Floating frosted-glass toast & connection status overlay matching iOS `Toasts.swift` / `Notice.swift`.
@@ -18,8 +21,14 @@ export struct FloatingToastOverlay {
   @Param topOffset: number = 12;
   @Param dockedBottom: boolean = false;
   @Param bottomOffset: number = 16;
+  @Param consoleActive: boolean = false;
+  @Param consoleSection: number = 0;
+  @Param consoleMainBadge: number = 0;
+  @Param consoleAgentsBadge: number = 0;
+  @Event onSelectConsoleTab: (tab: AgentConsoleTab) => void = () => {};
   @Local private toasts: ToastCenter = toastCenter;
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private templateStore: NativeTemplateStore = nativeTemplateStore;
 
   private iconFor(kind: string): Resource {
     if (kind === 'error') return $r('sys.symbol.exclamationmark_triangle');
@@ -114,6 +123,14 @@ export struct FloatingToastOverlay {
         .hitTestBehavior(HitTestMode.None)
         .transition(Motion.slideFade(this.env.reduceMotion, this.dockedBottom ? 14 : -14))
         .id('floating.connection')
+      }
+      if (this.consoleActive && this.templateStore.agentsConsole) {
+        AgentConsoleTabBar({
+          selected: resolveAgentConsoleTab(this.consoleSection),
+          mainBadge: this.consoleMainBadge,
+          agentsBadge: this.consoleAgentsBadge,
+          onSelect: (tab: AgentConsoleTab) => this.onSelectConsoleTab(tab)
+        })
       }
     }
     .width('100%')

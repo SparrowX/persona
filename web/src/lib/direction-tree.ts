@@ -312,6 +312,7 @@ export const agentRef = (a: Pick<DirectionAgent, "machine_id" | "session_id">) =
 type Snapshot = DirectionTree | null | undefined;
 
 const listeners = new Set<() => void>();
+const readSettleListeners = new Set<() => void>();
 let tree: Snapshot = undefined;
 let reading: Promise<DirectionTree | null> | null = null;
 let requestedConversationHomes: boolean | undefined;
@@ -324,12 +325,30 @@ let generation = 0;
  *  at once, a hello's beside one sent before the socket opened, and they can come back in any order). */
 let readSeq = 0;
 let appliedSeq = 0;
+let readStateVersion = 0;
+const inFlightReads = new Set<number>();
 const activeAborts = new Set<AbortController>();
 const treeBackoff = new ListBackoff();
 let backoffTimer: ReturnType<typeof setTimeout> | undefined;
 let backoffPromise: Promise<DirectionTree | null> | null = null;
 let backoffResolve: ((value: DirectionTree | null) => void) | null = null;
 let queuedForce = false;
+
+/** Current read-lifecycle state: [mode, sentSeq, appliedSeq, readStateVersion, inFlightReads]. */
+export function directionTreeReadState(): readonly [number, number, number, number, ReadonlySet<number>] {
+  return [generation, readSeq, appliedSeq, readStateVersion, inFlightReads];
+}
+
+/** Notifies observers when an in-flight read ends without changing the visible tree snapshot. */
+export function subscribeDirectionTreeReads(listener: () => void): () => void {
+  readSettleListeners.add(listener);
+  return () => void readSettleListeners.delete(listener);
+}
+
+function notifyReadSettled() {
+  readStateVersion++;
+  readSettleListeners.forEach((l) => l());
+}
 
 function currentTreePath(): string {
   return readSidebarConversationTreeEnabled() ? CONVERSATION_TREE_PATH : DIRECTION_TREE_PATH;
@@ -365,18 +384,22 @@ function read(fresh = false): Promise<DirectionTree | null> {
   requestedConversationHomes = conversationHomes;
   const at = Date.now();
   const seq = ++readSeq;
+  inFlightReads.add(seq);
   const abort = new AbortController();
   activeAborts.add(abort);
   const path = conversationHomes ? CONVERSATION_TREE_PATH : DIRECTION_TREE_PATH;
+  const settle = () => { if (inFlightReads.delete(seq)) notifyReadSettled(); };
   const p: Promise<DirectionTree | null> = api<unknown>(path, { dedupe: !fresh, signal: abort.signal })
     .then((res) => {
       if (!Array.isArray((res as { directions?: unknown } | null)?.directions)) throw new NoTree();
       const next = normalizeTree(res);
-      if (n !== generation) return null;
+      if (n !== generation) { settle(); return null; }
       treeBackoff.recordSuccess(path);
       // a newer read already answered: this one is stale, and its caller gets the tree that read gave
-      if (seq < appliedSeq) return tree ?? null;
+      if (seq < appliedSeq) { settle(); return tree ?? null; }
       appliedSeq = seq;
+      inFlightReads.delete(seq);
+      for (const older of inFlightReads) if (older < seq) inFlightReads.delete(older);
       if (!conversationHomes) delete next.conversations;
       lastRead = { at, tree: next, conversationHomes };
       set(next);
@@ -386,10 +409,15 @@ function read(fresh = false): Promise<DirectionTree | null> {
     // it counts as no tree too, so no screen waits on a read that failed (the next hello or push asks again)
     .catch((e: unknown) => {
       if (n === generation && !isAbort(e)) treeBackoff.recordFailure(path, e);
-      if (n === generation && seq > appliedSeq && (e instanceof NoTree || (e instanceof ApiError && e.status === 404) || tree === undefined)) set(null);
+      if (n === generation && seq > appliedSeq && (e instanceof NoTree || (e instanceof ApiError && e.status === 404) || tree === undefined) && tree !== null) {
+        inFlightReads.delete(seq);
+        set(null);
+      }
+      settle();
       return null;
     })
     .finally(() => {
+      settle();
       activeAborts.delete(abort);
       if (reading === p) reading = null;
     });
@@ -492,12 +520,14 @@ function discardReads() {
   treeBackoff.reset();
   for (const abort of activeAborts) abort.abort();
   activeAborts.clear();
+  inFlightReads.clear();
   reading = null;
   queued = null;
   lastRead = null;
   readingSince = 0;
-  readSeq = 0;
-  appliedSeq = 0;
+  // Keep readSeq/appliedSeq monotonic across mode switches: observer evidence from the previous mode must not
+  // suppress the first tree of a newer mode.
+  notifyReadSettled();
 }
 
 // Leave the last good tree visible during a mode change so pinned rows and to-dos keep their data.
@@ -517,7 +547,7 @@ export function resetDirectionTree() {
   discardReads();
   requestedConversationHomes = undefined;
   helloWait = null;
-  tree = undefined;
+  set(undefined);
 }
 
 /** Calls `l` whenever the tree changes (lib/direction-names.ts keeps the 常驻 names and counts from it). */

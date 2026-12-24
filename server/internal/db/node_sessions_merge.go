@@ -32,6 +32,13 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	newer.SubagentOrigin = firstNonEmpty(newer.SubagentOrigin, older.SubagentOrigin)
 	newer.SegmentOperation = firstNonEmpty(newer.SegmentOperation, older.SegmentOperation)
 	newer.StartOpID = firstNonEmpty(newer.StartOpID, older.StartOpID)
+	if older.SessionProfile == "router" || newer.SessionProfile == "router" {
+		newer.SessionProfile = "router"
+	} else {
+		newer.SessionProfile = firstNonEmpty(newer.SessionProfile, older.SessionProfile)
+	}
+	newer.SystemPrompt = firstNonEmpty(newer.SystemPrompt, older.SystemPrompt)
+	newer.RouterPreassignedID = firstNonEmpty(newer.RouterPreassignedID, older.RouterPreassignedID)
 	newer.Cwd = lastNonEmpty(newer.Cwd, older.Cwd)
 	newer.Launcher = lastNonEmpty(newer.Launcher, older.Launcher)
 	newer.InheritedTitle = lastNonEmpty(newer.InheritedTitle, older.InheritedTitle)
@@ -50,6 +57,7 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	newer.RemoteAgent = newer.RemoteAgent || older.RemoteAgent
 	newer.RuntimeAssistant = newer.RuntimeAssistant || older.RuntimeAssistant
 	newer.IsSubagent = newer.IsSubagent || older.IsSubagent
+	newer.Visitor = newer.Visitor || older.Visitor
 	// guest, guest_kind, guest_room_id and revoked_guest_room_id latch in lockstep with PutNodeSession: once revoked ([]),
 	// stay revoked permanently, clear guest_room_id, and preserve the earliest room tombstone in revoked_guest_room_id;
 	// an incoming nil cannot strip an existing guest allowlist; specific guest_kind (excluding fallback "revoked") and

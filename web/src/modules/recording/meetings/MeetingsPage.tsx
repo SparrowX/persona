@@ -19,18 +19,20 @@ import { navigate } from "../../../lib/router";
 import { integrationHref } from "../../../lib/settings-href";
 import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../../lib/viewport";
-import { Button, cx, Dialog, Menu, Spinner, useMenu, useNow, type MenuItem } from "../../../ui/atoms";
+import { Button, cx, Dialog, Menu, Spinner, Switch, useMenu, useNow, type MenuItem } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { DictationWave } from "../../../views/chat/DictationWave";
 import { ONLINE_MEETINGS, projectOnlineMeetings } from "../../../views/meetings/online-meetings-placements";
 import { durationLabel } from "../recording-view";
 import {
   bookmark, cancelStartingRecording, clearRecording, desktopMeetingTranscriptionSupported, dismissFinishing, finishingMeetings, finishKeptMeetings, meterLevel, pauseRecording, recording, startRecording, stopRecording, subscribeRecording,
-  type Finishing, type MeetingSource, type MeetingTranscriptionMode, type Recording,
+  type Finishing, type MeetingExplainerStart, type MeetingSource, type MeetingTranscriptionMode, type Recording,
 } from "./recorder";
 import { liveClock, sourceSupport, sourceWords } from "./meeting-parts";
 import { ElsewhereConfirm, ElsewhereRows, useRecordingsElsewhere, type RecordingNow } from "./Elsewhere";
 import { LiveAsk, useJustMeOn } from "./LiveAsk";
+import { LiveExplainer, useMeetingCompanionLive } from "./LiveExplainer";
+import type { JustMeRef } from "./just-me";
 import { LarkJoinCard, LarkPicker, larkPickReady, useLark, useLarkJoinOn } from "./LarkJoin";
 import { joinLark, leaveLark, meetingDigits } from "./lark-join";
 import { MeetingReminder } from "./MeetingReminder";
@@ -41,6 +43,8 @@ import { RecordingCalendarBadge, TodayMeetingsSection } from "./TodayMeetingsSec
 
 const SOURCE_KEY = "persona.meetings.source";
 const TRANSCRIBE_KEY = "persona.meetings.transcribe";
+const EXPLAINER_CONTEXT_KEY = "persona.meetings.explainer_context";
+const EXPLAINER_CONTEXT_MAX = 600;
 /** Legacy single consent key: it recorded agreement to the hub/cloud copy and stays valid for hub mode only. */
 const CONSENT_KEY = "persona.meetings.consented";
 /** Consent is per transcription mode: the on-device privacy copy is a different agreement from the hub one. */
@@ -77,6 +81,7 @@ function storedTranscribeMode(deviceSupported: boolean): MeetingTranscriptionMod
 export function MeetingsPage() {
   const rec = useRecording();
   const [prefillTitle, setPrefillTitle] = useState<{ text: string; seq: number } | null>(null);
+  const [initialExplainer, setInitialExplainer] = useState<MeetingExplainerStart | undefined>(undefined);
   useEffect(() => void finishKeptMeetings(), []);
   const others = useRecordingsElsewhere(rec?.id);
   const live = rec && (rec.phase === "starting" || rec.phase === "recording" || rec.phase === "paused");
@@ -91,11 +96,22 @@ export function MeetingsPage() {
         <h1 className="text-card-title font-semibold text-ink">{t("recording.meet_meetings_title")}</h1>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 py-5">
+        <div className={cx("mx-auto flex w-full flex-col gap-4 px-4 py-5", live ? "max-w-5xl" : "max-w-xl")}>
           <FinishingNotices />
           <ElsewhereRows list={others} />
           <MeetingsExtensionSections />
-          {live ? <LiveMeeting rec={rec} /> : rec && rec.phase !== "failed" ? <EndedMeeting rec={rec} /> : <QuickStart failed={rec?.phase === "failed" ? rec.error : null} others={others} prefillTitle={prefillTitle} />}
+          {live ? (
+            <LiveMeeting rec={rec} initialExplainer={initialExplainer} />
+          ) : rec && rec.phase !== "failed" ? (
+            <EndedMeeting rec={rec} />
+          ) : (
+            <QuickStart
+              failed={rec?.phase === "failed" ? rec.error : null}
+              others={others}
+              prefillTitle={prefillTitle}
+              onExplainerStart={setInitialExplainer}
+            />
+          )}
           <TodayMeetingsSection
             onPrepareRecord={(text) => setPrefillTitle((prev) => ({ text, seq: (prev?.seq ?? 0) + 1 }))}
             refreshKey={refreshKey}
@@ -143,10 +159,12 @@ function QuickStart({
   failed,
   others,
   prefillTitle,
+  onExplainerStart,
 }: {
   failed: string | null;
   others: RecordingNow[];
   prefillTitle: { text: string; seq: number } | null;
+  onExplainerStart: (start: MeetingExplainerStart) => void;
 }) {
   // sendSync bridge probe is synchronous IPC; memoize it per mount so typing in the title does not re-probe on every render.
   const [deviceSupported] = useState(() => desktopMeetingTranscriptionSupported());
@@ -155,6 +173,11 @@ function QuickStart({
   const titleInputRef = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState<PageSource>(storedSource);
   const [mode, setMode] = useState<MeetingTranscriptionMode>(() => storedTranscribeMode(deviceSupported));
+  const [explainerSupported, setExplainerSupported] = useState(false);
+  const [explainerOn, setExplainerOn] = useState(false);
+  const [explainerContext, setExplainerContext] = useState(() => localStorage.getItem(EXPLAINER_CONTEXT_KEY) ?? "");
+  const explainerTouchedRef = useRef(false);
+  const contextTouchedRef = useRef(localStorage.getItem(EXPLAINER_CONTEXT_KEY) !== null);
   const [asking, setAsking] = useState(false);
   const [ready, setReady] = useState<boolean | null>(null);
   // What the hub recommends while it can't transcribe (#23457): its service, steps and one button.
@@ -201,6 +224,21 @@ function QuickStart({
         () => {},
       ),
     );
+    api<{ meeting_live_explainer?: boolean; meeting_live_explainer_context?: string }>("/assistant").then(
+      (r) => {
+        if (!live || !r) return;
+        if (typeof r.meeting_live_explainer === "boolean") {
+          setExplainerSupported(true);
+          if (!explainerTouchedRef.current) {
+            setExplainerOn(r.meeting_live_explainer);
+          }
+        }
+        if (!contextTouchedRef.current && typeof r.meeting_live_explainer_context === "string" && r.meeting_live_explainer_context) {
+          setExplainerContext(r.meeting_live_explainer_context);
+        }
+      },
+      () => {},
+    );
     return () => {
       live = false;
     };
@@ -211,6 +249,12 @@ function QuickStart({
   const effectiveSource: MeetingSource = effectiveMode === "device" ? "mic" : (support.ok[deviceSource] ? deviceSource : "mic");
   const start = (name = title.trim()) => {
     clearRecording();
+    if (explainerSupported) {
+      const explainer: MeetingExplainerStart = { enabled: explainerOn, context: explainerContext.trim() };
+      onExplainerStart(explainer);
+      void startRecording(effectiveSource, name, effectiveMode, { explainer });
+      return;
+    }
     void startRecording(effectiveSource, name, effectiveMode);
   };
   const consented = (name?: string) => (hasMeetingConsent(effectiveMode) ? start(name) : setAsking(true));
@@ -346,6 +390,44 @@ function QuickStart({
               </span>
             </div>
           )}
+          {!lark && explainerSupported && (
+            <div className="flex flex-col gap-2 rounded-control border border-line/80 bg-inset/50 px-3 py-2.5">
+              <div className="flex items-center gap-2.5">
+                <Icon name="sparkles" size={14} className={cx("shrink-0", explainerOn ? "text-accent-ink" : "text-ink-3")} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-meta font-medium text-ink">{t("recording.meet_explainer_toggle")}</div>
+                  <div className="text-label text-ink-3">{t("recording.meet_explainer_toggle_hint")}</div>
+                </div>
+                <Switch
+                  on={explainerOn}
+                  onChange={(next) => {
+                    explainerTouchedRef.current = true;
+                    setExplainerOn(next);
+                  }}
+                  label={t("recording.meet_explainer_toggle")}
+                  testId="meeting-quickstart-explainer-toggle"
+                />
+              </div>
+              <input
+                value={explainerContext}
+                maxLength={EXPLAINER_CONTEXT_MAX}
+                onChange={(e) => {
+                  contextTouchedRef.current = true;
+                  const next = e.target.value;
+                  setExplainerContext(next);
+                  try {
+                    localStorage.setItem(EXPLAINER_CONTEXT_KEY, next);
+                  } catch {
+                    // ignore storage quota failures
+                  }
+                }}
+                placeholder={t("recording.meet_explainer_context_placeholder")}
+                aria-label={t("recording.meet_explainer_context_label")}
+                data-testid="meeting-quickstart-explainer-context"
+                className="h-8 w-full rounded-control border border-line/80 bg-surface px-2.5 text-label text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+              />
+            </div>
+          )}
           {setup ? (
             <>
               <div className="-mx-4 border-t border-line" />
@@ -419,12 +501,51 @@ function QuickStart({
   );
 }
 
-function LiveMeeting({ rec }: { rec: Recording }) {
+function LiveMeeting({ rec, initialExplainer }: { rec: Recording; initialExplainer?: MeetingExplainerStart }) {
   const [ending, setEnding] = useState(false);
+  const [followUp, setFollowUp] = useState<JustMeRef | null>(null);
+  const [defaultAskPrefs, setDefaultAskPrefs] = useState<{
+    explainerSupported?: boolean;
+    enabled?: boolean;
+    mode?: "direct" | "main_chat";
+  }>({});
   const photosOn = usePhotosOn();
   const justMeOn = useJustMeOn();
-  const shown = [...rec.lines.slice(-8), ...(rec.interim ? [{ ...rec.interim, n: -1 }] : [])];
+  const active = rec.phase === "recording" || rec.phase === "paused";
+
+  useEffect(() => {
+    let alive = true;
+    api<{ meeting_live_explainer?: boolean; meeting_private_ask_enabled?: boolean; meeting_private_ask_mode?: string }>("/assistant").then(
+      (r) => {
+        if (!alive || !r) return;
+        setDefaultAskPrefs({
+          ...(typeof r.meeting_live_explainer === "boolean" ? { explainerSupported: true } : {}),
+          ...(typeof r.meeting_private_ask_enabled === "boolean" ? { enabled: r.meeting_private_ask_enabled } : {}),
+          ...(r.meeting_private_ask_mode === "direct" || r.meeting_private_ask_mode === "main_chat"
+            ? { mode: r.meeting_private_ask_mode }
+            : {}),
+        });
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const companion = useMeetingCompanionLive(rec.id, active, {
+    explainerSupported: defaultAskPrefs.explainerSupported ?? Boolean(initialExplainer),
+    explainerEnabled: initialExplainer?.enabled,
+    explainerContext: initialExplainer?.context,
+    privateAskEnabled: defaultAskPrefs.enabled,
+    privateAskMode: defaultAskPrefs.mode,
+  });
+
+  const shown = [...rec.lines.slice(-16), ...(rec.interim ? [{ ...rec.interim, n: -1 }] : [])];
   const paused = rec.phase === "paused";
+  const privateAskVisible = justMeOn && companion.privateAskEnabled;
+  const companionColumnVisible = companion.explainerSupported || companion.explanations.length > 0 || privateAskVisible;
+
   return (
     <section data-testid="meeting-live" data-phase={rec.phase} className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
       <div className="flex min-w-0 items-center gap-2">
@@ -449,21 +570,48 @@ function LiveMeeting({ rec }: { rec: Recording }) {
         <DictationWave level={meterLevel} paused={paused || rec.phase === "starting"} />
       </div>
       <MeetingReminder rec={rec} onEnd={() => setEnding(true)} />
-      <div data-testid="meeting-captions" className="flex min-h-24 flex-col gap-1.5">
-        {shown.length === 0 ? (
-          <p className="text-meta text-ink-3">{t("recording.meet_live_empty")}</p>
-        ) : (
-          shown.map((l) => (
-            <p key={`${l.n ?? "c"}:${l.start}`} className={cx("flex gap-2 text-meta leading-relaxed", l.n === -1 ? "text-ink-3" : "text-ink")}>
-              <span className="w-10 shrink-0 text-label text-ink-3 tabular-nums">{liveClock(l.start * 1000)}</span>
-              <span className="min-w-0">{l.text}</span>
-            </p>
-          ))
+
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+        <div className={cx("flex min-w-0 flex-col gap-2.5 rounded-card border border-line bg-inset/40 p-3", companionColumnVisible ? "lg:col-span-5" : "lg:col-span-12")}>
+          <h3 className="text-meta font-semibold text-ink">{t("recording.meet_captions_title")}</h3>
+          <div data-testid="meeting-captions" className="flex max-h-96 min-h-24 flex-col gap-1.5 overflow-y-auto">
+            {shown.length === 0 ? (
+              <p className="text-meta text-ink-3">{t("recording.meet_live_empty")}</p>
+            ) : (
+              shown.map((l) => (
+                <p key={`${l.n ?? "c"}:${l.start}`} className={cx("flex gap-2 text-meta leading-relaxed", l.n === -1 ? "text-ink-3" : "text-ink")}>
+                  <span className="w-10 shrink-0 text-label text-ink-3 tabular-nums">{liveClock(l.start * 1000)}</span>
+                  <span className="min-w-0">{l.text}</span>
+                </p>
+              ))
+            )}
+          </div>
+          {photosOn && <PhotoStrip rec={rec} />}
+        </div>
+
+        {companionColumnVisible && (
+          <div className="flex min-w-0 flex-col gap-3 lg:col-span-7">
+            <LiveExplainer
+              companion={companion}
+              disabled={rec.phase === "starting"}
+              canFollowUp={privateAskVisible}
+              onFollowUp={(ref) => setFollowUp(ref)}
+            />
+            {privateAskVisible && (
+              <LiveAsk
+                rec={rec}
+                enabled={companion.privateAskEnabled}
+                mode={companion.privateAskMode}
+                followUp={followUp}
+                onClearFollowUp={() => setFollowUp(null)}
+                onAfterSend={companion.refreshNow}
+              />
+            )}
+          </div>
         )}
       </div>
-      {photosOn && <PhotoStrip rec={rec} />}
-      {justMeOn && <LiveAsk rec={rec} />}
-      <div className="flex items-center gap-2">
+
+      <div className="flex flex-wrap items-center gap-2">
         <Button tone="secondary" icon="flag" testId="meeting-bookmark" onClick={bookmark} disabled={rec.phase === "starting"}>{t("recording.meet_bookmark")}</Button>
         <Button tone="secondary" icon={paused ? "play" : "pause"} testId="meeting-pause" onClick={() => pauseRecording(!paused)} disabled={rec.phase === "starting"}>
           {paused ? t("recording.meet_resume") : t("recording.meet_pause")}

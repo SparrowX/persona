@@ -18,12 +18,17 @@
       "darwin-amd64": "bin/health-darwin-amd64",
       "darwin-arm64": "bin/health-darwin-arm64"
     },
-    "rpc": "stdio"
+    "rpc": "stdio",
+    "http": true
   },
   "activation_events": [
     "on_startup"
   ],
   "permissions": {
+    "hub": [
+      "device.relay:health-read",
+      "notify"
+    ],
     "storage": {
       "records": [
         "entries",
@@ -45,7 +50,8 @@
         "strength_receipts",
         "devices_tells",
         "devices_clients",
-        "devices_workouts"
+        "devices_workouts",
+        "devices_workout_parts"
       ]
     }
   },

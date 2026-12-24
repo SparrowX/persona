@@ -122,12 +122,14 @@ func (slot Installation) matchesRun(runtime *hubExtension) bool {
 // snapshot as the switch, without exposing a raw bootstrap error to clients.
 func (manager *Manager) verifiedInstallation(ctx context.Context, provider *extension.Extension, epoch uint64) (Installation, assistantwire.CapabilityReasonCode) {
 	approved := provider != nil && manager.extensions.reg.ContributionProvider(ctx, provider)
-	if !approved && provider != nil && provider.Record.ID == healthProviderID {
-		// Health is deliberately not a generic alias. Its exact claimed target is admitted here so the existing
-		// Resolve/Bind/Current generation checks can serve X3/X4 without adding it to ExtensionAliases.
-		status, err := manager.ModuleProviderStatus(ctx)
-		approved = err == nil && status.Matched && status.Provider != nil &&
-			status.Provider.InstallationGeneration == provider.Record.InstalledAt.UnixMicro()
+	if !approved && provider != nil {
+		if policy := manager.claimedModuleFor(provider.Record.ID); policy != nil {
+			// A claimed module is not a generic alias. Its exact enabled target is admitted here so the existing
+			// Resolve/Bind/Current generation checks can serve runtime takeover without joining ExtensionAliases.
+			status, err := manager.moduleProviderStatus(ctx, policy)
+			approved = err == nil && status.Matched && status.Enabled && status.Provider != nil &&
+				status.Provider.InstallationGeneration == provider.Record.InstalledAt.UnixMicro()
+		}
 	}
 	switch {
 	case epoch%2 != 0 || provider == nil:
@@ -261,7 +263,7 @@ func (slot Installation) Dispatch(out http.ResponseWriter, req *http.Request, pa
 
 func (slot *Installation) dispatch(out http.ResponseWriter, req *http.Request, path string) error {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead &&
-		!slot.host.healthFormalCallAllowed(req.Context(), slot.provider, false) {
+		!slot.host.moduleCallAllowed(req.Context(), slot.provider, false) {
 		return storage.ErrDenied
 	}
 	forward, err := slot.host.installationRequest(req, path)
@@ -300,7 +302,10 @@ func (slot *Installation) dispatch(out http.ResponseWriter, req *http.Request, p
 	if programs.runtimeAt(row.ID) != runtime || programs.reg.SettingsMoved(row.ID, slot.epoch) || !slot.matchesRun(runtime) {
 		return storage.ErrStale
 	}
-	slot.host.setCallerHeaders(forward)
+	if forward.Context().Value(healthCompatInternalKey{}) == nil {
+		// The Health bridge forwards no caller identity; its own marker was set from the trusted context above.
+		slot.host.setCallerHeaders(forward)
+	}
 	runtime.serveExtensionHTTP(out, forward)
 	return nil
 }
@@ -325,13 +330,35 @@ func (manager *Manager) installationRequest(req *http.Request, path string) (*ht
 	}
 	ctx := context.WithValue(withPrincipal(req.Context(), caller), installationHTTP{}, true)
 	forward := req.Clone(ctx)
+	// Only the Manager's Health compatibility bridge may open the plugin's internal command surface. A client can
+	// never supply this marker through the ordinary extension HTTP route.
+	forward.Header.Del(healthCompatHeader)
+	if req.Context().Value(healthCompatInternalKey{}) != nil {
+		forward.Header.Set(healthCompatHeader, "1")
+	}
 	forward.URL = &url.URL{Path: path}
+	if ctx.Value(healthCompatInternalKey{}) != nil {
+		// The closed Health route table rebuilds only its allowlisted query keys. Ordinary extension dispatch keeps
+		// its previous path handling.
+		forward.URL.RawQuery = req.URL.RawQuery
+	}
 	forward.RequestURI = path
 	lang := manager.requestLang(forward)
+	healthCompat := ctx.Value(healthCompatInternalKey{}) != nil
 	forward.Header = make(http.Header)
 	forward.Header.Set("Content-Type", "application/json")
 	forward.Header.Set("Accept-Language", string(lang))
-	if condition := req.Header.Get("If-Match"); condition != "" {
+	if healthCompat {
+		// The internal bridge carries only these explicit protocol headers, never the caller's identity or arbitrary
+		// end-to-end headers. The marker cannot be supplied through a public extension request.
+		for _, key := range []string{"Content-Type", "Content-Encoding", "X-Health-Workout-Task", "X-Health-Water-Storage-Key", "X-Health-Water-Installed", "X-Health-Water-Enabled"} {
+			if value := req.Header.Get(key); value != "" {
+				forward.Header.Set(key, value)
+			}
+		}
+		forward.Header.Set(healthCompatHeader, "1")
+	}
+	if condition := req.Header.Get("If-Match"); condition != "" && !healthCompat {
 		forward.Header.Set("If-Match", condition)
 	}
 	forward.Trailer = nil

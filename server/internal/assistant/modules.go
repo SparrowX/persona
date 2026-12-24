@@ -48,7 +48,8 @@ func readModuleSwitchFor(ctx context.Context, st Store, mods []modapi.Module, lo
 	return settings.StartupSwitch(ctx, st, func(ctx context.Context) (bool, error) {
 		var profile Settings
 		_, err := st.Setting(ctx, settingsKey, &profile)
-		return profile.hasTaskWorkspaceSettings(), err
+		on, _ := profile.hasTaskWorkspaceSettings()
+		return on, err
 	}, logf).Off(mods)
 }
 
@@ -63,7 +64,7 @@ func (host settingsHost) CurrentModuleSnapshot() settings.ModuleSnapshot {
 // loadModules seals the Core route bindings and supplies the ports once per Manager.
 func (s *Service) loadModules(mods []modapi.Module, off []string) {
 	s.backgroundComponents.briefing = s.newBriefing(briefingadapt.Installed(func() any { return s.ext }))
-	s.origins.publishing = webpublishadapt.Bind(webPublishHost{viewsHost{s, s, s, s}}, func() any { return s.ext }, s.appCall)
+	s.origins.publishing = webpublishadapt.Bind(webPublishHost{s, s, s, s}, func() any { return s.ext }, s.appCall).WithExternalReviews(func(ctx context.Context) bool { return s.moduleKernel(ctx).Loaded("external-review") })
 	s.moduleChanges.SetPublish(func(ctx context.Context, sw ModuleSwitch) error {
 		before := s.moduleRuntime.Current()
 		return s.moduleRuntime.Publish(sw, func(toolsChanged bool) {

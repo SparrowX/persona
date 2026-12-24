@@ -9,14 +9,15 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { sanitizeOneLine, type QueuedRunningTask, type RowSteps } from "../../lib/assistant-overview";
-import { taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
+import { taskInConversation, taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
 import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "../../lib/todo-triage";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowStopped, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, hasDeferredPlanTasks, startFailure, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, askOptions, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
+import { acceptedAtRest, askOptions, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
+import { updateTodo, updateTodoReply } from "../../lib/todo-writes";
 import { sayStillRunning } from "../../lib/still-running";
 import { ApiError, errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -52,6 +53,8 @@ import { RowStepsBody } from "./RowSteps";
 import { ROW_END_HIDDEN, TaskRowFrame } from "./TaskRowFrame";
 import { DisclosureBody } from "../../ui/DisclosureSection";
 import { DisclosureChevron } from "../../ui/Disclosure";
+import { taskStory } from "../../lib/task-story";
+import { TaskStoryLatestChange } from "./TaskStory";
 import { useSidewaysRow } from "../../ui/use-sideways-row";
 
 const TaskDeliverables = lazyPage(() => import("./TaskDeliverables").then((m) => m.default));
@@ -344,6 +347,12 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
         : undefined}
     />
   );
+  const story = todo && !rowIsFinished && state !== "cancelled" ? taskStory({ todo, now: clock }) : undefined;
+  const storyLine = story && todo ? (
+    <div className="pr-3 pb-2.5 pl-10" data-task-story-row={todo.id}>
+      <TaskStoryLatestChange story={story} todo={todo} now={clock} />
+    </div>
+  ) : null;
   const waitInfo = todo && (todo.wait != null || todo.result_report) ? (
     <div className="pr-3 pb-2.5 pl-10">
       {todo.result_report && <TaskResultStatus todo={todo} />}
@@ -356,16 +365,18 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
       <Suspense fallback={null}><RolePipelineMiniRail todo={todo} className="mt-0" /></Suspense>
     </div>
   );
-  if (!waitInfo && !opens) return pipelineRail ? (
+  if (!waitInfo && !opens) return pipelineRail || storyLine ? (
     <div ref={opened} className="scroll-m-2">
       {row}
       {pipelineRail}
+      {storyLine}
     </div>
   ) : row;
   return (
     <div ref={opened} className="scroll-m-2">
       {row}
       {pipelineRail}
+      {storyLine}
       {waitInfo}
       {opens && todo && (
         <DisclosureBody open={open} lazy id={stepsId}>
@@ -637,7 +648,7 @@ function questionsIn(s: State, conversation: string) {
   const out: { todo: Todo; ix: Interaction }[] = [];
   const keys = new Set<string>();
   for (const t of s.todos) {
-    if (t.origin !== conversation || t.done_at) continue;
+    if (!taskInConversation(t, conversation) || t.done_at) continue;
     const mine = (t.agents ?? []).filter((a) => !a.released_at).map((a) => `${a.machine_id}/${a.session_id}`);
     mine.forEach((k) => keys.add(k));
     for (const ix of s.interactions) if (mine.includes(`${ix.machine_id}/${ix.session_id}`)) out.push({ todo: t, ix });
@@ -681,7 +692,7 @@ function dockTasksIn(s: State, conversation: string, plans: Record<string, TaskP
   const interactions = manager ? s.interactions.filter((ix) => sameManager(ix.manager, manager)) : s.interactions;
   const lookup = answeredLookup(taskSessionLookup(s), interactions, s.answered);
   return s.todos
-    .filter((t) => t.origin === conversation && (!manager || sameManager(t.manager, manager)))
+    .filter((t) => taskInConversation(t, conversation) && (!manager || sameManager(t.manager, manager)))
     .map((t) => ({ t, st: statusOf(t, lookup, plans) }))
     // a to-do nobody dispatched is not going on (#7552)
     .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || beingStarted(x.t, plans)))
@@ -716,7 +727,7 @@ export const TaskDock = memo(function TaskDock({ conversation }: { conversation:
     s.assistant?.main,
   ));
   const going = useStoreRows((s) => dockTasksIn(s, conversation, plans, manager));
-  const mine = useStore((s) => s.todos.filter((t) => t.origin === conversation && sameManager(t.manager, manager)).length);
+  const mine = useStore((s) => s.todos.filter((t) => taskInConversation(t, conversation) && sameManager(t.manager, manager)).length);
   if (mine === 0 && agents.length === 0) return null;
   const capsule = DOCK_CAPSULE;
   const pill = cx(capsule, "max-w-[240px] gap-2 font-semibold");

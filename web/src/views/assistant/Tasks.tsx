@@ -9,7 +9,7 @@ import { isOpenPipelineState, rolePipelineEffectiveState } from "./role-pipeline
 import { assistantEntries, entryStatus } from "../../lib/assistant-entries";
 import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
-import {  type TaskCardMetadata } from "../../lib/task-cards";
+import { taskInConversation, type TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
 import { useRestoredTodos } from "../../lib/todo-restore";
 import { parkedTaskRoots } from "../../lib/parked-task-roots";
@@ -128,11 +128,12 @@ export class AssistantCardBoundary extends Component<{ kind: "plan" | "today"; i
 export function useTaskLookup() {
   const sessions = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const agentSummaries = useStore((s) => s.agentSummaries);
   const taskRows = useStore((s) => s.taskRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
-  return useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, taskRows }), interactions, answered),
-    [sessions, sessionSummaries, taskRows, interactions, answered]);
+  return useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, agentSummaries, taskRows }), interactions, answered),
+    [sessions, sessionSummaries, agentSummaries, taskRows, interactions, answered]);
 }
 
 // The cards in the conversation do not take the whole session list, the pending cards or the machines: their store
@@ -621,12 +622,15 @@ const LazyAssistantTray: RootOverlay<"core/shell.assistant-tray"> =
 const LazyMainPipelineDock = lazyPage(() => import("./MainPipelineDock").then((module) => module.default));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
-  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange, onTrayOpenChange }: {
+  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, decisionScroll, jump, replying, onDecisionCardShownChange, onTrayOpenChange, plain = false }: {
   conversation: string; ownAsks?: Interaction[]; turnAsks?: readonly Interaction[]; taskDecisions?: readonly DecisionCard[]; focusDecision?: string; inCall?: boolean;
   turnItems?: readonly Item[]; openDecisionSource?: (card: DecisionCard, target?: string) => void; sourceOpen?: boolean;
   decisionScroll?: React.RefObject<DecisionScroll | null>; jump?: ReactNode; replying?: boolean;
   onDecisionCardShownChange?: (shown: boolean) => void;
   onTrayOpenChange?: (open: boolean) => void;
+  /** The plain main chat (#16898, lib/looks.ts): only what waits on the owner (decisions, next unanswered question),
+   *  no to-do tray entries, pipeline dock or tray. */
+  plain?: boolean;
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   const [pipelineOpen, setPipelineOpen] = useState(false);
@@ -648,8 +652,8 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     setOpenRows(new Set());
   }, []);
   const trayAllowed = useCallback(
-    (candidate: AssistantTray) => trayPlacements.showBar && trayPlacements.capsuleOrder.includes(candidate),
-    [trayPlacements],
+    (candidate: AssistantTray) => !plain && trayPlacements.showBar && trayPlacements.capsuleOrder.includes(candidate),
+    [plain, trayPlacements],
   );
   const trayAllowedRef = useRef(trayAllowed);
   trayAllowedRef.current = trayAllowed;
@@ -741,13 +745,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
       if (!todo.role_pipeline || !isOpenPipelineState(state)) return false;
       if (todo.done_at && state !== "failed") return false;
       if (manager && !sameManager(todo.manager, manager)) return false;
-      if (directWaiting) return true;
-      return (
-        todo.effective_direction_id === conversation ||
-        todo.direction_id === conversation ||
-        todo.supervision?.supervisor === conversation ||
-        todo.origin === conversation
-      );
+      return taskInConversation(todo, conversation, directWaiting);
     }),
   );
   const [pipelineMounted, setPipelineMounted] = useState(false);
@@ -774,7 +772,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     });
   }, [clearTray]);
   const closePipeline = useCallback(() => setPipelineOpen(false), []);
-  const shouldRenderPipeline = rolesOn && (hasOpenPipeline || pipelineMounted || pipelineHasItems || pipelineOpen);
+  const shouldRenderPipeline = !plain && rolesOn && (hasOpenPipeline || pipelineMounted || pipelineHasItems || pipelineOpen);
   const waiting = useMemo(() => directWaiting ? directUserWaiting(entries.needsYou, deferred) : entries.needsYou, [directWaiting, entries.needsYou, deferred]);
   const direct = useMemo(() => directWaiting ? projectDirectWaiting(waiting, ownAsks) : undefined, [directWaiting, waiting, ownAsks]);
   const countedOwnAsks = useMemo(() => directWaiting ? ownAsks.filter(directUserInteraction) : ownAsks, [directWaiting, ownAsks]);
@@ -859,10 +857,12 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   if (entries.finished.length > 0 || tray === "finished") eligible.add("finished");
   if (directWaiting && (wrapUp.length > 0 || tray === "wrapup")) eligible.add("wrapup");
   if (summary || tray === "summary") eligible.add("summary");
-  const entryKeys: AssistantTray[] = trayPlacements.showBar
+  const entryKeys: AssistantTray[] = !plain && trayPlacements.showBar
     ? trayPlacements.capsuleOrder.filter((key) => eligible.has(key))
     : [];
-  const activeTray = tray && trayAllowed(tray) ? tray : null;
+  // Keep openTray derived through `plain` so container sizing, Back/Esc handling, trayPanel and callbacks stay in sync.
+  const openTray = plain ? null : tray;
+  const activeTray = openTray && trayAllowed(openTray) ? openTray : null;
   const anyPanelOpen = Boolean(activeTray || (shouldRenderPipeline && pipelineOpen));
   useLayoutEffect(() => {
     onTrayOpenChange?.(anyPanelOpen);

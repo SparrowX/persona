@@ -996,30 +996,37 @@ func TestVisitorUnisolatedStartPathsMarkNewSession(t *testing.T) {
 			t.Fatalf("session %q missing visitor mark: ok=%v st=%+v", id, ok, st)
 		}
 	}
-	firstID := func(t *testing.T, res map[string]any, err error) string {
-		if err != nil {
-			return ""
-		}
-		return decodeSessions(t, []any{res["session"]})[0].SessionID
-	}
-	t.Run("codex_terminal_blank", func(t *testing.T) {
+	t.Run("codex_terminal_requires_binding_and_prompt", func(t *testing.T) {
 		n, _, _, _ := codexWaitHerdr(t)
-		res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "visitor": true})
-		checkMarked(t, n, firstID(t, res, err), err)
+		for _, p := range []map[string]any{{"session_id": newUUID()}, {"prompt": "visitor work"}} {
+			p["cwd"], p["launcher"], p["visitor"] = "~/proj", "codex", true
+			if _, err := request(t, n, "session.start", p); refusalCode(err) != "visitor_session_mismatch" {
+				t.Fatalf("unbound visitor start: %v", err)
+			}
+		}
 	})
 	t.Run("codex_terminal_prompt", func(t *testing.T) {
-		n, f := stalledCodexNode(t)
-		withCodexWaits(t)
-		codexStartWait = 5 * time.Second
-		home, cwd := filepath.Dir(n.dir), filepath.Join(filepath.Dir(n.dir), "proj")
-		f.after(func(c herdrCall) {
-			if c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start") {
-				writeWaitRollout(t, home, cwd, startThread, time.Now(), "visitor work")
-				f.setScreen("w1:p2", cxReady)
-			}
-		})
-		res, err := request(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "codex", "prompt": "visitor work", "visitor": true})
-		checkMarked(t, n, firstID(t, res, err), err)
+		n, f, _, _ := codexStartHerdr(t, 200*time.Millisecond)
+		res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex", "session_id": newUUID(), "prompt": "visitor work", "visitor": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := decodeSessions(t, []any{res["session"]})[0].SessionID
+		checkMarked(t, n, id, nil)
+		// A command of its is told by the terminal it runs in, as another terminal's is not.
+		f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{map[string]any{"pid": 990002, "name": "codex"}}}})
+		if got, unsure := n.visitorIn([]int{990003, 990002, 990001}, 0); got != id || len(unsure) > 0 {
+			t.Errorf("a command in the visitor's terminal is %q's (%q), want %q", got, unsure, id)
+		}
+		n.mu.Lock()
+		n.agents, n.lastPanes = map[string]host.Agent{}, nil // as right after the node started again
+		n.mu.Unlock()
+		if got, _ := n.visitorIn([]int{990003, 990002, 990001}, 0); got != id {
+			t.Errorf("before the terminals were listed, a command in the visitor's is %q's, want %q", got, id)
+		}
+		if got, unsure := n.visitorIn([]int{990005, 990004, 990001}, 0); got != "" || len(unsure) > 0 {
+			t.Errorf("a command in another terminal is %q's (%q)", got, unsure)
+		}
 	})
 	t.Run("codex_app", func(t *testing.T) {
 		n, _, _, _ := codexAppNode(t)

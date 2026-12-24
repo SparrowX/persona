@@ -109,7 +109,7 @@ func TestReadonlyModeTaskPlan(t *testing.T) {
 						}
 						p := readonlyFeedPlan(t, s, "readonly-chat")
 						if p.State != planStarted || !p.Tasks[0].Readonly || p.Tasks[0].Permission != want ||
-							len(f.starts) != 1 || f.starts[0]["permission_mode"] != want {
+							len(f.starts) != 1 || f.starts[0]["permission_mode"] != want || p.Tasks[0].Resolved == nil || p.Tasks[0].Resolved.EnforcesReadonly() != (launcher.Agent != "claude" || mode != readonlyPrompt) || (f.starts[0]["enforce_readonly"] == true) != (launcher.Agent != "claude" || mode != readonlyPrompt) {
 							t.Fatalf("plan=%+v starts=%v, want mode %s", p.Tasks, f.starts, want)
 						}
 						prompt, _ := f.starts[0]["prompt"].(string)

@@ -16,96 +16,9 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// TestOpGuardShimBlocksInteractiveAndAllowsSafe verifies the PATH shim blocks interactive op commands but delegates --version and whoami.
-func TestOpGuardShimBlocksInteractiveAndAllowsSafe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX sh shim")
-	}
-	nodeDir := t.TempDir()
-	if err := ensureOpGuard(nodeDir); err != nil {
-		t.Fatal(err)
-	}
-	realBin := t.TempDir()
-	logFile := filepath.Join(t.TempDir(), "real-op.log")
-	fakeProgram(t, filepath.Join(realBin, "op"), `
-printf 'ARGS=%s|BIO=%s|CFG=%s\n' "$*" "${OP_BIOMETRIC_UNLOCK_ENABLED-unset}" "${OP_CONFIG_DIR-unset}" >>`+shellQuote(logFile)+`
-if [ "${1-}" = "--version" ] || [ "${1-}" = "-v" ] || [ "${1-}" = "version" ]; then
-  printf '2.39.0\n'
-  exit 0
-fi
-if [ "${1-}" = "whoami" ]; then
-  if [ "${OP_BIOMETRIC_UNLOCK_ENABLED-}" = "false" ]; then
-    printf '[ERROR] account is not signed in\n' >&2
-    exit 1
-  fi
-  printf '{"url":"example.1password.com"}\n'
-  exit 0
-fi
-printf 'PROMPTED!\n'
-exit 99
-`)
-
-	env := withOpGuardEnv([]string{"HOME=" + t.TempDir(), "PATH=" + realBin + ":/usr/bin:/bin"}, nodeDir)
-
-	// Interactive commands must be refused by the shim before ever touching the real op binary.
-	for _, args := range [][]string{
-		{"vault", "list"},
-		{"item", "list"},
-		{"item", "get", "GitHub"},
-		{"read", "op://Dev/GitHub/token"},
-		{"run", "--", "env"},
-		{},
-		{"--config", "/tmp/x", "vault", "list"},
-	} {
-		cmd := exec.Command(opGuardShimPath(nodeDir), args...)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Fatalf("op %v succeeded, want refused: %s", args, out)
-		}
-		text := string(out)
-		for _, want := range []string{"Refused:", "onepassword_vaults", "onepassword_search", "onepassword_item", "secret_env", "secret_store"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("op %v refusal missing %q:\n%s", args, want, text)
-			}
-		}
-		if strings.Contains(text, "onepassword_items") {
-			t.Errorf("op %v refusal still contains typo onepassword_items:\n%s", args, text)
-		}
-	}
-	if b, err := os.ReadFile(logFile); err == nil && len(b) > 0 {
-		t.Fatalf("real op was invoked by blocked commands:\n%s", b)
-	}
-
-	// Non-prompting commands (--version, -v, version, whoami) delegate to real op with guard env still active.
-	for _, arg := range []string{"--version", "-v", "version"} {
-		cmd := exec.Command(opGuardShimPath(nodeDir), arg)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil || strings.TrimSpace(string(out)) != "2.39.0" {
-			t.Fatalf("op %s: err=%v out=%q", arg, err, out)
-		}
-	}
-	whoamiCmd := exec.Command(opGuardShimPath(nodeDir), "whoami")
-	whoamiCmd.Env = env
-	whoamiOut, whoamiErr := whoamiCmd.CombinedOutput()
-	if whoamiErr == nil || !strings.Contains(string(whoamiOut), "not signed in") {
-		t.Fatalf("op whoami under disabled desktop integration: err=%v out=%q", whoamiErr, whoamiOut)
-	}
-	logged, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatalf("read real op log: %v", err)
-	}
-	wantCfg := opGuardConfigDir(nodeDir)
-	for _, line := range strings.Split(strings.TrimSpace(string(logged)), "\n") {
-		if !strings.Contains(line, "BIO=false") || !strings.Contains(line, "CFG="+wantCfg) {
-			t.Errorf("delegated real op missed guard env: %s", line)
-		}
-	}
-}
 
 // TestOpGuardCoversPythonWhichAbsolutePathAndPathReorder proves the two-layer defense catches:
 //  1. Indirect invocation via Python `shutil.which("op")` (hits the shim and is refused);
@@ -132,7 +45,7 @@ exit 0
 	if err != nil {
 		t.Fatalf("absolute op run failed: %v (%s)", err, absOut)
 	}
-	wantAbs := "REAL_OP|BIO=false|CFG=" + opGuardConfigDir(nodeDir)
+	wantAbs := "REAL_OP|BIO=false|CFG=" + secgate.OpGuardConfigDir(nodeDir)
 	if strings.TrimSpace(string(absOut)) != wantAbs {
 		t.Fatalf("absolute op env = %q, want %q", strings.TrimSpace(string(absOut)), wantAbs)
 	}
@@ -153,7 +66,7 @@ print(r.stderr)
 			t.Fatalf("python test script failed: %v\n%s", err, pyOut)
 		}
 		text := string(pyOut)
-		if !strings.Contains(text, "WHICH="+opGuardShimPath(nodeDir)) || !strings.Contains(text, "RC=1") || !strings.Contains(text, "onepassword_search") {
+		if !strings.Contains(text, "WHICH="+secgate.OpGuardShimPath(nodeDir)) || !strings.Contains(text, "RC=1") || !strings.Contains(text, "onepassword_search") {
 			t.Fatalf("python shutil.which('op') did not hit shim:\n%s", text)
 		}
 	}
@@ -164,7 +77,7 @@ print(r.stderr)
 		writeFile(t, filepath.Join(home, ".bashrc"),
 			"export PATH="+shellQuote(realBin+":/usr/bin:/bin")+"\nexport OP_BIOMETRIC_UNLOCK_ENABLED=true\nexport OP_CONFIG_DIR=/tmp/user-op\n")
 		cwd := t.TempDir()
-		explicit := append(opGuardEnvList(nodeDir), opGuardBinCarrierEnv+"="+opGuardBinDir(nodeDir))
+		explicit := append(secgate.OpGuardEnvList(nodeDir), secgate.OpGuardBinCarrierEnv+"="+secgate.OpGuardBinDir(nodeDir))
 		carriers, extraEnv := codexShellEnvCarriers(explicit)
 		probeBin := filepath.Join(t.TempDir(), "probe-codex")
 		fakeProgram(t, probeBin, `printf 'WHICH=%s|BIO=%s|CFG=%s\n' "$(command -v op)" "${OP_BIOMETRIC_UNLOCK_ENABLED-unset}" "${OP_CONFIG_DIR-unset}"`)
@@ -177,9 +90,9 @@ print(r.stderr)
 			t.Fatalf("codexNativeStartScript failed: %v\n%s", err, out)
 		}
 		text := string(out)
-		if !strings.Contains(text, "WHICH="+opGuardShimPath(nodeDir)) ||
+		if !strings.Contains(text, "WHICH="+secgate.OpGuardShimPath(nodeDir)) ||
 			!strings.Contains(text, "BIO=false") ||
-			!strings.Contains(text, "CFG="+opGuardConfigDir(nodeDir)) {
+			!strings.Contains(text, "CFG="+secgate.OpGuardConfigDir(nodeDir)) {
 			t.Fatalf("codexNativeStartScript did not restore op guard after rc:\n%s", text)
 		}
 	}
@@ -192,26 +105,26 @@ func TestOpGuardDoesNotPolluteNodeOrExtensionProcesses(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX pluginHost isolation test")
 	}
-	t.Setenv(opBiometricUnlockEnv, "")
-	_ = os.Unsetenv(opBiometricUnlockEnv)
-	t.Setenv(opConfigDirEnv, "")
-	_ = os.Unsetenv(opConfigDirEnv)
+	t.Setenv(secgate.OpBiometricUnlockEnv, "")
+	_ = os.Unsetenv(secgate.OpBiometricUnlockEnv)
+	t.Setenv(secgate.OpConfigDirEnv, "")
+	_ = os.Unsetenv(secgate.OpConfigDirEnv)
 
 	nodeDir := t.TempDir()
-	if err := ensureOpGuard(nodeDir); err != nil {
+	if err := secgate.EnsureOpGuard(nodeDir); err != nil {
 		t.Fatal(err)
 	}
-	_ = opGuardEnvList(nodeDir)
-	_ = opGuardCommandPrefix(nodeDir, shellQuote, false)
+	_ = secgate.OpGuardEnvList(nodeDir)
+	_ = secgate.OpGuardCommandPrefix(nodeDir, shellQuote, false)
 
 	// Node process itself stays completely clean.
-	if v, ok := os.LookupEnv(opBiometricUnlockEnv); ok {
-		t.Fatalf("node process polluted with %s=%q", opBiometricUnlockEnv, v)
+	if v, ok := os.LookupEnv(secgate.OpBiometricUnlockEnv); ok {
+		t.Fatalf("node process polluted with %s=%q", secgate.OpBiometricUnlockEnv, v)
 	}
-	if v, ok := os.LookupEnv(opConfigDirEnv); ok {
-		t.Fatalf("node process polluted with %s=%q", opConfigDirEnv, v)
+	if v, ok := os.LookupEnv(secgate.OpConfigDirEnv); ok {
+		t.Fatalf("node process polluted with %s=%q", secgate.OpConfigDirEnv, v)
 	}
-	if strings.Contains(os.Getenv("PATH"), opGuardBinDir(nodeDir)) {
+	if strings.Contains(os.Getenv("PATH"), secgate.OpGuardBinDir(nodeDir)) {
 		t.Fatalf("node PATH polluted with op guard bin: %s", os.Getenv("PATH"))
 	}
 
@@ -269,7 +182,7 @@ sleep 30
 	if !strings.Contains(dumped, "WHICH_OP="+filepath.Join(realBin, "op")) {
 		t.Errorf("extension process did not resolve real op:\n%s", dumped)
 	}
-	if strings.Contains(dumped, opGuardBinDir(nodeDir)) {
+	if strings.Contains(dumped, secgate.OpGuardBinDir(nodeDir)) {
 		t.Errorf("extension process PATH contains op-guard shim:\n%s", dumped)
 	}
 	_ = host.StateRunning
@@ -279,9 +192,7 @@ sleep 30
 // TestOpBashVerdictUsesCorrectToolNames ensures the Claude PreToolUse gate points to onepassword_search (not the
 // nonexistent onepassword_items).
 func TestOpBashVerdictUsesCorrectToolNames(t *testing.T) {
-	oldOS := opGateOS
-	opGateOS = "darwin"
-	t.Cleanup(func() { opGateOS = oldOS })
+	withOpGateOS(t, "darwin")
 	t.Setenv(opServiceAccountEnv, "")
 
 	why := opBashVerdict("op vault list")
@@ -369,5 +280,81 @@ func TestCliCallAllowsVerifiedAgentOnePasswordMetadataAndRejectsUnverified(t *te
 		if p["name"] != onePasswordReadTools[i] || p["session_id"] != agentSession || p["assistant"] != false {
 			t.Errorf("hub call %d = %+v, want name=%s session=%s assistant=false", i, p, onePasswordReadTools[i], agentSession)
 		}
+	}
+}
+
+func withOpGateOS(t *testing.T, os string) {
+	t.Helper()
+	old := opGateOS
+	opGateOS = os
+	t.Cleanup(func() { opGateOS = old })
+}
+
+// node.configure carries the switch; a call that says nothing of it (an older hub, another setting) keeps the last
+// choice, and the node keeps it across a restart (the marker) until the hub says again.
+func TestNodeConfigureOpGuard(t *testing.T) {
+	withOpGateOS(t, "darwin")
+	n, _ := testNode(t)
+	if _, err := request(t, n, "node.configure", map[string]any{"op_guard": false}); err != nil {
+		t.Fatal(err)
+	}
+	if !secgate.OpGuardAllowed(n.dir) {
+		t.Fatal("node.configure op_guard false did not turn the guard off")
+	}
+	if _, err := request(t, n, "node.configure", map[string]any{"claude_live_replies": true}); err != nil {
+		t.Fatal(err)
+	}
+	if !secgate.OpGuardAllowed(n.dir) {
+		t.Fatal("a node.configure without op_guard changed it")
+	}
+	// A new node process on the same directory, before the hub's word: the owner's choice stands.
+	if err := writeGeneratedFiles(n.dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !secgate.OpGuardAllowed(n.dir) {
+		t.Fatal("writing the generated config at startup dropped the owner's choice")
+	}
+	if _, err := request(t, n, "node.configure", map[string]any{"op_guard": true}); err != nil {
+		t.Fatal(err)
+	}
+	if secgate.OpGuardAllowed(n.dir) {
+		t.Fatal("node.configure op_guard true did not turn the guard on")
+	}
+}
+
+// The Claude Code PreToolUse hook (in the node) follows the switch at once.
+func TestOpGuardSwitchReachesPreToolUseHook(t *testing.T) {
+	withOpGateOS(t, "darwin")
+	t.Setenv(opServiceAccountEnv, "")
+	n := codexTestNode(t)
+	withFakeHub(t, n)
+	const agent = "44444444-4444-4444-8444-444444444444"
+	hook := func(command string) string {
+		t.Helper()
+		input, _ := json.Marshal(map[string]string{"command": command})
+		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: agent, ToolName: "Bash", ToolUseID: "toolu_1",
+			ToolInput: input})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out == nil {
+			return ""
+		}
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	if out := hook("op vault list"); !strings.Contains(out, `"permissionDecision":"deny"`) || !strings.Contains(out, "1Password") {
+		t.Fatalf("guard on: op vault list must be denied: %s", out)
+	}
+	n.setOpGuard(false)
+	if out := hook("op vault list"); strings.Contains(out, "1Password CLI") || strings.Contains(out, "could not follow") {
+		t.Fatalf("guard off: the op gate still refused: %s", out)
+	}
+	n.setOpGuard(true)
+	if out := hook("op vault list"); !strings.Contains(out, `"permissionDecision":"deny"`) {
+		t.Fatalf("guard back on: op vault list must be denied again: %s", out)
 	}
 }

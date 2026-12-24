@@ -149,6 +149,10 @@ export interface KBDetail {
   recap?: DayRecap | null;
   /** recordings: why in-flight work (minutes, recap or upload) is paused on the hub ("module_off"); absent otherwise (#15214) */
   paused?: string;
+  /** recordings (owner-private): real-time auto-explanations generated during the meeting. */
+  explanations?: LiveExplanation[] | null;
+  /** recordings (owner-private): independent direct private Q&A entries recorded during the meeting. */
+  private_asks?: PrivateAsk[] | null;
   /** topics: the knowledge points (docs/assistant/knowledge.md "Knowledge points"). */
   points?: TopicPoint[] | null;
 }
@@ -360,6 +364,52 @@ export interface RecordingLive {
   more?: boolean;
   topics?: unknown;
   topics_at?: string;
+  /** Per-meeting real-time auto-explainer state, owner-private explanation cards, and direct private Q&As. */
+  explainer?: MeetingExplainerState;
+  explanations?: LiveExplanation[] | null;
+  explanations_at?: string;
+  private_asks?: PrivateAsk[] | null;
+  private_ask_enabled?: boolean;
+  private_ask_mode?: string;
+}
+
+/** Per-meeting state of the real-time auto-explainer (`GET /api/v1/recordings/{id}/live`). */
+export interface MeetingExplainerState {
+  enabled: boolean;
+  context?: string;
+  context_set?: boolean;
+  updated_at?: string;
+}
+
+/** One owner-private real-time explanation card generated during a meeting. */
+export interface LiveExplanation {
+  id: string;
+  term: string;
+  at: number;
+  clock?: string;
+  explanation: string;
+  norm_key?: string;
+  created_at?: string;
+}
+
+/** One owner-private direct Q&A entry persisted on the recording. */
+export interface PrivateAsk {
+  id: string;
+  question: string;
+  mode?: "direct" | "main_chat" | string;
+  at?: number;
+  clock?: string;
+  conversation?: { machine_id: string; session_id: string };
+  client_msg_id?: string;
+  ref_explanation_id?: string;
+  ref_term?: string;
+  ref_at?: number;
+  state: string;
+  answer?: string;
+  model?: string;
+  error?: string;
+  asked_at: string;
+  answered_at?: string;
 }
 
 /** One line of a meeting's live log (`GET …/live?from=`): `n` its position (from 0, append-only), `start` / `end` seconds

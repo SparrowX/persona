@@ -76,6 +76,10 @@ reconnect partial lists into repeated bulk mark deletions and recreations.
   and delivered its first list afterward cannot mark a partial snapshot complete; keep incomplete lists off the
   `sessions.patch` base, and log state transitions so chronically unavailable sources remain visible.
 
+An offline session row from a connected runtime can describe a worker that has exited. Carry the runtime connection
+evidence into the interrupted-turn scan so it can resume that session. A channel run with a recent tool result keeps
+its existing in-flight grace across an offline status, giving recovery time to continue the same reply.
+
 ## Compare an applied Inbox delta with a fresh read (#34634)
 
 A tiny reply can still involve sorting the entire list, hashing each row and encoding the result twice at the Hub. Measure the first page, catch-up, idle refresh and edits separately. Check both bytes and CPU. Test a task change without an Inbox write, an item aging out without a write, and an edit between the first page and catch-up. Compare the resulting rows with a fresh list, including removals and manager identity. A fast empty reply can otherwise hide a missed update.
@@ -767,6 +771,8 @@ A node update counted every session on the computer as busy: working, background
 ## A wait for idle that says nothing (2026-12-12, #29965)
 
 An automatic update of a node started over ssh waited for idle, asking every 2 seconds and logging nothing; every hub restart cancelled it with one line ("deferred: context canceled") and the next hub began again. For days the computer stayed on its old build and nobody could tell which session held it: Claude Code in the user's own tmux panes and a Paseo daemon's Agent, none of them a descendant of the node, counted as work the restart would cut because the rule left out only the terminal hosts it named. A wait that can last hours logs when it starts and on whom, when that changes (rate-limited, not every look), and how long it waited and on whom when it ends. And what a restart interrupts is decided by whose process a session is, as the node already says where each one runs (`source_kind`, `host`), not by the hosts the rule happens to list.
+
+On 2026-12-22 (#39198) the same wait went silent again in another way: a stricter rule for interrupted rows (#38517) wanted an offline state that no node ever writes on them, so one session stopped days ago held the update, and the log blamed the node's own check. A rule that asks for evidence names who writes that evidence, and a test feeds it a row as the real producer makes it. Each reason to wait gets its own words in the log.
 
 ## A saved position that fails must be able to expire (2026-11-13, #6310)
 
@@ -3476,8 +3482,10 @@ computer every 2 s): the manager allocated 555 MB and used about 2.1 s of CPU a 
   What makes that safe is stated in the code and pinned by tests: every row is overwritten whole before it is
   decorated, so no decoration carries over; rows a shorter list leaves behind are cleared; one goroutine owns the
   arrays; and nothing built from a round keeps a row (`TestLiveRoundsOverKeptListsAreFreshRounds` runs every round
-  both ways and marshals each round's results again after the arrays were rewritten). Give the arrays back on the
-  slow tick, or a fleet gone quiet holds a second copy of its lists for good.
+  both ways and marshals each round's results again after the arrays were rewritten). The slow tick keeps them too
+  (#39826): giving them back there made a quiet fleet copy every list into new arrays every 15 s, the loop's main
+  allocation while nothing changed. What bounds the copy a quiet fleet holds is `keepList`, which gives back an array
+  more than twice its list, so it never stays sized for a larger fleet than the one there is now.
 
 ## The manager read its own session lists through their JSON (2026-11-13, #3197)
 
@@ -3927,6 +3935,14 @@ proxy. Container images must carry bubblewrap and allow its nested user namespac
 and mounts; test the actual runtime stage as a non-root user with no outer
 capabilities. Merely finding `bwrap` on PATH or skipping an unavailable real test
 is not evidence of isolation.
+
+A probe killed by its own deadline is not a refusal: on a loaded machine it kept every sandboxed extension stopped
+until someone restarted it. Keep "cut short" apart from "no", retry it, and never keep it for the process's life
+(`sync.Once`). Nor keep a success of which one part was cut short: extensions then ran without their resource limits.
+Only the deadline, SIGKILL and SIGTERM are "cut short"; SIGSYS or a crash comes again on every try. A retry that waited
+must check that it is still current under the same lock it acts under. The manager serves no route before every
+extension was applied, so a slow check in one extension's start holds every extension endpoint, also those that never
+run the check.
 
 ## Shared runner mirrors
 

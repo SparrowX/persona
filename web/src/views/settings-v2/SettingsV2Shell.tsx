@@ -24,6 +24,7 @@ import { backPastOverlays, navigateOverlay } from "../../lib/back-close";
 import { BASE, stripBase } from "../../lib/base";
 import { settingsTarget } from "../../lib/channels";
 import { lazyPage } from "../../lib/lazy-page";
+import { SHORT_SETTINGS_IDS, useShortSettings } from "../../lib/looks";
 import { otherManager, pinManagerAt, useChosenManager, useShownManager } from "../../lib/manager-choice";
 import { useHasUnseenLabs } from "../../lib/labs-seen";
 import { href, navigate, subscribeRoute } from "../../lib/router";
@@ -142,6 +143,13 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const linkedManager = queryParams.get("manager") ?? undefined;
   const [query, setQuery] = useState("");
   const [modifiedOnly, setModifiedOnly] = useState(false);
+  const short = useShortSettings();
+  const [expanded, setExpanded] = useState(false);
+  // Reset expansion whenever `short` toggles so re-applying a short-settings template from
+  // Settings › General › Templates collapses the navigation immediately without remounting.
+  useEffect(() => {
+    setExpanded(false);
+  }, [short]);
   const [extensionPageWide, setExtensionPageWide] = useState(false);
   const [wideIntegrations, setWideIntegrations] = useState(false);
   const [spiedCategory, setSpiedCategory] = useState<V2CategoryId | null>(null);
@@ -492,6 +500,18 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
     () => (modifiedOnly ? detectModifiedCategories(assistantStore as unknown as Record<string, unknown> | null, hasHiddenModules) : null),
     [modifiedOnly, assistantStore, hasHiddenModules, sidebarKeepPlaceLocal, loc.search, scrollMode],
   );
+  const inSidebarNav = (id: V2CategoryId) =>
+    (!modifiedOnly || (modifiedSet?.has(id) ?? false)) &&
+    (!short || expanded || SHORT_SETTINGS_IDS.has(id) || activeId === id);
+  const inMobileNav = (id: V2CategoryId) =>
+    !short || expanded || SHORT_SETTINGS_IDS.has(id) || (!listed && activeId === id);
+  const expand = () => setExpanded(true);
+  const hiddenSidebarCount = short && !expanded
+    ? V2_CATEGORIES.filter((c) => (!modifiedOnly || (modifiedSet?.has(c.id) ?? false)) && !inSidebarNav(c.id)).length
+    : 0;
+  const hiddenMobileCount = short && !expanded
+    ? V2_CATEGORIES.filter((c) => !inMobileNav(c.id)).length
+    : 0;
 
   // Integrations owns its detail routes and keeps their shared host mounted as the address changes.
   const page = routeCategory === "integrations" ? routeCategory : `${routeCategory}/${sub ?? ""}`;
@@ -716,6 +736,9 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
               focusMode={focusMode}
               modifiedOnly={modifiedOnly}
               modifiedSet={modifiedSet}
+              inNav={inSidebarNav}
+              hiddenCount={hiddenSidebarCount}
+              onExpand={expand}
               search={search}
               searchInputRef={searchInputRef}
               contentId={contentId}
@@ -742,7 +765,7 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
                     <SettingsSearchResults {...search} contentId={contentId} />
                   </nav>
                 ) : (
-                  <V2MobileList onPick={search.onPick} />
+                  <V2MobileList inNav={inMobileNav} hiddenCount={hiddenMobileCount} onExpand={expand} onPick={search.onPick} />
                 )}
               </div>
             ) : streamActive ? (
@@ -835,6 +858,9 @@ function V2Sidebar({
   focusMode,
   modifiedOnly,
   modifiedSet,
+  inNav,
+  hiddenCount = 0,
+  onExpand,
   search,
   searchInputRef,
   contentId,
@@ -843,6 +869,9 @@ function V2Sidebar({
   focusMode: boolean;
   modifiedOnly: boolean;
   modifiedSet: Set<V2CategoryId> | null;
+  inNav: (id: V2CategoryId) => boolean;
+  hiddenCount?: number;
+  onExpand?: () => void;
   search: SearchProps;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   contentId: string;
@@ -884,9 +913,7 @@ function V2Sidebar({
         ) : (
           <div className="sv2-nav-groups">
             {V2_GROUPS.map((group) => {
-              const items = V2_CATEGORIES.filter(
-                (c) => c.group === group.id && (!modifiedOnly || (modifiedSet?.has(c.id) ?? false)),
-              );
+              const items = V2_CATEGORIES.filter((c) => c.group === group.id && inNav(c.id));
               if (!items.length) return null;
               return (
                 <div key={group.id} data-settings-nav-group={group.id}>
@@ -912,6 +939,18 @@ function V2Sidebar({
                 </div>
               );
             })}
+            {hiddenCount > 0 && onExpand && (
+              <button
+                type="button"
+                data-settings-more=""
+                onClick={onExpand}
+                className="sv2-nav-item max-sm:min-h-11"
+              >
+                <Icon name="more" size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{t("settings.more_settings")}</span>
+                <span className="shrink-0 tabular-nums text-submeta text-ink-3">{hiddenCount}</span>
+              </button>
+            )}
           </div>
         )}
       </nav>
@@ -1055,12 +1094,22 @@ function SidebarItemRow({
   );
 }
 
-function V2MobileList({ onPick }: { onPick: (id: V2CategoryId) => void }) {
+function V2MobileList({
+  inNav,
+  hiddenCount = 0,
+  onExpand,
+  onPick,
+}: {
+  inNav: (id: V2CategoryId) => boolean;
+  hiddenCount?: number;
+  onExpand?: () => void;
+  onPick: (id: V2CategoryId) => void;
+}) {
   const labsUnseen = useHasUnseenLabs();
   return (
     <nav aria-label={t("settings.categories")} data-settings-v2-mobile-list="">
       {V2_GROUPS.map((group) => {
-        const items = V2_CATEGORIES.filter((c) => c.group === group.id);
+        const items = V2_CATEGORIES.filter((c) => c.group === group.id && inNav(c.id));
         if (!items.length) return null;
         return (
           <Group key={group.id} anchor={`nav-${group.id}`} title={groupLabel(group)}>
@@ -1078,6 +1127,25 @@ function V2MobileList({ onPick }: { onPick: (id: V2CategoryId) => void }) {
           </Group>
         );
       })}
+      {hiddenCount > 0 && onExpand && (
+        <div className="mb-5">
+          <div className="overflow-hidden rounded-card bg-surface shadow-card">
+            <button
+              type="button"
+              data-settings-more=""
+              onClick={onExpand}
+              className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
+            >
+              <Icon name="more" size={16} className="shrink-0 text-ink-2" />
+              <div className="min-w-0 flex-1">
+                <div className="text-body-sm font-medium text-ink">{t("settings.more_settings")}</div>
+                <div className="text-label text-ink-3">{t("settings.more_settings_hint", { count: hiddenCount })}</div>
+              </div>
+              <Icon name="chevronRight" size={14} className="shrink-0 text-ink-3" />
+            </button>
+          </div>
+        </div>
+      )}
     </nav>
   );
 }

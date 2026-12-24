@@ -265,10 +265,8 @@ func (n *nodeWorker) probeLauncherModels(ctx context.Context, baseURL *url.URL, 
 	client := &http.Client{
 		Timeout:   timeout,
 		Transport: &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			// 探测凭据只发送给配置的网关。
-			return http.ErrUseLastResponse
-		},
+		// Probe credentials are sent only to the configured gateway.
+		CheckRedirect: hubCheckRedirect,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -468,12 +466,39 @@ func validateRef(ref string) error {
 	return nil
 }
 
+var repoResolveLocks = struct {
+	mu sync.Mutex
+	m  map[string]*sync.Mutex
+}{m: map[string]*sync.Mutex{}}
+
+func repoResolveMutex(repo string) *sync.Mutex {
+	key := filepath.Clean(repo)
+	if resolved, err := filepath.EvalSymlinks(key); err == nil {
+		key = resolved
+	}
+	repoResolveLocks.mu.Lock()
+	defer repoResolveLocks.mu.Unlock()
+	lock := repoResolveLocks.m[key]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		repoResolveLocks.m[key] = lock
+	}
+	return lock
+}
+
 // resolveCommit finds ref in repo, fetching configured remotes if the commit is missing locally so
 // multi-machine tasks sharing a Git remote can run seamlessly on another node.
 func resolveCommit(ctx context.Context, repo, ref string) (string, error) {
 	if err := validateRef(ref); err != nil {
 		return "", err
 	}
+	if sha, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil && sha != "" {
+		return sha, nil
+	}
+	// Serialize per-repository fetches because targeted fetch updates the shared FETCH_HEAD.
+	mu := repoResolveMutex(repo)
+	mu.Lock()
+	defer mu.Unlock()
 	if sha, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil && sha != "" {
 		return sha, nil
 	}

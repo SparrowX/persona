@@ -201,6 +201,8 @@ type ResolvedLaunchWire struct {
 	ReadonlyFallback    *ReadonlyFallbackWire `json:"readonly_fallback,omitempty"`
 	Sources             LaunchSourcesWire     `json:"sources"`
 	Notices             []LaunchNoticeWire    `json:"notices,omitempty"`
+	// ReadonlyMode records the assistant policy at launch resolution. Empty and unknown values retain sandbox enforcement.
+	ReadonlyMode string `json:"readonly_mode,omitempty"`
 }
 
 // TaskCardBody carries a task wake or the launch binding recorded before its session exists.
@@ -349,9 +351,38 @@ func (r ResolvedLaunchWire) SameExplicitChoices(other ResolvedLaunchWire) bool {
 	return true
 }
 
+// WithReadonlyMode records the assistant policy without changing the other resolved choices.
+func (r ResolvedLaunchWire) WithReadonlyMode(mode string) ResolvedLaunchWire {
+	r.ReadonlyMode = mode
+	return r
+}
+
+// PromptOnlyReadonly reports whether this resolved launch explicitly opted canonical Claude Code into
+// instructions-only read-only behavior. Empty, unknown, and non-Claude combinations stay fail closed.
+func (r ResolvedLaunchWire) PromptOnlyReadonly() bool {
+	return r.Capability == "readonly" && r.Runtime == "claude" && r.ReadonlyMode == "prompt"
+}
+
+// EnforcesReadonly reports whether the resolved readonly capability requires the node's hard dispatch guard.
+func (r ResolvedLaunchWire) EnforcesReadonly() bool {
+	return r.Capability == "readonly" && !r.PromptOnlyReadonly()
+}
+
+// TaskEnforcesReadonly keeps a missing resolved snapshot fail closed and shares launch and card policy.
+func TaskEnforcesReadonly(readonly bool, r *ResolvedLaunchWire) bool {
+	return readonly && (r == nil || r.EnforcesReadonly())
+}
+
 // ApplyToParams writes r onto node session.start params (exec turn + legacy compat fields)
 // and returns the effective legacy launcher name for fingerprint stamping.
 func (r ResolvedLaunchWire) ApplyToParams(params map[string]any, modeSupported bool) string {
+	// The legacy permission mode does not express the capability: a readonly Claude task may deliberately start in
+	// bypassPermissions while the hub still holds a readonly ceiling. Clear stale markers before resumes too.
+	if r.EnforcesReadonly() {
+		params["enforce_readonly"] = true
+	} else {
+		delete(params, "enforce_readonly")
+	}
 	if resume, _ := params["resume_session_id"].(string); resume != "" {
 		if r.Runtime != "" {
 			params["exec"] = proto.ExecTurn{Spec: r.ExecSpec()}
@@ -388,14 +419,6 @@ func (r ResolvedLaunchWire) ApplyToParams(params map[string]any, modeSupported b
 		if _, set := params["permission_mode"]; !set {
 			params["permission_mode"] = r.LegacyMode
 		}
-	}
-	// The legacy permission mode does not express the capability: a readonly Claude task may deliberately start in
-	// bypassPermissions while the hub still holds a readonly ceiling. This independent boolean reaches the node's
-	// pre-execution hook and is never inferred from the mode (Y1).
-	if r.Capability == "readonly" {
-		params["enforce_readonly"] = true
-	} else {
-		delete(params, "enforce_readonly")
 	}
 	if r.Workdir != "" {
 		if _, set := params["cwd"]; !set {

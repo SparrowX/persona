@@ -16,19 +16,18 @@ import (
 // round is what one live round hands the teller.
 type round struct {
 	gen      uint64
-	rows     func() []byte
-	plans    func([]string) []byte
+	rows     func() []assistantwire.TrayTodo
+	plans    func([]string) map[string]assistantwire.TrayPlan
 	in       assistantwire.TrayInput
 	sessions []*proto.Session
 }
 
-func trayRowsJSON(t testing.TB, rows []assistantwire.TrayTodo) func() []byte {
-	t.Helper()
-	raw, err := json.Marshal(rows)
-	if err != nil {
-		t.Fatal(err)
+func trayRowsSlice(rows []assistantwire.TrayTodo) func() []assistantwire.TrayTodo {
+	cp := append([]assistantwire.TrayTodo(nil), rows...)
+	if cp == nil {
+		cp = []assistantwire.TrayTodo{}
 	}
-	return func() []byte { return raw }
+	return func() []assistantwire.TrayTodo { return cp }
 }
 
 func (tl *Teller) run(r round) []assistantwire.ConversationTrayEvent {
@@ -63,7 +62,7 @@ func fixtureRound(t *testing.T, name string) (round, assistantwire.ConversationT
 		for i := range c.Input.Sessions {
 			sessions[i] = &c.Input.Sessions[i]
 		}
-		return round{gen: 1, rows: trayRowsJSON(t, rows), sessions: sessions,
+		return round{gen: 1, rows: trayRowsSlice(rows), sessions: sessions,
 			in: assistantwire.TrayInput{Main: c.Input.Main, Interactions: c.Input.Interactions, Now: c.Input.Now}}, c.Expected.Tray
 	}
 	t.Fatalf("no case %s", name)
@@ -131,7 +130,7 @@ func TestAConversationWhoseTasksWentIsToldOnceEmpty(t *testing.T) {
 	if budget.Rev != 1 || budget.Entries.Running.N != 1 {
 		t.Fatalf("budget-chat first told %+v", budget)
 	}
-	r.gen, r.rows = 2, trayRowsJSON(t, []assistantwire.TrayTodo{})
+	r.gen, r.rows = 2, trayRowsSlice([]assistantwire.TrayTodo{})
 	gone := tl.run(r)
 	var emptied *assistantwire.ConversationTrayEvent
 	for i := range gone {
@@ -153,19 +152,23 @@ func TestAConversationWhoseTasksWentIsToldOnceEmpty(t *testing.T) {
 func TestPlansAreLoadedOncePerList(t *testing.T) {
 	var tl Teller
 	r, _ := fixtureRound(t, "steps_fold_under_their_parent")
-	var rows []assistantwire.TrayTodo
-	if err := json.Unmarshal(r.rows(), &rows); err != nil {
-		t.Fatal(err)
-	}
+	rows := append([]assistantwire.TrayTodo(nil), r.rows()...)
 	rows[0].PlanID = "p-trip"
-	r.rows = trayRowsJSON(t, rows)
+	r.rows = trayRowsSlice(rows)
 	loads := 0
-	r.plans = func(ids []string) []byte {
+	r.plans = func(ids []string) map[string]assistantwire.TrayPlan {
 		loads++
 		if len(ids) != 1 || ids[0] != "p-trip" {
 			t.Fatalf("loads %v", ids)
 		}
-		return []byte(`{"p-trip":{"id":"p-trip","conversation":"main-chat","state":"started","tasks":[{"todo_id":"t-trip"}]}}`)
+		return map[string]assistantwire.TrayPlan{
+			"p-trip": {
+				ID:           "p-trip",
+				Conversation: "main-chat",
+				State:        "started",
+				Tasks:        []assistantwire.TrayPlanTask{{TodoID: "t-trip"}},
+			},
+		}
 	}
 	tl.run(r)
 	tl.run(r)
@@ -184,35 +187,32 @@ func TestListRowsAreEncodedOnlyForANewGeneration(t *testing.T) {
 	r, _ := fixtureRound(t, "steps_fold_under_their_parent")
 	encode := r.rows
 	calls := 0
-	r.rows = func() []byte {
+	r.rows = func() []assistantwire.TrayTodo {
 		calls++
 		return encode()
 	}
 	tl.run(r)
 	tl.run(r)
 	if calls != 1 {
-		t.Fatalf("rows encoded %d times for one generation", calls)
+		t.Fatalf("rows read %d times for one generation", calls)
 	}
 	r.gen = 2
 	tl.run(r)
 	if calls != 2 {
-		t.Fatalf("rows encoded %d times after a new generation", calls)
+		t.Fatalf("rows read %d times after a new generation", calls)
 	}
 }
 
 func TestAnalysisReuseMatchesFreshSort(t *testing.T) {
 	var tl Teller
 	r, _ := fixtureRound(t, "steps_fold_under_their_parent")
-	var rows []assistantwire.TrayTodo
-	if err := json.Unmarshal(r.rows(), &rows); err != nil {
-		t.Fatal(err)
-	}
+	rows := append([]assistantwire.TrayTodo(nil), r.rows()...)
 	deadline := r.in.Now.Add(time.Second)
 	rows = append(rows,
 		assistantwire.TrayTodo{ID: "failed", Title: "Rebuild search index", Origin: string(r.in.Main), StartError: "did not start"},
 		assistantwire.TrayTodo{ID: "retry", Title: "Rebuild search index", Origin: string(r.in.Main), SomedayUntil: deadline},
 	)
-	r.rows = trayRowsJSON(t, rows)
+	r.rows = trayRowsSlice(rows)
 	check := func() string {
 		t.Helper()
 		tl.run(r)
@@ -246,7 +246,7 @@ func TestAnalysisReuseMatchesFreshSort(t *testing.T) {
 		t.Fatal("analysis was reused at a deadline")
 	}
 	rows = rows[:len(rows)-1]
-	r.gen, r.rows = r.gen+1, trayRowsJSON(t, rows)
+	r.gen, r.rows = r.gen+1, trayRowsSlice(rows)
 	check()
 	if second == tl.analysis {
 		t.Fatal("analysis was reused across generations")
@@ -292,5 +292,44 @@ func TestRunningOf(t *testing.T) {
 	want, ok := tl.Of("main-chat")
 	if !ok || got == nil || got.N != want.Entries.Running.N || len(got.Rows) != len(want.Entries.Running.Rows) {
 		t.Fatalf("RunningOf(main-chat) = %+v, want %+v", got, want.Entries.Running)
+	}
+}
+
+func TestTellerEmitsDirectionConversationTrayFromEffectiveDirectionID(t *testing.T) {
+	var tl Teller
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	rows := []assistantwire.TrayTodo{{
+		ID:                   "t-verify",
+		Title:                "Verify direction delivery",
+		Origin:               "main-chat",
+		EffectiveDirectionID: "dir-1",
+		CreatedAt:            now.Add(-20 * time.Minute),
+		UpdatedAt:            now.Add(-5 * time.Minute),
+		Supervision: &assistantwire.TraySupervision{
+			Supervisor: "main-chat",
+			State:      "user_check",
+			UpdatedAt:  now.Add(-5 * time.Minute),
+		},
+		Ask: &assistantwire.TrayAsk{
+			Verdict: "Please verify",
+			AskedAt: now.Add(-5 * time.Minute),
+		},
+	}}
+	events := tl.run(round{
+		gen:  1,
+		rows: trayRowsSlice(rows),
+		in:   assistantwire.TrayInput{Main: "main-chat", Now: now},
+	})
+	var found bool
+	for _, ev := range events {
+		if ev.Conversation == "dir-1" {
+			found = true
+			if ev.Tray.Rev != 1 || ev.Tray.Entries.Verify == nil || ev.Tray.Entries.Verify.N != 1 || len(ev.Tray.Entries.Verify.Rows) != 1 || ev.Tray.Entries.Verify.Rows[0].Key != "task:t-verify" {
+				t.Fatalf("dir-1 tray = %+v, want rev=1 verify=[task:t-verify]", ev.Tray)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected tray event for dir-1, got %+v", events)
 	}
 }

@@ -189,12 +189,19 @@ export interface SendDeps {
   now: () => number;
 }
 
+/** Per-meeting real-time auto-explainer initial choice sent on the opening PUT. */
+export interface MeetingExplainerStart {
+  enabled: boolean;
+  context?: string;
+}
+
 /** The full-state upload of a meeting recorded in this browser (`PUT /api/v1/recordings/{id}`). */
-export function uploadBody(m: KeptMeeting, revision: number, complete: boolean, now: number): Record<string, unknown> {
+export function uploadBody(m: KeptMeeting, revision: number, complete: boolean, now: number, explainer?: MeetingExplainerStart): Record<string, unknown> {
   return {
     revision, started_at: m.startedAt, duration: m.seconds, language: m.language, device: "computer", title: m.title, kind: "meeting",
     transcription: "hub", attendance: "off", segments: [], bookmarks: m.bookmarks.map((at) => ({ at, label: "" })),
     timeline: { roles: [{ at: 0, attendance: "off" }], speaking: [] },
+    ...(explainer ? { explainer: { enabled: explainer.enabled, ...(explainer.context !== undefined ? { context: explainer.context } : {}) } } : {}),
     complete, ...(complete ? { ended_at: new Date(now).toISOString() } : {}),
   };
 }

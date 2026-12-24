@@ -231,6 +231,10 @@ func SessionTurnErrorCode(c proto.Session) string {
 	if c.TurnErrorCode == proto.TurnErrorContextStalled && c.TurnErrorKind == proto.TurnErrorUser {
 		return c.TurnErrorCode
 	}
+	// Preserve the runtime's own foreground_unconfirmed (#39600): an unknown outcome is not a model failure.
+	if c.TurnErrorCode == proto.TurnErrorForegroundUnconfirmed && c.TurnErrorKind == proto.TurnErrorUser {
+		return c.TurnErrorCode
+	}
 	// Preserve the runtime's own runtime_step_desync (#18239): its words match no other code.
 	if code == "" && RuntimeStepDesync(c) {
 		return proto.TurnErrorRuntimeStepDesync

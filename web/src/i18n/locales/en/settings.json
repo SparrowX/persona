@@ -240,5 +240,8 @@
   "cursor_default_permission_mode_title": "Permissions",
   "cursor_default_permission_mode_label": "Default permission mode",
   "cursor_default_permission_mode_hint": "Used when starting a new Cursor session without an explicit mode. Existing sessions keep their own mode when resumed.",
-  "cursor_default_permission_mode_saved": "Saved Cursor default permission mode"
+  "cursor_default_permission_mode_saved": "Saved Cursor default permission mode",
+  "more_settings": "More settings",
+  "more_settings_hint_one": "{count} more category",
+  "more_settings_hint_other": "{count} more categories"
 }

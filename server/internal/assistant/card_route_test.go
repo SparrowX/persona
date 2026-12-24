@@ -465,3 +465,65 @@ func TestCapabilityDecidesBeforeACard(t *testing.T) {
 		}
 	}
 }
+
+// A dispatched worker launched with full bypassPermissions capability can enter and exit plan mode internally;
+// the runtime's transient PermissionMode=plan must not downgrade the persisted full custody truth or freeze ExitPlanMode.
+func TestAutonomousFullSessionAllowsSelfEnteredPlanExit(t *testing.T) {
+	f := newFakeHub().withMachine()
+	d := newFleetDevs()
+	d.add("box", "Box")
+	d.setSessions("box", []proto.Session{
+		{MachineID: "box", SessionID: "full-worker", PermissionMode: proto.ModePlan, Cwd: "project"},
+		{MachineID: "box", SessionID: "plan-worker", PermissionMode: proto.ModePlan, Cwd: "project"},
+		{MachineID: "box", SessionID: "readonly-worker", PermissionMode: proto.ModeBypass, Cwd: "project"},
+	})
+	st := todoTestDB(t)
+	s := withSettings(t, f, New(Options{Hub: f, Devices: d, Store: func() Store { return st }, Logf: testLogf(t)}))
+	setSettings(t, s, func(v *Settings) { v.Main = "main" })
+	ctx := t.Context()
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []db.CustodyRow{
+		{
+			ChildMachine: "box", ChildSession: "full-worker", ParentKind: db.CustodyParentConversation,
+			ParentSession: "main", Origin: "todo",
+			ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"full","legacy_mode":"bypassPermissions"}`),
+		},
+		{
+			ChildMachine: "box", ChildSession: "plan-worker", ParentKind: db.CustodyParentConversation,
+			ParentSession: "main", Origin: "todo",
+			ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"workspace","legacy_mode":"plan"}`),
+		},
+		{
+			ChildMachine: "box", ChildSession: "readonly-worker", ParentKind: db.CustodyParentConversation,
+			ParentSession: "main", Origin: "todo",
+			ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"readonly","legacy_mode":"bypassPermissions"}`),
+		},
+	} {
+		if err := st.PutCustody(ctx, row); err != nil {
+			t.Fatalf("PutCustody(%s): %v", row.ChildSession, err)
+		}
+	}
+	planCard := func(session string) proto.Interaction {
+		return proto.Interaction{
+			ID: "ix_" + session, MachineID: "box", SessionID: session,
+			Kind: proto.IxPlan, ToolName: "ExitPlanMode", PlanThen: proto.ModeBypass,
+			ToolInput: json.RawMessage(`{"plan":"check"}`),
+		}
+	}
+
+	r, decided, err := s.capabilityDecide(ctx, planCard("full-worker"), new(bool))
+	if err != nil || !decided || r.Approve == nil || !*r.Approve || r.Mode != proto.ModeBypass {
+		t.Fatalf("full-worker ExitPlanMode = (%+v, decided=%v, err=%v), want approve=true mode=%s", r, decided, err, proto.ModeBypass)
+	}
+
+	if _, decided, err := s.capabilityDecide(ctx, planCard("plan-worker"), new(bool)); err != nil || decided {
+		t.Fatalf("plan-worker ExitPlanMode = (decided=%v, err=%v), want deferred", decided, err)
+	}
+
+	r, decided, err = s.capabilityDecide(ctx, planCard("readonly-worker"), new(bool))
+	if err != nil || !decided || r.Approve == nil || *r.Approve {
+		t.Fatalf("readonly-worker ExitPlanMode = (%+v, decided=%v, err=%v), want denied", r, decided, err)
+	}
+}

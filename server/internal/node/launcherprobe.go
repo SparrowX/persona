@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
@@ -23,31 +23,18 @@ import (
 
 // What a ~/.zshrc launcher really sets, for its page in Settings › Models: reading the function's text misses everything a
 // helper (`_claude_proxy URL TOKEN MODEL WINDOW`) or a local variable does, so the node runs the launcher in a
-// subshell with `claude`, `codex`, `traex`, `command` and `env` stubbed out: instead of starting anything they print
-// the environment and arguments the agent would have got. `command env …` goes to the env stub, not to the real
-// /usr/bin/env, which would start the real agent (#5972). probeScript is that harness; parseProbe reads its output.
+// subshell with the agents stubbed out (nodekit.LauncherProbeScript).
 
-const probeMarker = "__PERSONA_LAUNCHER_PROBE__"
-const probeEnv = `__jp_env() { /usr/bin/env | while IFS= read -r __jp_line; do printf '%s\0' "$__jp_line"; done; }`
-const probeShellEnv = `printf '\n%s' '` + probeMarker + ` base '; __jp_env; printf '\n'`
+const probeMarker = nodekit.LauncherProbeMarker
+const probeEnv = nodekit.LauncherProbeEnv
+const probeShellEnv = nodekit.LauncherProbeShellEnv
 
 // errProbeUnseen means a completed probe saw no agent: the launcher is undefined or never reached a stub.
 // It provides no evidence of the launcher's agent or profile; starts must not infer either from its name.
 // The sentinel lives in usagequota so the quota answer rule can classify it without importing the node root.
 var errProbeUnseen = usagequota.ErrProbeUnseen
 
-// probeScript runs launcher `name` with the agents stubbed, unless the shell finds a file for it (PATH): a script runs
-// in a process of its own, which the stubs do not reach, so it would start the real agent; it is reported ("file") and
-// read instead (pathlaunchers.go). The stubs are defined with `function name {`: in the
-// `name() {` form an alias of the same name (`alias claude="claude --…"`, common in ~/.zshrc) is expanded first and
-// the whole script fails to parse. Output: "<marker> base" and the shell's environment before
-// (NUL-separated KEY=VALUE on one line), "<marker> agent <name>", "<marker> arg <arg>" lines, then "<marker> env" and
-// the environment the agent got. Only what the launcher changed counts: the node's own environment (a claude it runs
-// in, a gateway exported in ~/.zshrc for everything) is not the launcher's.
-//
-// The script runs in the login shell (loginShellProgram): zsh, but bash on machines without zsh and Git Bash on
-// Windows, so it is written for both: printf rather than zsh's print, the environment read line by line rather than
-// with ${(f)…}, and a `;` before the `}` of every one-line function, which bash requires (#1386).
+// probeScript runs launcher `name` with the agents stubbed; a file for it is reported, not run (pathlaunchers.go).
 func probeScript(name string, args ...string) string {
 	if runtime.GOOS == "windows" {
 		return powerShellProbeScript(name, args)
@@ -56,52 +43,19 @@ func probeScript(name string, args ...string) string {
 	for _, arg := range args {
 		command += " " + shellQuote(arg)
 	}
-	return probeEnv + fmt.Sprintf(`
-__jp_report() {
-  printf '%%s\n' "%[1]s agent $1"; shift
-  local a; for a in "$@"; do printf '%%s\n' "%[1]s arg $a"; done
-  printf '%%s' "%[1]s env "; __jp_env; printf '\n'
-  exit 0
-}
-function claude { __jp_report claude "$@"; }
-function codex { __jp_report codex "$@"; }
-function traex { __jp_report traex "$@"; }
-function dsh { __jp_report dsh "$@"; }
-function agy { __jp_report agy "$@"; }
-function omp { __jp_report omp "$@"; }
-function command { case "$1" in claude|codex|traex|dsh|agy|omp) local w=$1; shift; __jp_report $w "$@" ;; env) shift; env "$@" ;; *) builtin command "$@" ;; esac; }
-function env {
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      -u) unset "$2"; shift 2 ;;
-      -i|--) shift ;;
-      *=*) export "$1"; shift ;;
-      *) break ;;
-    esac
-  done
-  "$@"
-}
-%[4]s
-__jp_file=
-if [ -n "$ZSH_VERSION" ]; then
-  case "$(whence -w %[3]s 2>/dev/null)" in *": command"|*": hashed") __jp_file=$(whence -p %[3]s 2>/dev/null) ;; esac
-elif [ "$(type -t %[3]s 2>/dev/null)" = file ]; then
-  __jp_file=$(type -P %[3]s 2>/dev/null)
-fi
-if [ -n "$__jp_file" ]; then printf '%%s\n' "%[1]s file $__jp_file"; exit 0; fi
-# Only a completed lookup can answer unseen; startup and launcher failures must keep their exit status.
-if ! builtin command -v %[3]s >/dev/null 2>&1; then exit 0; fi
-( %[2]s ) </dev/null
-`, probeMarker, command, name, probeShellEnv)
+	return nodekit.LauncherProbeScript(name, command)
 }
 
 // Probe is what a launcher would run: the agent, its arguments, the environment it sets. File: the launcher is a file
 // on PATH, which the probe did not run (the stubs cannot reach into it): it is read instead (pathlaunchers.go).
 type Probe struct {
-	Agent string
-	Args  []string
-	Env   map[string]string
-	File  string
+	Agent      string
+	Args       []string
+	Env        map[string]string
+	File       string
+	fileFP     string
+	program    string
+	helperPath string
 	// Shell is the shell's environment before the launcher ran (what ~/.zshrc exports for everything); nil when it
 	// was not seen (a wrapper script read from its text).
 	Shell map[string]string
@@ -109,60 +63,40 @@ type Probe struct {
 	Unset []string
 	// envUnknown is set by the static wrapper probe when it cannot reconstruct the effective environment.
 	envUnknown bool
+	// called is what a launcher's function passed the file of its own name (File): Args, Env and Unset; nil when the
+	// shell itself found the file for the name.
+	called *Probe
 	// keyHelper is the apiKeyHelper of the --settings a claude launcher passes (a command that prints the key, which
 	// Claude Code runs itself, #29714): what a quota read runs when the environment has no key. Never shown.
 	keyHelper string
 }
 
 func parseProbe(out string) (Probe, bool) {
-	p := Probe{Env: map[string]string{}}
-	base := map[string]string{}
-	found := false
-	pairs := func(s string, into map[string]string) {
-		for _, kv := range strings.Split(s, "\x00") {
-			if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
-				into[k] = v
-			}
-		}
+	agent, file, args, env, shell, unset, called := nodekit.ParseLauncherProbe(out)
+	p := Probe{Agent: agent, File: file, Args: args, Env: env, Shell: shell, Unset: unset}
+	if called { // a function forwarded to the file: kept apart from what reading the file says
+		p.called = &Probe{Args: args, Env: env, Unset: unset}
+		p.Args, p.Env, p.Unset = nil, map[string]string{}, nil
 	}
-	envSeen := false
-	sc := bufio.NewScanner(strings.NewReader(out))
-	sc.Buffer(make([]byte, 1<<20), 8<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		rest, ok := strings.CutPrefix(line, probeMarker+" ")
-		if !ok {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(rest, "agent "):
-			p.Agent, found = strings.TrimPrefix(rest, "agent "), true
-		case strings.HasPrefix(rest, "arg "):
-			p.Args = append(p.Args, strings.TrimPrefix(rest, "arg "))
-		case strings.HasPrefix(rest, "base "):
-			pairs(strings.TrimPrefix(rest, "base "), base)
-			p.Shell = base
-		case strings.HasPrefix(rest, "env "):
-			pairs(strings.TrimPrefix(rest, "env "), p.Env)
-			envSeen = true
-		case strings.HasPrefix(rest, "file "):
-			p.File = strings.TrimPrefix(rest, "file ")
-		}
+	return p, agent != ""
+}
+
+// readProbeFile reads the file a probe reported instead of running, with args in place of the script's own; when the
+// launcher's function forwarded to it, with what the function passed, the script's values over its environment.
+func readProbeFile(p Probe, home string, args []string) (Probe, error) {
+	if p.called != nil {
+		args = p.called.Args
 	}
-	if envSeen {
-		for k := range base {
-			if _, ok := p.Env[k]; !ok {
-				p.Unset = append(p.Unset, k)
-			}
-		}
-		sort.Strings(p.Unset)
+	sp, err := scriptProbeIn(p.File, home, args)
+	if err != nil || p.called == nil {
+		return sp, err
 	}
-	for k, v := range p.Env {
-		if old, ok := base[k]; ok && old == v {
-			delete(p.Env, k) // the shell had it already
-		}
+	sp.Env, sp.Unset = nodekit.LauncherProbeOver(p.called.Env, sp.Env, p.called.Unset)
+	sp.Shell = p.Shell
+	if _, ok := sp.Env["HOME"]; ok {
+		sp.envUnknown = true
 	}
-	return p, found
+	return sp, nil
 }
 
 // shellEnvProbe reads what a managed launcher inherits before personad launch applies its own settings.
@@ -190,9 +124,24 @@ var launcherProbeTimeout = 15 * time.Second
 
 var probeCache = struct {
 	sync.Mutex
-	at  map[string]time.Time
-	got map[string]proto.LauncherDetail
-}{at: map[string]time.Time{}, got: map[string]proto.LauncherDetail{}}
+	epoch uint64
+	gen   map[string]uint64
+	at    map[string]time.Time
+	got   map[string]proto.LauncherDetail
+	file  map[string]string
+	fp    map[string]string
+}{gen: map[string]uint64{}, at: map[string]time.Time{}, got: map[string]proto.LauncherDetail{}, file: map[string]string{}, fp: map[string]string{}}
+
+func evictProbeCacheLocked(name string) {
+	delete(probeCache.at, name)
+	delete(probeCache.got, name)
+	delete(probeCache.file, name)
+	delete(probeCache.fp, name)
+	if probeCache.gen == nil {
+		probeCache.gen = map[string]uint64{}
+	}
+	probeCache.gen[name]++
+}
 
 // launcherProbeCached probes at most every 10 minutes per launcher: running one may run what it runs first (a script that
 // fetches a token), so opening its page again should not repeat that. Past that it reads the kept probe (keptProbe). The
@@ -204,26 +153,42 @@ func (n *Node) launcherProbeCached(ctx context.Context, name string) (proto.Laun
 	if proto.IsExternalLauncher(name) {
 		return proto.LauncherDetail{Agent: "claude", Error: externalRefusal(ctx, "adapter_probe_unsupported").Error()}, nil
 	}
-	probeCache.Lock()
-	if at, ok := probeCache.at[name]; ok && time.Since(at) < 10*time.Minute {
-		d := probeCache.got[name]
-		probeCache.Unlock()
-		return d, nil
-	}
-	probeCache.Unlock()
-	p, err := n.keptProbe(ctx, name)
-	if err != nil {
-		d := proto.LauncherDetail{Error: err.Error()}
-		if errors.Is(err, errProbeUnseen) {
-			d.Agent = launcherAgentType(name) // discovery only; starts must check Error
-		}
-		return d, err
-	}
-	d := LauncherDetail(p)
-	probeCache.Lock()
-	probeCache.at[name], probeCache.got[name] = time.Now(), d
-	probeCache.Unlock()
-	return d, nil
+	return nodekit.RunCachedProbe(
+		probeCache.Lock,
+		probeCache.Unlock,
+		func() (uint64, uint64, bool, time.Duration, proto.LauncherDetail, string, string) {
+			at, hasAt := probeCache.at[name]
+			return probeCache.epoch, probeCache.gen[name], hasAt, time.Since(at), probeCache.got[name], probeCache.file[name], probeCache.fp[name]
+		},
+		func() string { return n.cachedScriptLauncher(name) },
+		func(path string) string { return scriptProbeFingerprint(path, n.home) },
+		func() (proto.LauncherDetail, string, string, error) {
+			p, err := n.keptProbe(ctx, name)
+			if err != nil {
+				d := proto.LauncherDetail{Error: err.Error()}
+				if errors.Is(err, errProbeUnseen) {
+					d.Agent = n.agentKindOf(name, "") // discovery only; starts must check Error
+				}
+				return d, "", "", err
+			}
+			return LauncherDetail(p), p.File, p.fileFP, nil
+		},
+		func(d proto.LauncherDetail, probeFile, boundFP string) {
+			probeCache.at[name], probeCache.got[name] = time.Now(), d
+			if probeFile != "" {
+				probeCache.file[name], probeCache.fp[name] = probeFile, boundFP
+			} else {
+				delete(probeCache.file, name)
+				delete(probeCache.fp, name)
+			}
+			if probeCache.gen == nil {
+				probeCache.gen = map[string]uint64{}
+			}
+			probeCache.gen[name]++
+		},
+		func() { evictProbeCacheLocked(name) },
+		10*time.Minute,
+	)
 }
 
 // launcherProbe runs the probe on this machine (a login shell, so ~/.zshrc defines the launcher).
@@ -239,7 +204,7 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	}
 	if path := n.scriptLauncher(ctx, name); path != "" {
 		// A wrapper script on PATH is read, not run: the stubs below would not reach into it (pathlaunchers.go).
-		p, err := scriptProbe(path, args)
+		p, err := scriptProbeIn(path, n.home, args)
 		if err != nil {
 			return Probe{}, err
 		}
@@ -255,7 +220,7 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	}
 	p, ok := parseProbe(string(out))
 	if p.File != "" { // a file on PATH the list does not have as a wrapper script (yet): read, never run
-		sp, err := scriptProbe(p.File, args)
+		sp, err := readProbeFile(p, n.home, args)
 		if err != nil {
 			return p, err
 		}

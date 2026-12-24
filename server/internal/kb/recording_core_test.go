@@ -44,7 +44,7 @@ func TestRecordingPortSetsAreTheStores(t *testing.T) {
 		}
 	}
 	for _, p := range []string{PartRoom, PartAsks, PartPrivate, PartFollowup, PartPhotos, PartArtifacts, PartLines, PartTopics, PartHighlights,
-		PartTranscription, PartInterim, PartSpeakers} {
+		PartTranscription, PartInterim, PartSpeakers, PartExplainer, PartExplanations, PartPrivateAsks} {
 		if !recordingwire.MeetingPart(p).Known() {
 			t.Errorf("meeting part %q is not one the port knows", p)
 		}

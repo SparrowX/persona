@@ -1,6 +1,7 @@
 // The lazy background notification, audio synthesis, desktop presence, Web Push, and Service Worker reply runtime for
 // lib/attention-signals.ts. Loaded asynchronously after the first screen renders (via Vite's holdLazyImports, so the
 // `notify` i18n namespace in client-rest is in before this module runs).
+import { moduleOn } from "../core/module-host";
 import { t } from "../i18n";
 import {
   answeredTags,
@@ -22,7 +23,8 @@ import {
 import { stripBase } from "./base";
 import { requestRoute } from "./card-focus";
 import { homeKey } from "./folded-rows";
-import { attentionReason, interactionCanAnswer, sessionTitle, activityOf } from "./format";
+import { interactionCanAnswer } from "./answer-target";
+import { attentionReason, sessionTitle, activityOf } from "./format";
 import { hubNotice } from "./hub-notify";
 import { defaultManager } from "./manager-choice";
 import { failedTagsOver, listenForNotificationClicks } from "./notification-answer";
@@ -452,7 +454,7 @@ export function createAttentionRuntime(initial: AttentionSnapshot, opts: Attenti
   const offSound = onAttentionSoundChange(follow);
   const offSystem = onSystemNotifyChange(follow);
   const handleHubNotify = (msg: Record<string, unknown>, at = Date.now()) => {
-    if (String(msg.id ?? "").startsWith("review-digest-")) {
+    if (String(msg.id ?? "").startsWith("review-digest-") && moduleOn("external-review")) {
       void import("../sharing/review-unread").then((m) => m.refreshReviewsUnread());
     }
     if (at < quietUntil) return;

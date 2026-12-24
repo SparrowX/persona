@@ -604,6 +604,11 @@ const (
 	TurnErrorMediaBudgetExceeded = "media_budget_exceeded"
 	// TurnErrorContextStalled marks repeated timeouts without a confirmed reply in this segment.
 	TurnErrorContextStalled = "context_stalled"
+	// TurnErrorForegroundUnconfirmed marks an Antigravity foreground released at its deadline with an
+	// unconfirmed outcome (TurnErrorKind user, no automatic retry): the result is unknown, not a model
+	// service failure. While background work is still live the session shows that background work instead
+	// of a model error (#39600).
+	TurnErrorForegroundUnconfirmed = "foreground_unconfirmed"
 	// TurnErrorContextTooLong: the conversation's input (prompt, messages or tool history) exceeds the model or
 	// gateway's context-length ceiling, including gateway forms such as "prompt length <N> exceeds max length <M>"
 	// (#24951). Compacting the conversation or starting a new one is the recovery; the node also heals a trailing

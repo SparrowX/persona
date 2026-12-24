@@ -28,7 +28,7 @@ vi.hoisted(() => {
 import { initI18n } from "../i18n";
 import { writeSidebarDerivedNav } from "../lib/labs";
 import { getLayout, revealSidebar, setSidebarCollapsed } from "../lib/layout";
-import { clearSidebarLocate, locateInSidebar, setAgentGrouping } from "../lib/sidebar-api";
+import { clearSidebarLocate, locateInSidebar, setAgentGrouping, sidebarLocateTarget } from "../lib/sidebar-api";
 import { revealSidebarRow } from "../lib/sidebar-locate";
 import { getState, refreshAssistant, reset, upsertSession } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
@@ -326,5 +326,94 @@ describe("Sidebar locate current conversation", () => {
     const r1 = locateInSidebar({ key: "s:m1/s-a", session: { machineId: "m1", sessionId: "s-a" } });
     const r2 = locateInSidebar({ key: "s:m1/s-a", session: { machineId: "m1", sessionId: "s-a" } });
     expect(r2.id).toBe(r1.id);
+  });
+
+  it("marks and locates slash-containing local agent rows in by-state grouping without duplicate key warnings", async () => {
+    const slashMachine: Machine = { id: "m2/team", name: "Team Box", online: true };
+    const targetSession: Session = {
+      machine_id: "m2",
+      session_id: "team/s-b",
+      title: "Team Worker B",
+      cwd: "/code/beta",
+      space_name: "beta",
+      status: "working",
+      state: "working",
+      updated_at: "2026-12-09T09:05:00Z",
+    };
+    const collidingSession: Session = {
+      machine_id: "m2/team",
+      session_id: "s-b",
+      title: "Colliding Worker",
+      cwd: "/code/team",
+      space_name: "team",
+      status: "working",
+      state: "working",
+      updated_at: "2026-12-09T09:04:00Z",
+    };
+    const sessions = [sessionA, targetSession, collidingSession];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? { machine_id: "m1", main: "c-main", name: "Assistant", conversations: [mainConv] }
+          : path === "/api/v1/machines"
+            ? { machines: [machineA, machineB, slashMachine] }
+            : path === "/api/v1/sessions"
+              ? { sessions }
+              : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+    Object.assign(getState(), {
+      loaded: true,
+      machines: [machineA, machineB, slashMachine],
+      sessions: { m1: [mainConv, sessionA], m2: [targetSession], "m2/team": [collidingSession] },
+    });
+    upsertSession(targetSession);
+    upsertSession(collidingSession);
+    await refreshAssistant();
+    writeSidebarDerivedNav(true);
+    localStorage.setItem("persona.sidebarPrimaryTab", "local");
+    setAgentGrouping("state");
+
+    const consoleError = vi.spyOn(console, "error");
+    try {
+      await act(async () => {
+        root.render(
+          <>
+            <Sidebar route={{ name: "session", mid: "m2", sid: "team/s-b" }} onSearch={() => {}} onNewAgent={() => {}} />
+            <Toasts />
+          </>,
+        );
+      });
+      await flush(10);
+
+      const currentBefore = host.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
+      expect(currentBefore).not.toBeNull();
+      expect(currentBefore?.getAttribute("href")).toBe("/s/m2/team%2Fs-b");
+
+      // Manually fold the Working section, then explicitly locate m2 / team/s-b.
+      const workingHeading = [...host.querySelectorAll<HTMLButtonElement>("[data-sidebar-group-heading] button[aria-expanded]")]
+        .find((b) => b.getAttribute("aria-expanded") === "true");
+      if (workingHeading) {
+        act(() => workingHeading.click());
+        await flush();
+      }
+      act(() => {
+        locateInSidebar(sidebarLocateTarget({ mid: "m2", sid: "team/s-b" }));
+      });
+      await flush(10);
+
+      const currentAfter = host.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
+      expect(currentAfter).not.toBeNull();
+      expect(currentAfter?.getAttribute("href")).toBe("/s/m2/team%2Fs-b");
+      expect(
+        consoleError.mock.calls.filter((args) => args.some((arg) => typeof arg === "string" && arg.includes("same key"))),
+        "no React duplicate-key warning for slash-colliding workers",
+      ).toEqual([]);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

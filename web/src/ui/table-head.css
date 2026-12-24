@@ -1,0 +1,50 @@
+/* A tall Markdown table's header row stays at the top of the area the table scrolls in while the table passes under it,
+   and leaves with the table's last row (#40436), as a long code block's title bar does (styles.css, #25133). A sticky
+   header can't: the table scrolls sideways in its own box, and that box is what the header would stick to. So the
+   scroll itself moves the header down its table, pixel for pixel, from where the table's top edge passes the top of the
+   area to where only the header's height is left of the table. It is the table's own header, so the columns stay in line
+   scrolled sideways, and a copy, a selection and a screen reader find one header where it always was; the browser moves
+   it with the scroll, with no script running. Markdown.tsx (TableBlock) marks a table taller than the area and sets
+   --head-travel, the distance; no other table has any of this. --sticky-top is a sticky bar's height already at the top,
+   as for the code block. An exported image is drawn from a copy in boxes of its own: the header stays put there.
+   The @supports matters: a browser that only knows `animation` would run it at once and leave the header at the table's
+   bottom. There the header scrolls away, as it did. These rules load with Markdown, off the first screen. */
+@supports (animation-timeline: --md-table) and (view-timeline-name: --md-table) {
+  .md-table[data-tall-table]:not([data-export-sheet] *) > table {
+    view-timeline-name: --md-table;
+    view-timeline-axis: block;
+    view-timeline-inset: var(--sticky-top, 0px) 0px;
+    isolation: isolate;
+  }
+  .md-table[data-tall-table]:not([data-export-sheet] *) > table > thead {
+    position: relative;
+    z-index: 1;
+    /* the length counts for nothing on a scroll timeline, but Firefox runs none that is zero long */
+    animation: md-table-head 1ms linear both;
+    animation-timeline: --md-table;
+    /* A hundred times the distance, all of it covered in the first hundredth (the keyframes): a chat opens at its end,
+       with the table already scrolled past, and Chromium keeps an animation that starts out finished on the main
+       thread for good, where the header trails a fast scroll. This one is still running there. */
+    animation-range: exit-crossing var(--head-from) exit-crossing calc(var(--head-from) + var(--head-travel) * 100);
+  }
+  /* From 1px late, so the header sits 1px above the edge, out of sight: the table starts at a fraction of a pixel, and
+     drawn a hair low the header would let the row behind it show above it. The dark theme's table has a border over the
+     header (styles.css). */
+  .md-table[data-tall-table] { --head-from: 1px; }
+  .dark .md-table[data-tall-table] { --head-from: 2px; }
+  /* A selection dragged up to the header, from a row or from below the table, goes on to the row behind it: on the
+     header, which comes first in the table, it would take every row from the top. (A press anywhere makes the root
+     :active.) A second animation on the same timeline, so only while the header is down its table: at rest a drag goes
+     up into its words. */
+  :root:active .md-table[data-tall-table]:not([data-export-sheet] *) > table > thead:not(:active) { animation-name: md-table-head, md-table-head-through; }
+  /* a link reached with the keyboard is scrolled to below the header, not under it */
+  .md-table[data-tall-table] td :is(a, button, [tabindex]) { scroll-margin-top: calc(var(--sticky-top, 0px) + 3em); }
+}
+@keyframes md-table-head-through {
+  0% { pointer-events: auto; }
+  0.001%, 100% { pointer-events: none; }
+}
+@keyframes md-table-head {
+  0% { transform: translateY(0); }
+  1%, 100% { transform: translateY(var(--head-travel)); }
+}

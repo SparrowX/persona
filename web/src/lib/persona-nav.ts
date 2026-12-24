@@ -1,6 +1,7 @@
 // The sidebar's entries around Persona (#1239): which row a route lights up, the pages under Persona, and how a long list
 // keeps the open row. Pure, so the order and the selection are tested without a DOM.
 import { parse, type Route } from "./router";
+import { sessionRowKey } from "./child-sessions";
 import { moduleExtensionAt, moduleNavKey } from "../core/module-host";
 import { isPersonalTodosAddress, PERSONAL_TODOS_PAGE } from "./personal-todos-address";
 
@@ -20,7 +21,7 @@ export function sidebarActiveKey(route: Route, main?: string, from?: string): st
   const r = sidebarRoute(route, from);
   switch (r.name) {
     case "session":
-      return `s:${r.mid}/${r.sid}`;
+      return sessionRowKey(r.mid, r.sid);
     case "persona":
       return !r.sid || r.sid === main ? "persona" : `j:${r.sid}`;
     case "persona-new":

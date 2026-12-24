@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -124,7 +123,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, rpc *ext.Hub) (map[string]
 		a.tz = loc
 	}
 	a.dataDir = in.Info().DataDir
-	a.hub = &hubAPI{url: in.Hub.URL, token: in.Hub.Token, scopes: in.Hub.Scopes, http: &http.Client{Timeout: 20 * time.Second}}
+	a.hub = newHubAPI(in.Hub.URL, in.Hub.Token, in.Hub.Scopes)
 	if rpc != nil {
 		a.rpc = rpc
 	}

@@ -1,6 +1,7 @@
 // The direction tree (#4352, lib/direction-tree.ts) as the sidebar's 常驻 rows unfold it: task › agent › sub-agent in
 // lib/todo-tree.ts's nodes, with live session rows. (The Agents list's "By pinned" grouping drew it too, until #6662.)
-import { agentRef, type DirectionAgent, type DirectionTask, type DirectionTaskState } from "./direction-tree";
+import { sessionRowKey, sessionKey } from "./child-sessions";
+import type { DirectionAgent, DirectionTask, DirectionTaskState } from "./direction-tree";
 import { agentTreeState, type TreeAgent, type TreeState, type TreeTodo } from "./todo-tree";
 import type { AgentState, Session } from "./types";
 import { splitSubagentLink } from "./subagent-link";
@@ -26,15 +27,16 @@ export function directionAgentNodes(list: readonly DirectionAgent[] | undefined,
   const out: TreeAgent[] = [];
   for (const a of list ?? []) {
     if (splitSubagentLink(a.session_id)) continue;
-    const ref = agentRef(a);
+    const pair = sessionKey(a.machine_id, a.session_id);
+    const mapKey = sessionRowKey(a.machine_id, a.session_id, "");
     const children = directionAgentNodes(a.children, sessions, placed, standIns);
-    const s = placed.has(ref) ? undefined : sessions.get(ref) ?? (standIns ? standIn(a) : undefined);
+    const s = placed.has(pair) ? undefined : sessions.get(mapKey) ?? (standIns ? standIn(a) : undefined);
     if (!s) {
       out.push(...children);
       continue;
     }
-    placed.add(ref);
-    out.push({ key: `s:${ref}`, session: s, state: agentTreeState(s), children, folded: false });
+    placed.add(pair);
+    out.push({ key: sessionRowKey(a.machine_id, a.session_id), session: s, state: agentTreeState(s), children, folded: false });
   }
   return out;
 }

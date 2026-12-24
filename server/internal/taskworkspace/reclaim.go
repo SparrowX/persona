@@ -88,7 +88,8 @@ type selectionReceipt struct {
 }
 
 // ApplyReclaimReply records skips for diagnosis. Only an acknowledged claim
-// can release the fence and consume the automatic retry budget.
+// can release the fence, while permanent pre-claim inspection failures still
+// consume the automatic retry budget so dead worktrees stop retrying hourly.
 func (r *Record) ApplyReclaimReply(closed time.Time, reply Record) {
 	r.ReclaimError = reply.Error
 	if r.ReclaimClaim != nil && reply.ReclaimAttempt == ClaimAttempt(*r) &&
@@ -123,6 +124,10 @@ func (r *Record) ApplyReclaimReply(closed time.Time, reply Record) {
 		if !selected || r.ReclaimError == nil {
 			r.trackReclaimResult(closed)
 		}
+		return
+	}
+	if r.ReclaimClaim == nil && r.ReclaimError != nil {
+		r.trackReclaimResult(closed)
 	}
 }
 
@@ -140,6 +145,10 @@ func (r *Record) trackReclaimResult(closed time.Time) {
 	case "worktree_dirty", "worktree_ignored_files", "worktree_index_unverified",
 		"worktree_unmerged", "upstream_unverified", "workspace_drift",
 		"identity_mismatch", "git_layout_mismatch", "cleanup_retained":
+	case "not_found":
+		if r.ReclaimError.Stage != "inspect" {
+			return
+		}
 	case "inspection_failed":
 		if r.ReclaimError.Reason == "timeout" || r.ReclaimError.Reason == "cancelled" {
 			return

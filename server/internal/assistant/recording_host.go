@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -104,12 +105,16 @@ func (h recordingHost) MainSession(ctx context.Context) (machine, session string
 func (h recordingHost) MeetingPolicy(ctx context.Context) recordingwire.MeetingPolicy {
 	v := h.s.settings(ctx)
 	return recordingwire.MeetingPolicy{
-		Glossary:           meetingGlossaryOf(v),
-		GuardQuiet:         time.Duration(meetingQuietMinutesOf(v)) * time.Minute,
-		GuardLimit:         time.Duration(meetingLimitMinutesOf(v)) * time.Minute,
-		GuardAutoEnd:       meetingQuietAutoEndOf(v),
-		RoomWebRead:        meetingRoomWebReadOf(v),
-		SpeakerTurnsImport: h.s.speakerTurnsImport.Load(),
+		Glossary:             meetingGlossaryOf(v),
+		GuardQuiet:           time.Duration(meetingQuietMinutesOf(v)) * time.Minute,
+		GuardLimit:           time.Duration(meetingLimitMinutesOf(v)) * time.Minute,
+		GuardAutoEnd:         meetingQuietAutoEndOf(v),
+		RoomWebRead:          meetingRoomWebReadOf(v),
+		SpeakerTurnsImport:   h.s.speakerTurnsImport.Load(),
+		LiveExplainerEnabled: settings.MeetingLiveExplainerOn(v.MeetingCompanionSettings),
+		LiveExplainerContext: settings.MeetingLiveExplainerContext(v.MeetingCompanionSettings),
+		PrivateAskEnabled:    settings.MeetingPrivateAskEnabled(v.MeetingCompanionSettings),
+		PrivateAskMode:       settings.MeetingPrivateAskMode(v.MeetingCompanionSettings),
 	}
 }
 func (h recordingHost) RoomWorkTools() []recordinghost.RoomWorkTool {

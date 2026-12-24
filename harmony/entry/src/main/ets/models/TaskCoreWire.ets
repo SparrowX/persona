@@ -4,6 +4,7 @@
 import type { ConversationID, MachineID } from "./IDsWire";
 import type { TaskExternalRun } from "./TaskExternalRunWire";
 import type { CoreTaskWait } from "./TaskWaitWire";
+import type { TodoCloseGuard } from "./TodoViewWire";
 
 /** Called with a closed enum's name and the raw value each time a parse function with x-unknown
  * "count" meets a value this app does not know. null: nothing is called. */
@@ -285,6 +286,8 @@ export interface TaskSummary {
    * legacy detail fallback.
    */
   failed_start_superseded?: boolean;
+  /** Server close blocker; absent when completion is allowed or the task is closed. */
+  close_guard?: TodoCloseGuard;
 }
 
 /**
@@ -369,6 +372,11 @@ export interface TaskWritten {
   priority?: CoreTaskPriority;
   /** Whether the task is muted from supervision and digest nudges; always present. */
   quiet: boolean;
+  /**
+   * Monotonic server-owned state revision advanced on every committed edit or lifecycle transition (#39867). Omitted
+   * when zero or from older managers; pass as expected_version on PATCH or cancel for optimistic concurrency control.
+   */
+  state_revision?: number;
   /** The bound external run, when one exists. */
   external_run?: TaskExternalRun;
 }

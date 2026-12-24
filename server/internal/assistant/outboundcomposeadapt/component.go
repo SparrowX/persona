@@ -183,6 +183,7 @@ type FrozenPublishResult struct {
 	actionToken            string
 	finalText              string
 	baselineText           string
+	adopted                bool
 	composed               bool
 	usedBaseline           bool
 	degraded               bool
@@ -243,6 +244,24 @@ func (f FrozenPublishResult) EffectiveAnnotations(applied bool) (missingDecision
 		return false, false
 	}
 	return f.missingDecisionAsk, f.dialectResidual
+}
+
+// EffectivePreSendWarnings returns defensive-copied sender-only warnings for the
+// text that actually reached the card:
+//   - Returns nil when !f.adopted (blocks degraded, fallback, airlock-rejected,
+//     timeout, breaker-open, and shadow candidates from leaking warnings).
+//   - Returns nil when f.composed && !applied (blocks candidates rejected by
+//     post-compose guards such as ApplyComposedMessageSendText or
+//     ApplyComposedInboxMentions).
+//   - Otherwise returns slices.Clone(f.preSendWarnings), covering both an
+//     adopted rewrite that applied and an adopted verbatim-baseline result
+//     carrying legitimate sender warnings (for example a missing URL or
+//     undefined term).
+func (f FrozenPublishResult) EffectivePreSendWarnings(applied bool) []string {
+	if !f.adopted || (f.composed && !applied) {
+		return nil
+	}
+	return slices.Clone(f.preSendWarnings)
 }
 
 func (f FrozenPublishResult) RendererVersion() string      { return f.rendererVersion }
@@ -509,6 +528,7 @@ type Component struct {
 	now                func() time.Time
 	asyncCap           int
 	asyncSem           chan struct{}
+	asyncWG            sync.WaitGroup
 	inFlightMu         sync.Mutex
 	inFlightPublish    map[string]*inFlightPublishEntry
 	hook               *HookShadow
@@ -702,12 +722,25 @@ func (c *Component) ComposeInboxReply(ctx context.Context, snap InboxShadowSnaps
 		WithFunnelOrigin(visiblewrite.OriginInboxAgent.String()),
 		WithFunnelMode(FunnelModeEnforce),
 	))
+	return c.ComposeSync(ctx, buildInboxComposeRequest(snap, target, internalWS, outboundcompose.ModeEnforce))
+}
+
+func buildInboxComposeRequest(
+	snap InboxShadowSnapshot,
+	target string,
+	internalWS bool,
+	mode outboundcompose.Mode,
+	extraOpts ...AsyncPublishOption,
+) AsyncPublishRequest {
 	ch, scope := resolveShadowChannelAndScope(snap.source, internalWS)
 	policy, ok := visiblewrite.LookupBuiltin("inbox_suggest")
 	if !ok {
 		policy = visiblewrite.NewToolPolicy("inbox_suggest", visiblewrite.AudienceHumanExternal)
 	}
 	actionID := "inbox:" + strings.TrimSpace(snap.itemID)
+	if strings.TrimSpace(snap.itemID) == "" {
+		actionID = snap.eventID
+	}
 	envOpts := []visiblewrite.EnvelopeOption{
 		visiblewrite.WithActionID(actionID),
 		visiblewrite.WithRevision(uint64(max(1, snap.version))),
@@ -734,12 +767,13 @@ func (c *Component) ComposeInboxReply(ctx context.Context, snap InboxShadowSnaps
 		WithIncomingContext(snap.incomingCtx),
 		WithConversationShape(0, snap.larkIsGroup),
 	)
-	return c.ComposeSync(ctx, NewAsyncPublishRequest(
-		actionID, env, ctxReq,
-		WithAsyncMode(outboundcompose.ModeEnforce),
+	reqOpts := []AsyncPublishOption{
+		WithAsyncMode(mode),
 		WithAsyncDeadline(outboundcompose.DefaultInboxDeadline),
 		WithAsyncEventID(snap.eventID),
-	))
+	}
+	reqOpts = append(reqOpts, extraOpts...)
+	return NewAsyncPublishRequest(actionID, env, ctxReq, reqOpts...)
 }
 
 // BuildMessageSendAsyncRequest builds a fail-closed PrivacyExternalShared AsyncPublishRequest for
@@ -845,10 +879,14 @@ func (c *Component) ComposeSync(ctx context.Context, req AsyncPublishRequest) Fr
 	runCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	pack := c.AssembleContextPack(runCtx, req.contextReq)
-	if req.mode == outboundcompose.ModeEnforce {
+	switch req.mode {
+	case outboundcompose.ModeEnforce:
 		return c.dispatchEnforce(runCtx, pendingID, env, pack, req)
+	case outboundcompose.ModeShadow:
+		return c.dispatchShadow(runCtx, pendingID, env, pack, req)
+	default:
+		return freezeDirectBaseline(pendingID, env)
 	}
-	return freezeDirectBaseline(pendingID, env)
 }
 
 func resolveShadowChannelAndScope(channel string, internalWorkspace bool) (visiblewrite.Channel, visiblewrite.PrivacyScope) {
@@ -1024,7 +1062,9 @@ func (c *Component) runAsyncDetachedInternal(
 	if !req.mode.Valid() || req.mode == outboundcompose.ModeOff {
 		launched = true
 		finishReady(nil)
+		c.asyncWG.Add(1)
 		go func() {
+			defer c.asyncWG.Done()
 			defer releaseInFlight()
 			safePublishBaseline()
 		}()
@@ -1046,7 +1086,9 @@ func (c *Component) runAsyncDetachedInternal(
 		))
 		launched = true
 		finishReady(nil)
+		c.asyncWG.Add(1)
 		go func() {
+			defer c.asyncWG.Done()
 			defer releaseInFlight()
 			safePublishBaseline()
 		}()
@@ -1055,9 +1097,11 @@ func (c *Component) runAsyncDetachedInternal(
 
 	launched = true
 	finishReady(nil)
+	c.asyncWG.Add(1)
 	go func() {
-		// Register releaseInFlight as the outermost defer so even a panic inside logPanic or
-		// safePublishBaseline cannot leak the inFlightPublish reservation.
+		// Register asyncWG.Done and releaseInFlight as the outermost defers so even a panic
+		// inside logPanic or safePublishBaseline cannot leak the reservation or stall tests.
+		defer c.asyncWG.Done()
 		defer releaseInFlight()
 		published := false
 		defer func() {
@@ -1076,16 +1120,24 @@ func (c *Component) runAsyncDetachedInternal(
 		defer cancel()
 		pack := c.AssembleContextPack(runCtx, req.contextReq)
 		var frozen FrozenPublishResult
-		if req.mode == outboundcompose.ModeEnforce {
+		switch req.mode {
+		case outboundcompose.ModeEnforce:
 			frozen = c.dispatchEnforce(runCtx, pendingID, env, pack, req)
-		} else {
-			// Non-enforce mode publishes the deterministic baseline directly.
+		case outboundcompose.ModeShadow:
+			frozen = c.dispatchShadow(runCtx, pendingID, env, pack, req)
+		default:
 			frozen = freezeDirectBaseline(pendingID, env)
 		}
 		published = true
 		publishFn(baseCtx, frozen)
 	}()
 	return pendingID, false, nil
+}
+
+func (c *Component) waitAsync() {
+	if c != nil {
+		c.asyncWG.Wait()
+	}
 }
 
 func (c *Component) logPanic(scope string, r any) {
@@ -1179,6 +1231,7 @@ func freezeHookResult(
 		pendingActionID:      pendingID,
 		finalText:            finalText,
 		baselineText:         baseline,
+		adopted:              composed && strings.TrimSpace(composedText) != "",
 		composed:             composed && finalText != baseline,
 		usedBaseline:         !composed || finalText == baseline,
 		missingDecisionAsk:   missingDecision,

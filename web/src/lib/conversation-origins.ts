@@ -7,7 +7,7 @@
 // is in lib/conversation-origin-reads.ts, which this module re-exports; the rest here (the scheduled-task fallback for
 // older hubs, the "All chats" filters and counts) loads with the pages that use it.
 import { t } from "../i18n";
-import { AUTO_ORIGINS, autoOrigin, EXTERNAL_ORIGINS, foldTitle } from "./conversation-origin-reads";
+import { AUTO_ORIGINS, autoOrigin, EXTERNAL_ORIGINS, foldTitle, isContinuation } from "./conversation-origin-reads";
 import type { AutoOrigin, OriginFilter, OriginTally, TaskChatFallback, TaskChatRun, TaskChatTask } from "./conversation-origin-reads";
 import type { Session } from "./types";
 export * from "./conversation-origin-reads";
@@ -52,11 +52,6 @@ export const isAutoConversation = (
   taskChats?: TaskChatFallback,
 ) => autoOrigin(s, background, taskChats) !== undefined;
 
-export function isContinuation(s: Pick<Session, "continued_from" | "title">): boolean {
-  // Older hubs only identify these chats by their generated titles.
-  return Boolean(s.continued_from) || /^(接上旧主对话|旧主对话(?:\s*·|$))/.test(s.title?.trim() ?? ""); // i18n-ignore
-}
-
 export const PRIMARY_ORIGIN_FILTERS = ["mine", "task", "all"] as const;
 
 export function primaryOriginLabel(filter: (typeof PRIMARY_ORIGIN_FILTERS)[number]): string {
@@ -67,7 +62,7 @@ export function primaryOriginLabel(filter: (typeof PRIMARY_ORIGIN_FILTERS)[numbe
 
 /** The filter of a `/history/<filter>` address; anything else is all of them. */
 export function parseOriginFilter(v: string | undefined): OriginFilter {
-  return v === "mine" || v === "external" || (AUTO_ORIGINS as readonly string[]).includes(v ?? "") ? (v as OriginFilter) : "all";
+  return v === "mine" || v === "directions" || v === "external" || (AUTO_ORIGINS as readonly string[]).includes(v ?? "") ? (v as OriginFilter) : "all";
 }
 
 export function matchesOrigin(
@@ -75,8 +70,10 @@ export function matchesOrigin(
   filter: OriginFilter,
   background?: string,
   taskChats?: TaskChatFallback,
+  leaders?: ReadonlySet<string>,
 ): boolean {
   if (filter === "all") return true;
+  if (filter === "directions") return Boolean(s.session_id && leaders?.has(s.session_id));
   const o = autoOrigin(s, background, taskChats);
   if (filter === "external") return (EXTERNAL_ORIGINS as readonly string[]).includes(o ?? "");
   return filter === "mine" ? o === undefined && !isContinuation({ title: s.title ?? "", continued_from: s.continued_from }) : o === filter;

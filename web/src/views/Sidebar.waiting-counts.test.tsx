@@ -9,18 +9,18 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { initI18n, t } from "../i18n";
-import { assistantEntries } from "../lib/assistant-entries";
+import { assistantEntries, decisionLaterKey } from "../lib/assistant-entries";
 import { asBackgroundSupervisorCard } from "../lib/background-supervisor";
 import { directUserWaiting, directWaitingCount } from "../lib/direct-waiting";
 import { resetDirectionNames } from "../lib/direction-names";
-import { refreshDirectionTree } from "../lib/direction-tree";
-import { getFeedState, type TaskPlan } from "../lib/feed";
+import { directionStateName, readDirectionTreeOnce, refreshDirectionTree, resetDirectionTree } from "../lib/direction-tree";
+import { getFeedState, later as deferLater, type TaskPlan } from "../lib/feed";
 import { conversationID } from "../lib/ids-wire";
 import { loadPages } from "../lib/lazy-page";
 import { defaultManager, resetManagerChoice } from "../lib/manager-choice";
 import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
-import { cardWithdrawn, endInteraction, refresh, refreshTodos, reset, upsertSession, useStore } from "../lib/store";
+import { cardWithdrawn, connect, dropSession, endInteraction, flushPushes, getState, refresh, refreshAssistant, refreshTodos, reset, subscribe, upsertSession, useStore } from "../lib/store";
 import { taskID, taskManagerID } from "../lib/task-core-wire";
 import { taskDetailToTodoRow, taskSummaryToTodo } from "../lib/todo-domain-wire";
 import type { Todo } from "../lib/todos";
@@ -29,6 +29,8 @@ import type { Interaction, Session } from "../lib/types";
 import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarRail } from "./shell/navigation/SidebarRail";
 import { AssistantActionBar } from "./assistant/Tasks";
+import { SidebarRowHoverHost } from "./SidebarRowHover";
+import { startConversationWaitObserver } from "./use-conversation-subtask-status";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeAll(() => loadPages(), 60_000);
@@ -46,8 +48,25 @@ const conv = (session_id: string, title: string, updated_at = AT): Session => ({
   updated_at,
 });
 
+class FakeSocket {
+  static OPEN = 1;
+  static last: FakeSocket | undefined;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: ((ev: { code: number; reason?: string }) => void) | null = null;
+  constructor(public url: string) { FakeSocket.last = this; }
+  send() {}
+  close() { this.readyState = 3; }
+  open() { this.readyState = 1; this.onopen?.(); }
+  push(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
+  drop(code = 1006) { this.readyState = 3; this.onclose?.({ code } as CloseEvent); }
+}
+
 let host: HTMLDivElement;
 let root: Root;
+
+const rowLink = () => host.querySelector<HTMLAnchorElement>('a[href="/persona/notes"]')!;
 
 const flush = async () => {
   await act(async () => { await vi.dynamicImportSettled(); });
@@ -56,6 +75,8 @@ const flush = async () => {
 
 beforeEach(async () => {
   localStorage.clear();
+  FakeSocket.last = undefined;
+  vi.stubGlobal("WebSocket", FakeSocket);
   writeSidebarConversationTreeEnabled(true);
   await initI18n("en");
   history.replaceState(null, "", "/overview");
@@ -72,8 +93,10 @@ afterEach(async () => {
   resetDirectionNames();
   resetManagerChoice();
   getFeedState().plans = {};
+  getFeedState().later = {};
   delete getFeedState().feeds["main"];
   delete getFeedState().taskCards["main"];
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -291,6 +314,1190 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     await flush();
     expect(host.querySelector('[data-needs-row="agent:studio/writer"]')?.textContent).toContain("Which format?");
     if (delivery) expect(host.querySelector('[data-needs-row="task:approval"]')).not.toBeNull();
+  });
+
+  const protocolPush = async (message: Record<string, unknown>, socket = FakeSocket.last) => {
+    act(() => socket?.push(message));
+    act(() => flushPushes());
+    await flush();
+  };
+
+  async function mountCoreNotesTree(opts: {
+    child?: "none" | "briefing" | "moved" | "ordinary";
+    cards?: Interaction[];
+    hover?: boolean;
+    autoShow?: boolean;
+    anonymous?: boolean;
+    delivery?: boolean;
+    deliveryRoot?: boolean;
+    deliveryMiddle?: boolean;
+    opaqueIds?: boolean;
+    independent?: boolean;
+    omitParentTodo?: boolean;
+    plan?: boolean;
+    holdTree?: boolean;
+    machinesHang?: boolean;
+    trayConversation?: "main" | "notes";
+  } = {}) {
+    const child = opts.child ?? "none";
+    const core = { id: taskID("draft"), title: "Draft", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), updated_at: AT };
+    const todos: Todo[] = opts.omitParentTodo ? [] : [taskSummaryToTodo({ ...core, phase: "idle", idle: { reason: "not_started" } })];
+    if (opts.deliveryMiddle && todos.length) {
+      todos[0] = { ...taskSummaryToTodo({ ...core, phase: "needs_you" }), ask_pending: true,
+        ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: false },
+        view: { phase: "needs_you", section: "needs_you", reason: "verify", rank: 0, steps: { done: 0, total: 1 } } };
+      todos.push(taskDetailToTodoRow({ ...core, id: taskID("prepare"), part_of: core.id, title: "Prepare notes",
+        origin: "main", created_at: AT, notes: "", agents: [], quiet: false, done_at: null, phase: "idle",
+        idle: { reason: "not_started" } })!);
+    }
+    if (child !== "none") todos.push(taskDetailToTodoRow({ ...core, id: taskID("date"), part_of: core.id, title: "Set a date",
+      origin: "main", created_at: AT, notes: "", agents: [], quiet: child === "briefing" || child === "moved", done_at: null,
+      phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: child === "moved" ? "current" : "notes", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: child === "briefing" } })!);
+    if (opts.independent) todos.push(taskDetailToTodoRow({ ...core, id: taskID("todo_od_date"), part_of: core.id, title: "Independent date",
+      origin: "main", created_at: AT, notes: "", agents: [], quiet: false, done_at: null, phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: "notes", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: false } })!);
+    if (opts.delivery) todos.push(taskDetailToTodoRow({ ...core, id: taskID("approval"),
+      ...(opts.deliveryRoot ? {} : { part_of: opts.deliveryMiddle ? taskID("prepare") : core.id }), title: "Approve release",
+      origin: "main", created_at: AT, notes: "", agents: [], quiet: true, done_at: null, phase: "pending_review",
+      supervision: { supervisor: "notes", state: "user_check" }, delivery: { state: "pr", gate: "Approve release", unblock: "user" } })!);
+    const owner = opts.opaqueIds ? { machine_id: "studio/eu", session_id: "team/writer" } : { machine_id: "studio", session_id: "writer" };
+    let worker: Session = { ...owner, title: "Write notes", cwd: "/project",
+      status: "blocked", state: "needs_you", pending_interactions: 1, updated_at: AT };
+    let cards: Interaction[] = opts.cards ?? [{ ...owner, id: "edition", kind: "question", created_at: AT, questions: [{ question: "Which edition?" }] }];
+    type TestNode = {
+      id: string;
+      counts: { needs_you: number; working?: number; review?: number; user_check?: number };
+      tasks: Array<{ id: string; title: string; state: string; agents: Array<{ machine_id: string; session_id: string; title: string; state: string }> }>;
+    };
+    // Real server projection: an ordinary sub-decision and anonymous waits are not tree-named, and a quiet
+    // delivery approval is projected as review/user_check rather than pre-added to tree needs_you.
+    const treeNeeds = 1 + (opts.anonymous ? 1 : 0) + (opts.independent ? 1 : 0);
+    const treeTasks: TestNode["tasks"] = [{ id: core.id, title: core.title, state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }];
+    if (opts.delivery) treeTasks.push({ id: taskID("approval"), title: "Approve release", state: "review", agents: [] });
+    if (opts.independent) treeTasks.push({ id: "todo_od_date", title: "Independent date", state: "needs_you", agents: [] });
+    let node: TestNode = { id: "notes", counts: { needs_you: treeNeeds, ...(opts.delivery ? { review: 1, user_check: 1 } : {}) }, tasks: treeTasks };
+    const conversations = [conv("main", "Persona"), conv("notes", "Notes"), conv("current", "Current")];
+    const requested: string[] = [];
+    const treeWaiters: Array<() => void> = [];
+    let treeHeld = opts.holdTree === true;
+    const machinesHeld = opts.machinesHang === true;
+    if (opts.plan) {
+      getFeedState().plans = { "plan-notes": { id: "plan-notes", conversation: "notes", state: "open", created_at: AT,
+        tasks: [{ title: "Start the plan", prompt: "Do it", machine: "studio", cwd: "/project" }] } };
+    }
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      requested.push(`${path}${new URL(url, "http://hub.example.com").search}`);
+      if (path === "/api/v1/assistant") return Response.json({ machine_id: "hub", main: "main", sidebar_derived_nav: false, conversations });
+      if (path === "/api/v1/assistant/directions/tree") {
+        const snapshot = JSON.parse(JSON.stringify(node)) as TestNode;
+        const homes = new URL(url, "http://hub.example.com").searchParams.get("conversation_homes") === "1";
+        const response = () => Response.json(
+          snapshot.id === "__empty__" ? { directions: [], conversations: [] } : homes ? { directions: [], conversations: [snapshot] } : { directions: [snapshot] },
+        );
+        if (treeHeld) {
+          return new Promise<Response>((resolve, reject) => {
+            const signal = init?.signal;
+            if (signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+            const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+            signal?.addEventListener("abort", onAbort, { once: true });
+            treeWaiters.push(() => { signal?.removeEventListener("abort", onAbort); resolve(response()); });
+          });
+        }
+        return response();
+      }
+      if (path === "/api/v1/machines") {
+        if (machinesHeld) return new Promise<Response>(() => {});
+        return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true },
+          ...(opts.opaqueIds ? [{ id: owner.machine_id, online: true }] : [])] });
+      }
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: [worker] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: cards });
+      return Response.json({});
+    }));
+    if (opts.machinesHang) {
+      void refresh();
+      await act(async () => { await refreshAssistant(); await refreshTodos(); });
+    } else {
+      await act(async () => { await refresh(); await refreshTodos(); });
+    }
+    act(() => connect());
+    act(() => { FakeSocket.last!.readyState = 1; FakeSocket.last!.open(); });
+    await protocolPush({ type: "hello", server_version: "v1", event_stream: "stream", event_seq: 1, resumed: true, features: [] });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    const show = async () => {
+      act(() => root.render(<>
+        <Sidebar {...props} />
+        <AssistantActionBar conversation={opts.trayConversation ?? "main"} />
+        {opts.hover && <SidebarRowHoverHost />}
+      </>));
+      await flush();
+    };
+    const hide = async () => {
+      act(() => root.render(<></>));
+      await flush();
+    };
+    if (opts.autoShow !== false) await show();
+    else {
+      startConversationWaitObserver();
+      if (!opts.holdTree) await act(async () => { await refreshDirectionTree({ force: true }); });
+      else if (!treeWaiters.length) act(() => { void refreshDirectionTree({ force: true }); });
+      await flush();
+    }
+    const badge = () => {
+      const b = host.querySelector('a[href="/persona/notes"] [data-subtask-badge]');
+      return [b?.getAttribute("data-subtask-badge"), b?.textContent];
+    };
+    const tray = () => Number(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent ?? 0);
+    const check = async (stage: string, live: number, trayCount = live) => {
+      await flush();
+      expect.soft(badge(), stage).toEqual(live ? ["needs_you", t("sidebar.leader_needs_you", { count: live })] : ["running", "1"]);
+      expect.soft(tray(), stage).toBe(trayCount);
+    };
+    const patchWorker = async (patch: Partial<Session>) => {
+      worker = { ...worker, ...patch };
+      await protocolPush({ type: "session", session: worker });
+    };
+    const openTray = async () => {
+      await flush();
+      const button = host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]');
+      if (button && button.getAttribute("aria-expanded") !== "true") {
+        await act(async () => { button.click(); });
+        await flush();
+      }
+      return [...host.querySelectorAll<HTMLElement>("[data-needs-row]")].map((row) => [row.getAttribute("data-needs-row") ?? "", row.textContent ?? ""] as const);
+    };
+    return {
+      card: (id?: string): Interaction => (id ? cards.find((ix) => ix.id === id) : cards[0])!,
+      cards: () => cards,
+      requested: () => [...requested],
+      clearRequested() { requested.length = 0; },
+      session: (patch: Partial<Session> = {}) => ({ ...worker, ...patch }),
+      openTray,
+      check,
+      show,
+      hide,
+      badge: async () => { await flush(); return badge(); },
+      tray: async () => { await flush(); return tray(); },
+      async resume(patch: Partial<Session> = {}) {
+        await patchWorker({ state: "working", status: "working", pending_interactions: 0, ...patch });
+      },
+      async idle(patch: Partial<Session> = {}) {
+        await patchWorker({ state: "idle", status: "idle", pending_interactions: 0, ...patch });
+      },
+      async wait(patch: Partial<Session> = {}) {
+        await patchWorker({ state: "needs_you", status: "blocked", pending_interactions: 1, ...patch });
+      },
+      async interaction(ix: Interaction) {
+        cards = [...cards.filter((old) => old.id !== ix.id), ix];
+        await protocolPush({ type: "interaction", interaction: ix });
+      },
+      async resolve(ix: Interaction, created_at = ix.created_at) {
+        cards = cards.filter((old) => !(old.id === ix.id && old.created_at === created_at));
+        await protocolPush({ type: "interaction_resolved", id: ix.id, ...(created_at ? { created_at } : {}) });
+      },
+      async localAnswer(ix: Interaction) {
+        cards = cards.filter((old) => !(old.id === ix.id && old.created_at === ix.created_at));
+        act(() => endInteraction(ix.id, { ix, resolution: { answers: { "Which edition?": "Preview" } }, at: Date.parse(AT) }));
+        await flush();
+      },
+      async refreshTree(nextNode: TestNode) {
+        node = nextNode;
+        await act(async () => { await refreshDirectionTree({ force: true }); });
+        await flush();
+      },
+      async reconnect() {
+        act(() => connect());
+        act(() => { FakeSocket.last!.readyState = 1; FakeSocket.last!.open(); });
+        await protocolPush({ type: "hello", server_version: "v1", event_stream: "stream", event_seq: 2, resumed: true, features: [] });
+      },
+      async disconnect() {
+        act(() => FakeSocket.last?.drop(1006));
+        await flush();
+      },
+      async batch(messages: Array<Record<string, unknown>>) {
+        act(() => {
+          for (const message of messages) FakeSocket.last?.push(message);
+          flushPushes();
+        });
+        await flush();
+      },
+      async holdTree(next?: TestNode) {
+        if (next) node = next;
+        treeHeld = true;
+        act(() => { void refreshDirectionTree({ force: true }); });
+        await flush();
+      },
+      async holdConcurrentTree(next: TestNode, since = Date.now() + 10_000) {
+        node = next;
+        treeHeld = true;
+        act(() => { void readDirectionTreeOnce(since); });
+        await flush();
+      },
+      async releaseTree(index?: number) {
+        if (index !== undefined) {
+          const [resolve] = treeWaiters.splice(index, 1);
+          resolve?.();
+          await flush();
+          return;
+        }
+        treeHeld = false;
+        const waiters = treeWaiters.splice(0);
+        for (const resolve of waiters) resolve();
+        await flush();
+      },
+      setTreeHeld(held: boolean) { treeHeld = held; },
+      pendingTrees: () => treeWaiters.length,
+      async reload() {
+        await act(async () => { await refreshAssistant(); await refreshTodos(); });
+        await flush();
+      },
+      async setRootTodo(todo: Todo) {
+        todos[0] = todo;
+        await act(async () => { await refreshTodos(); });
+        await flush();
+      },
+      setNode(next: TestNode) { node = next; },
+    };
+  }
+
+  it.each(["none", "briefing", "moved"] as const)("settles the ordinary sidebar when a remote answer resumes the worker before interaction_resolved (%s child)", async (child) => {
+    const fx = await mountCoreNotesTree({ child });
+    const first = fx.card();
+    await fx.check("first question", 1);
+    // The remote answer's session push arrives first, while the old card is still pending.
+    await fx.resume();
+    await fx.check("worker resumed while the old card is pending", 1, 0);
+    // The same card's interaction_resolved arrives after; the direction tree never refreshed.
+    await fx.resolve(first);
+    await fx.check("old card withdrawn", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("clears the ordinary sidebar on a local answer without refreshing the direction tree", async () => {
+    const local = await mountCoreNotesTree();
+    await local.localAnswer(local.card());
+    await local.check("answered locally", 0);
+  });
+
+  it("clears the ordinary sidebar when interaction_resolved arrives before the resumed session", async () => {
+    const reverse = await mountCoreNotesTree();
+    await reverse.resolve(reverse.card());
+    await flush();
+    expect.soft(await reverse.badge(), "card gone before the session resumes").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await reverse.tray(), "card gone before the session resumes").toBe(0);
+    await reverse.resume();
+    await reverse.check("resumed after interaction_resolved", 0);
+  });
+
+  it.each(["before", "after"] as const)("keeps a new request visible when it arrives %s the old card is withdrawn", async (order) => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old card pending", 1, 0);
+    const next: Interaction = { ...old, id: "format", created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Which format?" }] };
+    const pending = async (stage: string) => {
+      await flush();
+      expect.soft(await fx.badge(), stage).toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    };
+    if (order === "before") {
+      await fx.interaction(next);
+      await pending("new card before withdrawal");
+      await fx.wait();
+      await pending("new request waiting before withdrawal");
+      expect.soft(await fx.tray(), "new request waiting before withdrawal").toBeGreaterThan(0);
+      await fx.resolve(old);
+      await pending("old card withdrawn, new one pending");
+      expect.soft(await fx.tray(), "old card withdrawn, new one pending").toBeGreaterThan(0);
+      expect.soft((await fx.openTray()).find(([key]) => key === "agent:studio/writer")?.[1], "new question text").toContain("Which format?");
+      expect(getState().interactions.map((ix) => ix.id)).toEqual(["format"]);
+    } else {
+      await fx.resolve(old);
+      await fx.check("old card withdrawn", 0);
+      await fx.interaction(next);
+      await pending("new card after withdrawal");
+      await fx.wait();
+      await pending("new request waiting after withdrawal");
+      expect.soft(await fx.tray(), "new request waiting after withdrawal").toBeGreaterThan(0);
+      expect.soft((await fx.openTray()).find(([key]) => key === "agent:studio/writer")?.[1], "new question text").toContain("Which format?");
+      expect(getState().interactions.map((ix) => ix.id)).toEqual(["format"]);
+    }
+  });
+
+  it("distinguishes a same-id replacement occurrence from the withdrawn old card", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old occurrence pending", 1, 0);
+    const replacement: Interaction = { ...old, created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Which language?" }] };
+    await fx.interaction(replacement);
+    expect(getState().interactions.map((ix) => [ix.id, ix.created_at])).toEqual([["edition", replacement.created_at]]);
+    await flush();
+    expect.soft(await fx.badge(), "replacement occurrence visible").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    // A late interaction_resolved for the older occurrence does not remove or settle the replacement.
+    await fx.resolve(old, old.created_at);
+    expect(getState().interactions.map((ix) => [ix.id, ix.created_at])).toEqual([["edition", replacement.created_at]]);
+    await flush();
+    expect.soft(await fx.badge(), "late old resolution ignored").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    await fx.wait();
+    await fx.resume();
+    await fx.resolve(replacement);
+    await fx.check("replacement occurrence answered remotely", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("keeps a parallel card when only one of two cards is answered while waiting", async () => {
+    const a: Interaction = { machine_id: "studio", session_id: "writer", id: "first", kind: "question", created_at: AT, questions: [{ question: "Which edition?" }] };
+    const b: Interaction = { ...a, id: "second", created_at: "2026-11-25T10:00:30Z", questions: [{ question: "Which format?" }] };
+    const fx = await mountCoreNotesTree({ cards: [a, b] });
+    expect(await fx.badge()).toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect(await fx.tray()).toBe(1);
+    await fx.resolve(a);
+    await flush();
+    expect.soft(await fx.badge(), "one of two cards answered").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "remaining parallel card count").toBe(1);
+    expect.soft((await fx.openTray()).find(([key]) => key === "agent:studio/writer")?.[1], "remaining card text").toContain("Which format?");
+    expect(getState().interactions.map((ix) => ix.id)).toEqual(["second"]);
+    await fx.resume();
+    await fx.check("worker resumed with the remaining card pending", 1, 0);
+    await fx.resolve(b);
+    await fx.check("both cards answered remotely", 0);
+  });
+
+  it("keeps a parallel card visible when one is withdrawn after the worker resumed", async () => {
+    const a: Interaction = { machine_id: "studio", session_id: "writer", id: "first", kind: "question", created_at: AT, questions: [{ question: "Which edition?" }] };
+    const b: Interaction = { ...a, id: "second", created_at: "2026-11-25T10:00:30Z", questions: [{ question: "Which format?" }] };
+    const fx = await mountCoreNotesTree({ cards: [a, b] });
+    await fx.resume();
+    await fx.check("worker resumed with two cards pending", 1, 0);
+    await fx.resolve(a);
+    await flush();
+    expect.soft(await fx.badge(), "one withdrawn while resumed").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect(getState().interactions.map((ix) => ix.id)).toEqual(["second"]);
+    await fx.resolve(b);
+    await fx.check("both cards withdrawn while resumed", 0);
+  });
+
+  it("invalidates stop evidence when the worker leaves working before the old card resolves", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old card pending", 1, 0);
+    await fx.idle();
+    await flush();
+    expect.soft(await fx.badge(), "worker idle with old card pending").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "old card withdrawn after leaving working").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "old card withdrawn after leaving working").toBe(0);
+  });
+
+  it("starts a new wait cleanly on a rapid working -> needs_you switch", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await fx.check("old card answered remotely", 0);
+    const next: Interaction = { ...old, id: "format", created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Which format?" }] };
+    await fx.wait({ updated_at: "2026-11-25T10:01:00Z" });
+    await fx.interaction(next);
+    await flush();
+    expect.soft(await fx.badge(), "new wait after rapid working -> needs_you").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "new wait after rapid working -> needs_you").toBeGreaterThan(0);
+    await fx.resume();
+    await fx.resolve(next);
+    await fx.check("new question answered remotely", 0);
+  });
+
+  it("invalidates held stop evidence on disconnect and reconnect", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old card pending", 1, 0);
+    await fx.disconnect();
+    await fx.reconnect();
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "old card withdrawn across a disconnect").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "old card withdrawn across a disconnect").toBe(0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("keeps the settled sidebar across an early direction tree refresh", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old card pending", 1, 0);
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: "draft", title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    await fx.check("early tree refresh", 0);
+    await fx.resolve(old);
+    await fx.check("interaction_resolved after early tree refresh", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("keeps the settled sidebar across a late direction tree refresh", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await fx.check("settled before late tree refresh", 0);
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: "draft", title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    await fx.check("late tree refresh", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("keeps the settled state when the last sidebar subscriber unmounts and remounts", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.check("worker resumed with the old card pending", 1, 0);
+    await fx.hide();
+    await fx.resolve(old);
+    await flush();
+    await fx.show();
+    await fx.check("sidebar remounted after remote answer", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("resets the wait evidence on a direction tree lifecycle reset", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await fx.check("settled before tree reset", 0);
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: "draft", title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    // Resetting the tree (another login / another tree) drops the old evidence; a fresh stale waiting tree is not suppressed.
+    act(() => resetDirectionTree());
+    await flush();
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    await flush();
+    expect.soft(await fx.badge(), "stale waiting tree after tree reset").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+  });
+
+  it("keeps an ordinary same-conversation sub-decision in the sidebar and tray after the old card resolves", async () => {
+    const fx = await mountCoreNotesTree({ child: "ordinary" });
+    await flush();
+    const initial = await fx.badge();
+    expect.soft(initial?.[0], "initial ordinary sub-decision").toBe("needs_you");
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "ordinary sub-decision remains after old card resolves").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "tray counts the ordinary sub-decision").toBe(1);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')?.click());
+    await flush();
+    expect(host.querySelector('[data-needs-row="task:date"]')?.textContent).toContain("Set a date");
+  });
+
+  it("observes an intermediate idle inside one same-frame burst and notifies views once", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.check("initial wait", 1);
+    const notified = vi.fn();
+    const unsubscribe = subscribe(notified);
+    try {
+      await fx.batch([
+        { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+        { type: "session", session: fx.session({ state: "idle", status: "idle", pending_interactions: 0 }) },
+        { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+        { type: "interaction_resolved", id: old.id, created_at: old.created_at },
+      ]);
+      expect(notified, "coalesced view notification count").toHaveBeenCalledTimes(1);
+      expect.soft(await fx.badge(), "intermediate idle invalidates stop evidence").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+      expect.soft(await fx.tray(), "tray cleared after the burst").toBe(0);
+      expect(getState().interactions).toEqual([]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("observes a remote answer while the sidebar has never mounted, and shows running on first reveal", async () => {
+    const fx = await mountCoreNotesTree({ autoShow: false });
+    const old = fx.card();
+    fx.clearRequested();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    expect(fx.requested().filter((p) => p.includes("todo=") || p.includes("/feed")), "hidden sidebar does not fetch Agents or feeds").toEqual([]);
+    await fx.show();
+    await fx.check("first sidebar reveal after hidden remote answer", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it.each([
+    { scenario: "anonymous item and an ordinary sub-decision", anonymous: true, child: "ordinary" as const, delivery: false, expected: 2, tray: ["task:date"] },
+    { scenario: "anonymous item, an ordinary sub-decision and an explicit delivery approval", anonymous: true, child: "ordinary" as const, delivery: true, expected: 3, tray: ["task:approval", "task:date"] },
+    { scenario: "an ordinary sub-decision and an explicit delivery approval", anonymous: false, child: "ordinary" as const, delivery: true, expected: 2, tray: ["task:approval", "task:date"] },
+  ])("keeps every unlisted and visible request through the remote answer with $scenario", async ({ anonymous, child, delivery, expected, tray }) => {
+    const fx = await mountCoreNotesTree({ anonymous, child, delivery, trayConversation: "notes" });
+    const expectedBadge = ["needs_you", t("sidebar.leader_needs_you", { count: expected })];
+    expect.soft(await fx.badge(), "initial count").toEqual(expectedBadge);
+    const old = fx.card();
+    await fx.resume();
+    expect.soft(await fx.badge(), "resumed count").toEqual(expectedBadge);
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "withdrawn count").toEqual(expectedBadge);
+    const rows = await fx.openTray();
+    expect.soft(rows.map(([key]) => key).sort(), "exact visible request rows").toEqual(tray);
+    expect.soft(await fx.tray(), "exact tray total").toBe(tray.length);
+  });
+
+  it.each([false, true])("counts a remaining quiet explicit approval once after the remote answer (anonymous=%s)", async (anonymous) => {
+    const fx = await mountCoreNotesTree({ delivery: true, anonymous, trayConversation: "notes" });
+    const expected = anonymous ? 2 : 1;
+    const badge = ["needs_you", t("sidebar.leader_needs_you", { count: expected })];
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "approval only count").toEqual(badge);
+    const rows = await fx.openTray();
+    expect.soft(rows.map(([key]) => key), "exact approval tray rows").toEqual(["task:approval"]);
+    expect.soft(await fx.tray(), "exact approval tray total").toBe(1);
+  });
+
+  it.each([false, true])("counts an independent root approval with the anonymous remainder (anonymous=%s)", async (anonymous) => {
+    const fx = await mountCoreNotesTree({ delivery: true, deliveryRoot: true, anonymous, trayConversation: "notes" });
+    const expected = 1 + (anonymous ? 1 : 0);
+    const badge = ["needs_you", t("sidebar.leader_needs_you", { count: expected })];
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "independent approval and anonymous count").toEqual(badge);
+    const rows = await fx.openTray();
+    expect.soft(rows.map(([key]) => key), "exact independent root approval tray rows").toEqual(["task:approval"]);
+    expect.soft(await fx.tray(), "exact independent root approval tray total").toBe(1);
+  });
+
+  it("counts a grandchild delivery approval under its visible carrier root", async () => {
+    const fx = await mountCoreNotesTree({ delivery: true, deliveryMiddle: true, trayConversation: "notes" });
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "multi-level carried approval count").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    const rows = await fx.openTray();
+    expect.soft(rows.map(([key]) => key), "exact multi-level carrier tray rows").toEqual([`task:${taskID("draft")}`]);
+    expect.soft(await fx.tray(), "exact multi-level carrier tray total").toBe(1);
+  });
+
+  it.each(["unknown", "missing", "control"] as const)("clears the withdrawal credential before the first tree on %s interruption", async (mode) => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    if (mode === "unknown") {
+      await fx.batch([
+        { type: "session", session: fx.session({ state: "unknown", status: "unknown", pending_interactions: 0 }) },
+        { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+      ]);
+    } else if (mode === "missing") {
+      act(() => dropSession("studio", "writer"));
+      await flush();
+      await fx.resume();
+    }
+    await fx.releaseTree();
+    await fx.show();
+    if (mode === "control") await fx.check("control settles after the first tree", 0);
+    else await fx.check("interrupted credential does not settle a stale first tree", 1, 0);
+  });
+
+  it.each(["unknown", "missing", "control"] as const)("truncates a reverse withdrawal before the first tree on %s interruption", async (mode) => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    await fx.resolve(old);
+    await flush();
+    if (mode === "unknown") {
+      await fx.batch([
+        { type: "session", session: fx.session({ state: "unknown", status: "unknown", pending_interactions: 0 }) },
+        { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+      ]);
+    } else if (mode === "missing") {
+      act(() => dropSession("studio", "writer"));
+      await flush();
+      await fx.resume();
+    } else {
+      await fx.resume();
+    }
+    await fx.releaseTree();
+    await fx.show();
+    if (mode === "control") await fx.check("reverse control settles after the first tree", 0);
+    else await fx.check("interrupted reverse withdrawal does not settle a stale first tree", 1, 0);
+  });
+
+  it.each(["forward", "reverse", "local"] as const)("settles opaque slash machine and session ids (%s)", async (mode) => {
+    const fx = await mountCoreNotesTree({ opaqueIds: true });
+    const old = fx.card();
+    if (mode === "forward") {
+      await fx.resume();
+      await fx.resolve(old);
+    } else if (mode === "reverse") {
+      await fx.resolve(old);
+      await flush();
+      await fx.resume();
+    } else {
+      await fx.localAnswer(old);
+    }
+    await fx.check("slash opaque ids settled", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it.each(["forward", "reverse"] as const)("does not revive a stale named tree row after Core settles it (%s)", async (order) => {
+    const root = { id: taskID("draft"), title: "Draft", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), updated_at: AT, created_at: AT };
+    const detail = (patch: Record<string, unknown>) => taskDetailToTodoRow({ ...root, ...patch } as never)!;
+    const deferred = detail({ phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: "notes", state: "needs_user" }, ask: { outcome: "decide", verdict: "Pick one", asked_at: AT } });
+    const states: Array<{ name: string; todo: Todo; running?: boolean; defer?: Todo }> = [
+      { name: "done", todo: taskSummaryToTodo({ ...root, phase: "done" } as never) },
+      { name: "waiting dependency", todo: taskSummaryToTodo({ ...root, phase: "waiting", wait: { kind: "dependency" } } as never) },
+      { name: "working", todo: taskSummaryToTodo({ ...root, phase: "working" } as never), running: true },
+      { name: "ordinary acceptance", todo: detail({ phase: "pending_review", supervision: { supervisor: "notes", state: "user_check" } }) },
+      { name: "local defer", todo: deferred, defer: deferred },
+    ];
+    for (const state of states) {
+      const fx = await mountCoreNotesTree();
+      expect.soft(await fx.badge(), `${state.name} initial`).toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+      const old = fx.card();
+      const apply = async () => {
+        if (state.defer) await act(async () => { deferLater(decisionLaterKey(state.defer!)); });
+        await fx.setRootTodo(state.todo);
+      };
+      if (order === "forward") {
+        await apply();
+        await fx.resolve(old);
+      } else {
+        await fx.resolve(old);
+        await flush();
+        await apply();
+      }
+      await flush();
+      const badge = await fx.badge();
+      if (state.running) expect.soft(badge, `${state.name} ${order}`).toEqual(["running", "1"]);
+      else expect.soft(badge?.[0], `${state.name} ${order}`).not.toBe("needs_you");
+      expect.soft(await fx.tray(), `${state.name} ${order} tray`).toBe(0);
+    }
+  });
+
+  it("keeps a new same-id live answer visible when Core is working on a partially loaded tree", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resolve(old);
+    await flush();
+    const root = { id: taskID("draft"), title: "Draft", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), updated_at: AT, created_at: AT };
+    await fx.setRootTodo(taskSummaryToTodo({ ...root, phase: "working" } as never));
+    const fresh: Interaction = { ...old, created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Which edition now?" }] };
+    await fx.interaction(fresh);
+    await flush();
+    expect.soft(await fx.badge(), "live card waits in the sidebar").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "live card waits in the tray").toBe(1);
+    expect.soft((await fx.openTray()).find(([key]) => key === "agent:studio/writer")?.[1], "new card text").toContain("Which edition now?");
+  });
+
+  it.each(["local-later", "server-later"] as const)("keeps a worker's new same-id live card visible after task decision Later on a partially loaded tree (%s)", async (laterMode) => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.resolve(old);
+    await flush();
+    const root = {
+      id: taskID("draft"), title: "Draft", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), origin: "notes", created_at: AT, updated_at: AT,
+      done_at: null, notes: "", agents: [],
+      phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: "notes", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Pick one", asked_at: AT },
+      ...(laterMode === "server-later" ? { decision_later: { round_at: AT, at: AT } } : {}),
+    };
+    const deferred = taskDetailToTodoRow(root as never)!;
+    if (laterMode === "local-later") await act(async () => { deferLater(decisionLaterKey(deferred)); });
+    await fx.setRootTodo(deferred);
+    await flush();
+    // Control: Later suppresses the task's own decision before any live worker card arrives.
+    expect.soft((await fx.badge())[0], "later suppresses task decision alone").not.toBe("needs_you");
+    expect.soft(await fx.tray(), "tray is 0 before live card").toBe(0);
+    // New same-id live direct card arrives for the worker: Later must NOT suppress it.
+    const fresh: Interaction = { ...old, created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Need input now?" }] };
+    await fx.interaction(fresh);
+    await flush();
+    expect.soft(await fx.badge(), "live card beats Later in sidebar").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    expect.soft(await fx.tray(), "live card beats Later in tray").toBe(1);
+    // Control: closing the task still excludes it from needs_you.
+    await fx.setRootTodo(taskSummaryToTodo({ ...root, phase: "done" } as never));
+    await flush();
+    expect.soft((await fx.badge())[0], "closed task stays quiet").not.toBe("needs_you");
+  });
+
+  it("keeps worker reassignment counts aligned with tray in same-direction and cross-direction layouts", async () => {
+    const worker = { machine_id: "studio", session_id: "writer" };
+    const card: Interaction = { ...worker, id: "ask-reassigned", kind: "question", created_at: AT, questions: [{ question: "Next step?" }] };
+    const nextSession: Session = {
+      ...worker, title: "Writer", cwd: "/project", status: "blocked", state: "needs_you",
+      pending_interactions: 1, updated_at: AT, todo: { id: "next", title: "Next task" },
+    };
+    const oldIdle = taskSummaryToTodo({
+      id: taskID("old"), title: "Old task", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), updated_at: AT, phase: "idle", idle: { reason: "not_started" },
+    });
+    const oldOwnDecision = taskDetailToTodoRow({
+      id: taskID("old"), title: "Old task", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID("notes"), origin: "notes", created_at: AT, updated_at: AT,
+      done_at: null, notes: "", quiet: false, agents: [],
+      phase: "needs_you", supervision: { supervisor: "notes", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Old task own decision", asked_at: AT },
+    })!;
+    const makeNext = (dir: string): Todo => ({
+      id: "next", title: "Next task", origin: dir, effective_direction_id: dir,
+      created_at: AT, updated_at: AT, agents: [{ ...worker, linked_at: AT }],
+    });
+    let todos: Todo[] = [oldIdle, makeNext("notes")];
+    const staleTree = {
+      directions: [
+        { id: "notes", name: "Notes", counts: { needs_you: 1, working: 0, stuck: 0, review: 0 },
+          tasks: [{ id: oldIdle.id, title: oldIdle.title, state: "needs_you", agents: [{ ...worker, title: "Writer", state: "needs_you" }] }] },
+        { id: "current", name: "Current", counts: { needs_you: 0, working: 0, stuck: 0, review: 0 }, tasks: [] },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", sidebar_derived_nav: false, leaders: ["notes", "current"],
+        conversations: [conv("main", "Persona"), conv("notes", "Notes"), conv("current", "Current")],
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json(staleTree);
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: [nextSession] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: [card] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    act(() => root.render(<>
+      <Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />
+      <AssistantActionBar conversation="notes" />
+    </>));
+    await flush();
+    const rowBadge = (dir: string) => host.querySelector(`a[href="/persona/${dir}"] [data-subtask-badge]`)?.textContent ?? "";
+    const trayCount = () => Number(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent ?? 0);
+
+    // Same-direction: Notes badge = 1, tray = 1 (task:next only).
+    expect.soft(rowBadge("notes"), "same-dir badge").toBe(t("sidebar.leader_needs_you", { count: 1 }));
+    expect.soft(trayCount(), "same-dir tray").toBe(1);
+
+    // Cross-direction: Notes = 0 (no needs_you), Current = 1.
+    todos = [oldIdle, makeNext("current")];
+    await act(async () => { await refreshTodos(); });
+    await flush();
+    expect.soft(host.querySelector('a[href="/persona/notes"] [data-subtask-badge]')?.getAttribute("data-subtask-badge"), "cross-dir old home quiet").not.toBe("needs_you");
+    expect.soft(rowBadge("current"), "cross-dir new home badge").toBe(t("sidebar.leader_needs_you", { count: 1 }));
+
+    // Cross-direction with old task's own independent decision: Notes = 1, Current = 1.
+    todos = [oldOwnDecision, makeNext("current")];
+    await act(async () => { await refreshTodos(); });
+    await flush();
+    expect.soft(rowBadge("notes"), "cross-dir old task own decision preserved").toBe(t("sidebar.leader_needs_you", { count: 1 }));
+    expect.soft(rowBadge("current"), "cross-dir new home still 1").toBe(t("sidebar.leader_needs_you", { count: 1 }));
+  });
+
+  it("settles reverse withdrawal when a working tree starts refreshing between resolve and working", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    // Start from an existing working tree (no waiting row) with no refresh in flight.
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    // Reverse order: card resolves first while worker is still needs_you.
+    await fx.resolve(old);
+    await flush();
+    // Refresh starts after resolve and holds a stale waiting tree.
+    await fx.holdTree({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    // Worker resumes working while the stale waiting tree is in flight.
+    await fx.resume();
+    // Release the stale waiting tree: sidebar must show running, not flip back to needs_you.
+    await fx.releaseTree();
+    await fx.check("reverse withdrawal across post-resolve refresh stays running", 0);
+  });
+
+  it.each(["idle", "unknown", "missing", "control"] as const)("does not let a legitimate empty tree re-arm an interrupted observation in Sidebar (%s)", async (mode) => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    // Start a second concurrent tree read (stale waiting) while the first read is set to return empty.
+    fx.setNode({ id: "__empty__", counts: { needs_you: 0 }, tasks: [] });
+    // First read already started by mountCoreNotesTree (captured waiting snapshot); replace with clean double hold:
+    await fx.releaseTree();
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    await fx.show();
+    // Queue two concurrent in-flight reads: read A = empty tree, read B = stale waiting tree.
+    await fx.holdTree({ id: "__empty__", counts: { needs_you: 0 }, tasks: [] });
+    await fx.holdConcurrentTree({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    await fx.resume();
+    if (mode === "idle") {
+      await fx.idle();
+      await fx.resume();
+    } else if (mode === "unknown") {
+      await fx.batch([
+        { type: "session", session: fx.session({ state: "unknown", status: "unknown", pending_interactions: 0 }) },
+        { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+      ]);
+    } else if (mode === "missing") {
+      act(() => dropSession("studio", "writer"));
+      await flush();
+      await fx.resume();
+    }
+    // Release read A (legitimate empty tree), then withdraw card, then release read B (late stale waiting tree).
+    await fx.releaseTree(0);
+    await fx.resolve(old);
+    await fx.releaseTree(0);
+    fx.setTreeHeld(false);
+    if (mode === "control") await fx.check("uninterrupted control settles across empty tree", 0);
+    else await fx.check(`interrupted (${mode}) stays waiting after empty tree`, 1, 0);
+  });
+
+  it.each(["mode-switch-abort", "concurrent-newer-wins"] as const)("does not let an aborted or superseded old-read evidence suppress a newer waiting tree (%s)", async (scenario) => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    const waitingNode = { id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] };
+    // Start from an existing working tree.
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    // Read 6 starts and is held in flight; worker resumes and card withdraws.
+    await fx.holdTree(waitingNode);
+    await fx.resume();
+    await fx.resolve(old);
+    if (scenario === "mode-switch-abort") {
+      // Switching mode aborts read 6 and starts new-mode read 7, which resolves with a waiting tree.
+      fx.setNode(waitingNode);
+      fx.setTreeHeld(false);
+      await act(async () => { writeSidebarConversationTreeEnabled(false); });
+      await flush();
+    } else {
+      // Concurrent read 7 starts after withdrawal and returns BEFORE read 6.
+      await fx.holdConcurrentTree(waitingNode);
+      await fx.releaseTree(1);
+      await fx.releaseTree(0);
+      fx.setTreeHeld(false);
+    }
+    expect.soft(await fx.badge(), `${scenario} shows needs_you`).toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+  });
+
+  it.each(["A", "B"] as const)("keeps DOM identity and focus when %s of two slash-colliding workers withdraws", async (first) => {
+    const aOwner = { machine_id: "studio/eu", session_id: "writer" };
+    const bOwner = { machine_id: "studio", session_id: "eu/writer" };
+    const workers: Session[] = [
+      { ...aOwner, title: "Worker A", cwd: "/project", status: "blocked", state: "needs_you", pending_interactions: 1, updated_at: AT },
+      { ...bOwner, title: "Worker B", cwd: "/project", status: "blocked", state: "needs_you", pending_interactions: 1, updated_at: AT },
+    ];
+    let cards: Interaction[] = [
+      { ...aOwner, id: "card-a", kind: "question", created_at: AT, questions: [{ question: "Ask A" }] },
+      { ...bOwner, id: "card-b", kind: "question", created_at: AT, questions: [{ question: "Ask B" }] },
+    ];
+    const node = { id: "notes", counts: { needs_you: 2 }, tasks: [
+      { id: taskID("task-a"), title: "Task A", state: "needs_you", agents: [{ ...aOwner, title: "A", state: "needs_you" }] },
+      { id: taskID("task-b"), title: "Task B", state: "needs_you", agents: [{ ...bOwner, title: "B", state: "needs_you" }] },
+    ] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({ machine_id: "hub", main: "main", sidebar_derived_nav: false,
+        conversations: [conv("main", "Persona"), conv("notes", "Notes")] });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({ directions: [], conversations: [node] });
+      if (path === "/api/v1/todos") return Response.json({ todos: [] });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: workers });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: cards });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio/eu", online: true }, { id: "studio", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    act(() => connect());
+    act(() => { FakeSocket.last!.readyState = 1; FakeSocket.last!.open(); });
+    await protocolPush({ type: "hello", server_version: "v1", event_stream: "stream", event_seq: 1, resumed: true, features: [] });
+    const consoleError = vi.spyOn(console, "error");
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    act(() => root.render(<><Sidebar {...props} /><AssistantActionBar conversation="main" /></>));
+    await flush();
+    const badge = () => host.querySelector('a[href="/persona/notes"] [data-subtask-badge]');
+    const tray = () => Number(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent ?? 0);
+    expect(badge()?.getAttribute("data-subtask-badge")).toBe("needs_you");
+    expect(badge()?.textContent).toContain("2");
+    act(() => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')?.click());
+    await flush();
+    const rowFor = (title: string) => [...host.querySelectorAll<HTMLButtonElement>("button[data-needs-row]")]
+      .find((row) => row.textContent?.includes(title))!;
+    const firstIndex = first === "A" ? 0 : 1;
+    const otherIndex = 1 - firstIndex;
+    const targetRow = rowFor(`Worker ${first}`);
+    const otherRow = rowFor(`Worker ${otherIndex === 0 ? "A" : "B"}`);
+    expect(targetRow).toBeTruthy();
+    expect(otherRow).toBeTruthy();
+    expect(targetRow.getAttribute("data-needs-row")).not.toBe(otherRow.getAttribute("data-needs-row"));
+    act(() => targetRow.focus());
+    expect(document.activeElement).toBe(targetRow);
+    const target = { ...workers[firstIndex], state: "working" as const, status: "working", pending_interactions: 0 };
+    cards = cards.filter((card) => card.id !== (firstIndex === 0 ? "card-a" : "card-b"));
+    await protocolPush({ type: "session", session: target });
+    await protocolPush({ type: "interaction_resolved", id: firstIndex === 0 ? "card-a" : "card-b", created_at: AT });
+    await flush();
+    expect.soft(badge()?.getAttribute("data-subtask-badge"), "the other worker waits").toBe("needs_you");
+    expect.soft(badge()?.textContent, "the other worker remains counted").toContain("1");
+    expect.soft(tray(), "one card still waits").toBe(1);
+    const surviving = rowFor(`Worker ${otherIndex === 0 ? "A" : "B"}`);
+    expect(surviving, "the surviving row keeps its DOM node").toBe(otherRow);
+    expect(targetRow.isConnected, "the withdrawn row is gone").toBe(false);
+    expect(document.activeElement, "focus does not move to the other worker").not.toBe(surviving);
+    const other = { ...workers[otherIndex], state: "working" as const, status: "working", pending_interactions: 0 };
+    cards = [];
+    await protocolPush({ type: "session", session: other });
+    await protocolPush({ type: "interaction_resolved", id: otherIndex === 0 ? "card-a" : "card-b", created_at: AT });
+    await flush();
+    expect.soft(badge()?.getAttribute("data-subtask-badge"), "both workers settled").not.toBe("needs_you");
+    expect.soft(tray(), "no card remains").toBe(0);
+    expect(consoleError.mock.calls.filter((args) => args.some((arg) => typeof arg === "string" && arg.includes("same key"))), "no duplicate key warning").toEqual([]);
+  });
+
+  it("merges tree named and anonymous waits before adding an independent unstarted plan", async () => {
+    const fx = await mountCoreNotesTree({ anonymous: true, plan: true });
+    const badge = (count: number) => ["needs_you", t("sidebar.leader_needs_you", { count })];
+    expect.soft(await fx.badge(), "initial tree wait, anonymous and plan").toEqual(badge(3));
+    const old = fx.card();
+    await fx.resume();
+    expect.soft(await fx.badge(), "resumed while the old card is pending").toEqual(badge(3));
+    await fx.resolve(old);
+    await flush();
+    expect.soft(await fx.badge(), "anonymous wait and independent plan").toEqual(badge(2));
+  });
+
+  it.each([
+    { order: "forward", anonymous: 0, partial: false },
+    { order: "reverse", anonymous: 0, partial: false },
+    { order: "forward", anonymous: 1, partial: false },
+    { order: "reverse", anonymous: 1, partial: false },
+    { order: "forward", anonymous: 0, partial: true },
+    { order: "reverse", anonymous: 1, partial: true },
+  ])("keeps the independent decision boundary ($order, anonymous=$anonymous, partial=$partial)", async ({ order, anonymous, partial }) => {
+    const fx = await mountCoreNotesTree({ independent: true, anonymous: anonymous === 1, omitParentTodo: partial });
+    const badge = (count: number) => ["needs_you", t("sidebar.leader_needs_you", { count })];
+    const initial = 2 + anonymous;
+    expect.soft(await fx.badge(), "initial count").toEqual(badge(initial));
+    const old = fx.card();
+    if (order === "forward") {
+      await fx.resume();
+      expect.soft(await fx.badge(), "resumed count").toEqual(badge(initial));
+      await fx.resolve(old);
+    } else {
+      await fx.resolve(old);
+      await flush();
+      expect.soft(await fx.badge(), "withdrawn before resume").toEqual(badge(initial));
+      await fx.resume();
+    }
+    await flush();
+    expect.soft(await fx.badge(), "settled independent count").toEqual(badge(1 + anonymous));
+    const rows = await fx.openTray();
+    expect.soft(rows.map(([key]) => key), "independent request row").toEqual(["task:todo_od_date"]);
+    expect.soft(await fx.tray(), "settled tray total").toBe(1);
+  });
+
+  it.each(["early", "late"] as const)("settles the first direction tree read when it arrives %s", async (arrival) => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    if (arrival === "early") {
+      await fx.releaseTree();
+      await fx.show();
+      await fx.check("waiting tree arrived before the answer", 1);
+      await fx.resume();
+      await fx.resolve(old);
+      await fx.check("settled after the early first tree read", 0);
+    } else {
+      await fx.resume();
+      await fx.resolve(old);
+      await flush();
+      await fx.releaseTree();
+      await fx.show();
+      await fx.check("first reveal after the stale first tree read", 0);
+    }
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it.each(["early", "late"] as const)("keeps the settled wait across an %s in-flight direction tree refresh", async (arrival) => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.check("initial wait", 1);
+    await fx.holdTree();
+    if (arrival === "early") {
+      await fx.releaseTree();
+      await fx.check("early refresh response", 1);
+      await fx.resume();
+      await fx.resolve(old);
+      await fx.check("settled after the early refresh response", 0);
+    } else {
+      await fx.resume();
+      await fx.check("resumed while the refresh is in flight", 1, 0);
+      await fx.resolve(old);
+      await fx.check("settled before the late refresh response", 0);
+      await fx.releaseTree();
+      await fx.check("late refresh response", 0);
+    }
+  });
+
+  it("does not suppress a genuinely newer tree wait after a settled stale read", async () => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await flush();
+    await fx.releaseTree();
+    await fx.show();
+    await fx.check("settled stale first tree", 0);
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    await flush();
+    expect.soft(await fx.badge(), "genuinely newer tree wait").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+  });
+
+  it("keeps direction tree read generations monotonic across conversation tree mode switches", async () => {
+    writeSidebarConversationTreeEnabled(false);
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    await fx.releaseTree();
+    await fx.show();
+    await fx.check("first tree", 1);
+    const waiting = { id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] };
+    await fx.refreshTree(waiting);
+    await fx.refreshTree(waiting);
+    await fx.resume();
+    await fx.resolve(old);
+    await fx.check("old wait settled in the old mode", 0);
+    await act(async () => { writeSidebarConversationTreeEnabled(true); });
+    await flush();
+    expect.soft(await fx.badge(), "new same-key waiting tree after the mode switch").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+    const next: Interaction = { ...old, id: "next", created_at: "2026-11-25T10:01:00Z", questions: [{ question: "Which format?" }] };
+    await fx.interaction(next);
+    await fx.wait();
+    await fx.check("new waiting request with the same key", 1);
+    await fx.refreshTree(waiting);
+    await fx.check("later waiting tree read", 1);
+  });
+
+  it("settles when the first waiting tree arrives between the remote resume and card withdrawal", async () => {
+    const fx = await mountCoreNotesTree({ autoShow: false, holdTree: true });
+    const old = fx.card();
+    await fx.resume();
+    await fx.releaseTree();
+    await fx.show();
+    await fx.check("first tree arrived while the old card is still pending", 1, 0);
+    await fx.resolve(old);
+    await fx.check("old card withdrawn after the first tree", 0);
+    expect(getState().interactions).toEqual([]);
+  });
+
+  it("keeps the settled working state when an existing working tree lacks the worker row before a late stale refresh", async () => {
+    const fx = await mountCoreNotesTree();
+    const old = fx.card();
+    await fx.check("initial wait", 1);
+    await fx.resume();
+    await fx.check("resumed with the old card pending", 1, 0);
+    await fx.refreshTree({ id: "notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "working",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "working" }] }] });
+    await fx.check("working tree without a waiting worker row", 0);
+    await fx.holdTree({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    await fx.resolve(old);
+    await fx.check("old card withdrawn while a stale waiting refresh is in flight", 0);
+    await fx.releaseTree();
+    await fx.check("late stale waiting refresh", 0);
+  });
+
+  it.each(["in-flight", "tree-first"] as const)("keeps waiting after an interrupted same-frame working burst with the %s tree", async (mode) => {
+    const fx = await mountCoreNotesTree(mode === "in-flight" ? { autoShow: false, holdTree: true } : {});
+    const old = fx.card();
+    await fx.batch([
+      { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+      { type: "session", session: fx.session({ state: "idle", status: "idle", pending_interactions: 0 }) },
+      { type: "session", session: fx.session({ state: "working", status: "working", pending_interactions: 0 }) },
+      { type: "interaction_resolved", id: old.id, created_at: old.created_at },
+    ]);
+    if (mode === "in-flight") {
+      await fx.releaseTree();
+      await fx.show();
+    }
+    await fx.check("interrupted working burst stays waiting", 1, 0);
+  });
+
+  it("clears settled wait evidence on an account reset while the initial load is incomplete", async () => {
+    const fx = await mountCoreNotesTree({ machinesHang: true });
+    const old = fx.card();
+    await protocolPush({ type: "session", session: fx.session({ state: "needs_you", status: "blocked", pending_interactions: 1 }) });
+    await protocolPush({ type: "interaction", interaction: old });
+    await fx.localAnswer(old);
+    await fx.check("local answer before initial load completes", 0);
+    expect(getState().loaded, "initial load is still incomplete").toBe(false);
+    act(() => reset());
+    await flush();
+    fx.setNode({ id: "notes", counts: { needs_you: 1 }, tasks: [{ id: taskID("draft"), title: "Draft", state: "needs_you",
+      agents: [{ machine_id: "studio", session_id: "writer", title: "Write notes", state: "needs_you" }] }] });
+    await fx.reload();
+    await fx.reconnect();
+    await protocolPush({ type: "session", session: fx.session({ state: "needs_you", status: "blocked", pending_interactions: 1, updated_at: "2026-11-25T10:01:00Z" }) });
+    await act(async () => { await refreshDirectionTree({ force: true }); });
+    await flush();
+    expect.soft(await fx.badge(), "new account waiting tree").toEqual(["needs_you", t("sidebar.leader_needs_you", { count: 1 })]);
+  });
+
+  it("shows the same settled working state in the hover and focus details as in the sidebar row", async () => {
+    const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: query.includes("hover: hover") && query.includes("pointer: fine"), media: query, onchange: null,
+      addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+    }) as MediaQueryList);
+    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      top: 120, right: 264, bottom: 152, left: 0, width: 264, height: 32, x: 0, y: 120, toJSON() {},
+    } as DOMRect);
+    try {
+    const fx = await mountCoreNotesTree({ hover: true });
+    const old = fx.card();
+    await fx.resume();
+    await fx.resolve(old);
+    await fx.check("remote answer settled", 0);
+    const link = rowLink();
+    act(() => link.dispatchEvent(new PointerEvent("pointerover", { pointerType: "mouse", bubbles: true, relatedTarget: document.body })));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 280)); await vi.dynamicImportSettled(); });
+    await flush();
+    const progress = () => document.querySelector("[data-sidebar-row-hover-card] [data-sidebar-hover-progress]");
+    expect(progress()?.textContent).toContain("Draft");
+    expect(progress()?.textContent).toContain(t("sidebar-row-hover.background_work"));
+    expect(progress()?.textContent).toContain(directionStateName("working"));
+    expect(progress()?.textContent).not.toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    expect(rowLink().querySelector("[data-subtask-badge]")?.getAttribute("data-subtask-badge")).toBe("running");
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.querySelector("[data-sidebar-row-hover-card]")).toBeNull();
+    // Keyboard focus shows the same settled detail as the pointer and the row badge.
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })));
+    act(() => rowLink().focus());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 280)); await vi.dynamicImportSettled(); });
+    await flush();
+    expect(progress()?.textContent).toContain("Draft");
+    expect(progress()?.textContent).toContain(directionStateName("working"));
+    expect(progress()?.textContent).not.toContain(t("sidebar.leader_needs_you", { count: 1 }));
+    } finally {
+      matchMedia.mockRestore();
+      bounds.mockRestore();
+    }
+    expect(vi.isMockFunction(window.matchMedia), "matchMedia spy restored").toBe(false);
+    expect(vi.isMockFunction(HTMLElement.prototype.getBoundingClientRect), "bounds spy restored").toBe(false);
   });
 
   it("shows a direction beyond Recent in three-column Waiting and returns its badge to Main on other tabs", async () => {

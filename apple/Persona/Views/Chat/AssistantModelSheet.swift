@@ -94,7 +94,9 @@ nonisolated enum AssistantModelChoice {
     ) -> Bool {
         if let actual = sessionActualLauncher(session), actual == defaultLauncher { return false }
         if let target = response?.launchers.first(where: { $0.name == defaultLauncher }) {
-            return switchNeeded(session: session, target: target)
+            // Another local Antigravity command as the default is not what the conversation runs on: it stays on its own
+            // command until the hub moves it, on a later message if at all.
+            return session.sourceInstanceID == "agy" || switchNeeded(session: session, target: target)
         }
         if let unavailable = response?.unavailable?.first(where: { $0.name == defaultLauncher }) {
             let targetAgent = providerAgent(unavailable.agent, provider: unavailable.name) ?? unavailable.name
@@ -245,20 +247,16 @@ nonisolated enum AssistantModelChoice {
     /// identity needs staging even when both sides happen to run the same engine kind.
     static func switchNeeded(session: Session, target: Launcher) -> Bool {
         if session.launcher == target.name { return false }
-        if AgyAccountChoice.matches(target.name), let source = sessionActualLauncher(session),
-           AgyAccountChoice.matches(source) { return source != target.name }
+        if AgyAccountChoice.isManaged(session.launcher) || AgyAccountChoice.isManaged(target.name) { return true }
         if agentID(sessionEngine(session)) != agentID(launcherEngine(target)) { return true }
         let extensionPrefix = "persona_ext_"
         if session.launcher?.hasPrefix(extensionPrefix) == true || target.name.hasPrefix(extensionPrefix) { return true }
         let runtimeTarget = isRuntimeLauncher(target)
         if session.sourceKind == "runtime" {
-            if !runtimeTarget || session.sourceInstanceID != target.source { return true }
-            if session.sourceInstanceID == "agy",
-               let launcher = session.launcher?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !launcher.isEmpty {
-                return launcher != target.name
-            }
-            return false
+            // Local Antigravity commands share one companion. The hub checks that it can take the conversation before it
+            // keeps the pick, and asks for a switch when it can't. It checks only a session it knows to be Antigravity.
+            if session.sourceInstanceID == "agy", !runtimeTarget, agentID(session.agent) == "agy" { return false }
+            return !runtimeTarget || session.sourceInstanceID != target.source
         }
         return runtimeTarget
     }
@@ -372,6 +370,9 @@ nonisolated enum AssistantModelChoice {
         }
         if session.launcher?.hasPrefix("persona_ext_") == true { return true }
         if session.sourceKind == "runtime", (pick.runtime?.emptyAsNil != nil || pick.channel?.emptyAsNil != nil) {
+            if session.sourceInstanceID == "agy", agentID(engine) == "agy", agentID(session.agent) == "agy",
+               !AgyAccountChoice.isManaged(session.launcher),
+               pick.channel?.hasPrefix("shell:agy@") != true { return false }
             if let channel = pick.channel?.emptyAsNil, channel != session.sourceInstanceID {
                 return true
             }
@@ -692,6 +693,51 @@ nonisolated enum ConversationModelKeep: Equatable, Sendable {
               refusal.fields["reason"] == "explicit_switch_required",
               refusal.fields["delivered"] == "none" else { return .failed }
         return .handoffRequired
+    }
+}
+
+/// Follows the switches the server took to their ends (web `followConversationSwitch`).
+@MainActor enum SwitchFollower {
+    enum End: Equatable { case switched, undone }
+
+    /// The server undoes a switch that is not ready five minutes after it began; the last poll comes after that.
+    static let limit: TimeInterval = 330
+    /// The operation each conversation is followed to: a later switch ends the follow before it.
+    private static var latest: [SessionKey: String] = [:]
+
+    /// Tells `tell` how `accepted` ends, or nothing when this phone can't tell. The new connection takes messages from
+    /// "active" on, but the server still undoes the switch when that connection refuses the first one, so this goes on
+    /// until the switch is settled. A read that fails says nothing about the switch.
+    static func follow(_ accepted: AssistantModelPanelModel.AcceptedSwitch,
+                       status: (SessionKey, String) async throws -> APIClient.ConversationSwitchReceipt,
+                       now: () -> Date = { .now },
+                       pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                       tell: (End) -> Void) async {
+        let began = now()
+        var told = false
+        latest[accepted.source] = accepted.operationID
+        defer { if latest[accepted.source] == accepted.operationID { latest[accepted.source] = nil } }
+        while true {
+            do { try await pause(.seconds(!told && now().timeIntervalSince(began) < 20 ? 1 : 5)) } catch { return }
+            var phase = ""
+            do {
+                phase = try await status(accepted.source, accepted.operationID).phase
+            } catch let error as APIError where [400, 401, 403, 404].contains(error.status) {
+                return
+            } catch {}
+            // A phone that slept, or another switch since, makes this answer old news.
+            guard latest[accepted.source] == accepted.operationID, now().timeIntervalSince(began) <= limit else { return }
+            switch phase {
+            case "rejected":
+                tell(.undone)
+                return
+            case "active", "accepted":
+                if !told { tell(.switched) }
+                told = true
+                if phase == "accepted" { return }
+            default: break
+            }
+        }
     }
 }
 
@@ -1113,6 +1159,17 @@ final class AssistantModelPanelModel {
 
     enum SwitchSave: Equatable { case pending, applied }
 
+    /// A switch the server took: it answers at once and moves the conversation behind the answer.
+    struct AcceptedSwitch: Equatable {
+        let operationID: String
+        let source: SessionKey
+        let destination: String
+    }
+    /// The latest switch that was saved as `.pending`.
+    @ObservationIgnored private(set) var acceptedSwitch: AcceptedSwitch?
+    /// Reads how far a switch is, without the panel: what follows it outlives the sheet.
+    var switchStatus: (SessionKey, String) async throws -> APIClient.ConversationSwitchReceipt { deps.switchStatus }
+
     /// Claim the tap synchronously. The system dismisses the dialog independently of this operation.
     func confirmSwitch(session: Session?) -> Task<SwitchSave?, Never>? {
         guard isCurrent, let pick = switchPick, busyLauncher == nil else { return nil }
@@ -1269,7 +1326,10 @@ final class AssistantModelPanelModel {
                                     request: APIClient.ConversationSwitchRequest) async -> SwitchSave? {
         guard isCurrent else { return nil }
         switch (matches(receipt, request: request) ? receipt.phase : "") {
-        case "preparing", "prepared", "active": return await finishSavedSwitch(.pending)
+        case "preparing", "prepared", "active":
+            acceptedSwitch = AcceptedSwitch(operationID: request.operationID, source: sourceKey(for: request),
+                                            destination: switchDestination)
+            return await finishSavedSwitch(.pending)
         case "accepted": return await checkAcceptedSwitch(request)
         case "rejected":
             await finishSwitchWithIssue(String(localized: "The connection switch was rejected."))
@@ -1648,11 +1708,31 @@ struct AssistantModelSheet: View {
             guard let saved = await operation.value, panel.isCurrent else { return }
             switch saved {
             case .pending:
-                model.toast = Toast(String(localized: "Connection switch saved for your next message."))
+                if let accepted = panel.acceptedSwitch { announce(accepted) }
             case .applied:
                 model.toast = Toast(String(localized: "Connection switched."), style: .success)
             }
             dismiss()
+        }
+    }
+
+    /// Says that the conversation is moving, then how that ended. The sheet is gone by then, so neither it nor its panel is
+    /// held. The toasts do not name the conversation, so an end is told only on its screen; the server writes a notice into
+    /// the conversation when a switch is undone.
+    private func announce(_ accepted: AssistantModelPanelModel.AcceptedSwitch) {
+        model.toast = Toast(String(localized: "Switching to \(accepted.destination). You can send messages now."),
+                            duration: .seconds(10))
+        let key = panel.key, status = panel.switchStatus
+        Task { [model] in
+            await SwitchFollower.follow(accepted, status: status) { end in
+                guard model.visibleSession == key else { return }
+                switch end {
+                case .switched:
+                    model.toast = Toast(String(localized: "Switched to \(accepted.destination)"), style: .success)
+                case .undone:
+                    model.toast = Toast(String(localized: "The switch didn't work. This chat still uses its earlier connection. You can try again."), style: .error)
+                }
+            }
         }
     }
 

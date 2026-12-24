@@ -26,6 +26,9 @@ import type { Session } from "../lib/types";
 import { Sidebar } from "./shell/navigation/Sidebar";
 import { SidebarDirectionsSection } from "./SidebarDirections";
 import { SessionRow } from "./shell/navigation/SidebarRows";
+import { NAV_CONVERSATION_CREATE_DIRECTION, SIDEBAR_CONVERSATIONS_REGION } from "./sidebar-placements";
+import type { PublicPlacements } from "../lib/ui-placements-client";
+import { uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope } from "../lib/ui-placements-wire";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,7 +123,8 @@ async function renderSidebar() {
 }
 
 describe("the 常驻 rows' disclosure", () => {
-  it("starts folded on #4610's row, with its name and what it has going, and no row for the secretary", async () => {
+  it("starts folded on #4610's row, with its name and what it has going, and no row for the secretary when conversation trees are off", async () => {
+    writeSidebarConversationTreeEnabled(false);
     await renderSidebar();
     const rows = [...host.querySelectorAll<HTMLElement>("[data-direction]")].map((el) => el.dataset.direction);
     expect(rows).toEqual(["lead-a", "lead-b"]);
@@ -194,7 +198,8 @@ describe("the 常驻 rows' disclosure", () => {
     expect(taskLinks()).toEqual([]);
   });
 
-  it("leaves the sidebar as it was with no leader, the secretary's tasks and all", async () => {
+  it("leaves the sidebar as it was with no leader when conversation trees are off", async () => {
+    writeSidebarConversationTreeEnabled(false);
     leaders = undefined;
     tree = { directions: [TREE.directions[2]] };
     await renderSidebar();
@@ -319,6 +324,7 @@ describe("the main chat's opt-in disclosure", () => {
   };
 
   it("keeps the original pinned markup when the preference is off even with a saved open fold", async () => {
+    writeSidebarConversationTreeEnabled(false);
     localStorage.setItem("fold:direction:main", "0");
     await renderSidebar();
     expectPlainMainChat();
@@ -942,5 +948,69 @@ describe("pinned direction drag handle styles", () => {
     expect(handle).not.toContain("padding-inline-start");
     expect(ruleBody('[data-direction-dragging] [data-direction-drag-handle]')).toContain("cursor: grabbing");
     expect(stylesCss).not.toContain(".direction-drag-grip");
+  });
+});
+
+describe("SidebarDirectionsSection create-direction action", () => {
+  const makePlacements = (visibility: "hidden" | "pinned"): PublicPlacements => {
+    const bucket = {
+      scope: uIPlacementScope("global"),
+      region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+      entries: [{ id: uIPlacementID(NAV_CONVERSATION_CREATE_DIRECTION), visibility, binding: { hosts: ["web"] } }],
+    };
+    return {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "hub-1", manager_id: uIPlacementManagerID("default") },
+        revision: uIPlacementRevision("rev-1"),
+        baseline: [bucket],
+        overrides: [],
+      },
+      recommendation: { digest: "d1", baseline: [bucket] },
+    };
+  };
+
+  it("renders nothing for 0 directions when hidden or without onCreateDirection, and shows the heading + button when enabled", () => {
+    const onCreate = vi.fn();
+
+    // 1. Default hidden: 0 directions returns null even if callback is provided.
+    act(() => {
+      root.render(
+        <SidebarDirectionsSection
+          directions={[]}
+          nameOf={(d) => d.id}
+          renderRow={(d) => <span>{d.id}</span>}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          onCreateDirection={onCreate}
+          placements={makePlacements("hidden")}
+        />,
+      );
+    });
+    expect(host.querySelector("[data-directions-section]")).toBeNull();
+    expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_CREATE_DIRECTION}"]`)).toBeNull();
+
+    // 2. Enabled + onCreateDirection: renders heading + button even with 0 directions, and invokes callback on click.
+    act(() => {
+      root.render(
+        <SidebarDirectionsSection
+          directions={[]}
+          nameOf={(d) => d.id}
+          renderRow={(d) => <span>{d.id}</span>}
+          reg={() => () => {}}
+          hover={() => {}}
+          go={() => (e) => e.preventDefault()}
+          onCreateDirection={onCreate}
+          createPlacementId={NAV_CONVERSATION_CREATE_DIRECTION}
+          placements={makePlacements("pinned")}
+        />,
+      );
+    });
+    expect(host.querySelector("[data-directions-section]")).not.toBeNull();
+    const btn = host.querySelector<HTMLButtonElement>(`[data-ui-placement="${NAV_CONVERSATION_CREATE_DIRECTION}"]`)!;
+    expect(btn).not.toBeNull();
+    expect(btn.getAttribute("aria-label")).toBe(t("sidebar.new_direction"));
+    act(() => btn.click());
+    expect(onCreate).toHaveBeenCalledTimes(1);
   });
 });

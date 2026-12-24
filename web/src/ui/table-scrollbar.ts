@@ -26,7 +26,8 @@
 
 import "./table-scrollbar.css";
 
-const SCROLL_BOXES = "[data-chat-scroll],[data-fold-scroll],[data-scroll-box]";
+/** The chat, and the boxes in it that scroll on their own. */
+export const SCROLL_BOXES = "[data-chat-scroll],[data-fold-scroll],[data-scroll-box]";
 
 /** How long a table crosses the chat's bottom edge before its bar shows, in ms. */
 export const PIN_DELAY = 120;

@@ -98,25 +98,120 @@ func ReviewNoActiveAgents(
 // ReviewResumedStops chooses between ReviewNoActiveAgents (when all previously
 // linked agents have been released or dismissed) and ReviewStops (when active
 // links remain and each must be proven offline and non-runnable).
+//
+// A round that refuses (RoundStop: interrupted since resumed_at, unfinished, or
+// its workers could not be read) never stands on an earlier round's end, whether
+// or not agents are still linked and however they stopped: it is run again, or
+// the owner decides. A round whose runtime was lost before the agent wrote
+// anything stays reviewable on the stop proof (#38776).
 func ReviewResumedStops(
 	ctx context.Context,
 	totalLinks, activeLinks int,
-	startInFlight, settling, unconfirmedStart, roundInterrupted bool,
+	startInFlight, settling, unconfirmedStart bool, roundRefuses func() bool,
 	link func(int) (string, string),
 	list func(context.Context, string) ([]proto.Session, map[string]bool, bool, error),
 	lookup func(string, string) (proto.Session, bool, error),
 	fresh func(string) bool, epoch func(string) (uint64, time.Time), queued func(string) int,
 	blocked func(proto.Session) bool,
 ) func() bool {
+	var check func() bool
 	if activeLinks == 0 {
-		return ReviewNoActiveAgents(ctx, totalLinks, 0, startInFlight, settling, unconfirmedStart, roundInterrupted)
+		check = ReviewNoActiveAgents(ctx, totalLinks, 0, startInFlight, settling, unconfirmedStart, false)
+	} else {
+		check = ReviewStops(ctx, activeLinks, link, list, lookup, fresh, epoch, queued, blocked)
 	}
-	return ReviewStops(ctx, activeLinks, link, list, lookup, fresh, epoch, queued, blocked)
+	if check == nil || roundRefuses() { // the round's transcripts are read only when the stop proof would let it pass
+		return nil
+	}
+	return check
+}
+
+func stoppedForNoNewWork(c proto.Session, now time.Time) bool {
+	if SessionActiveWork(c) || SessionSettleVeto(c, now) || SessionPendingWorkVeto(c) ||
+		logicalrow.HasPendingInput(&c) || c.AwaitsReply || c.TurnErrorResumes {
+		return false
+	}
+	return c.Status == proto.StatusDone || c.Status == proto.StatusIdle || ProvenStoppedRow(c)
+}
+
+// ReviewResumedNoNewWork checks every active link against complete inventories and readable
+// session transcripts when resumed_at still holds on a stopped task, and gates on roundRefuses
+// (ResumedRoundStop). Returns a write-boundary recheck closure only when every check passes.
+func ReviewResumedNoNewWork(
+	ctx context.Context, count int, resumedAt time.Time, taskBlocked bool, roundRefuses func() bool,
+	link func(int) (machine, sid string, linkedAt time.Time),
+	list func(context.Context, string) ([]proto.Session, map[string]bool, bool, error),
+	lookup func(string, string) (proto.Session, bool, error),
+	fresh func(string) bool, epoch func(string) (uint64, time.Time), queued func(string) int,
+	blocked, recheckBlocked func(proto.Session) bool,
+	settledIn func(all []proto.Session, c proto.Session) bool, noNewWork func(proto.Session) bool,
+) func() bool {
+	if count == 0 || resumedAt.IsZero() || ctx.Err() != nil || taskBlocked {
+		return nil
+	}
+	type obsRow struct {
+		rev int64
+		at  time.Time
+	}
+	connections, lists, observed, matched, now := ParkConnections{}, map[string][]proto.Session{}, map[[2]string]obsRow{}, make([]proto.Session, 0, count), time.Now()
+	for i := range count {
+		m, id, linkedAt := link(i)
+		if m == "" || id == "" || linkedAt.After(resumedAt) || !fresh(m) || queued(id) > 0 {
+			return nil
+		}
+		if _, ok := lists[m]; !ok {
+			connections.Observe(m, epoch)
+			rows, _, complete, err := list(ctx, m)
+			if err != nil || !complete {
+				return nil
+			}
+			lists[m] = rows
+		}
+		found := false
+		for _, c := range lists[m] {
+			if !proto.SessionNamesID(c, id) {
+				continue
+			}
+			if c.MachineID != "" && c.MachineID != m || queued(c.SessionID) > 0 || !stoppedForNoNewWork(c, now) || blocked(c) {
+				return nil
+			}
+			if c.MachineID == "" {
+				c.MachineID = m
+			}
+			found, matched = true, append(matched, c)
+			obs := obsRow{rev: c.Rev, at: c.UpdatedAt}
+			observed[[2]string{m, id}], observed[[2]string{m, c.SessionID}] = obs, obs
+		}
+		if !found {
+			return nil
+		}
+	}
+	for _, c := range matched {
+		if !settledIn(matched, c) || !noNewWork(c) {
+			return nil
+		}
+	}
+	if roundRefuses != nil && roundRefuses() {
+		return nil
+	}
+	return func() bool {
+		if ctx.Err() != nil || !connections.Current(fresh, epoch) {
+			return false
+		}
+		now := time.Now()
+		for key, obs := range observed {
+			c, found, err := lookup(key[0], key[1])
+			if queued(key[1]) > 0 || err != nil || found && (!stoppedForNoNewWork(c, now) || recheckBlocked != nil && recheckBlocked(c) || !ReconnectRowUnchanged(c, obs.rev, obs.at)) {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // ResumedReviewError names the worker still running or awaiting judgment
 // even when an offline peer is the only holder of automatic settlement.
-func ResumedReviewError(id string, raw, rows []proto.Session, interrupted bool, count int,
+func ResumedReviewError(id string, raw, rows []proto.Session, stop func() RoundStop, count int,
 	link func(int) (machine, sid, title string, unreachable bool),
 	state func(proto.Session) (settled, limited, rateLimited bool),
 ) error {
@@ -137,7 +232,7 @@ func ResumedReviewError(id string, raw, rows []proto.Session, interrupted bool, 
 			override = "rate_limited"
 		}
 		return m, sid, title, true, false, settled && override == "", SessionActiveWork(c), override, c
-	}, interrupted)
+	}, stop)
 	// A later live link can supersede the offline link, leaving just one
 	// worker. Use the original status before proof promotion to idle.
 	peers := FormatSettleHolders(count, func(i int) (string, string, string, bool, bool, bool, proto.Session) {

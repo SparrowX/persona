@@ -40,6 +40,9 @@ ANSWER_MOST = 64 << 10
 REPLY_TIMEOUT_SECONDS = 20
 REPLY_MOST = 4000
 READ_CHUNK = 8192
+# A target's forward_from: at most this many chat ids. A forwarded message id is a Feishu numeric id.
+FORWARD_FROM_MOST = 20
+FORWARD_ID = re.compile(r"[1-9][0-9]{0,31}")
 # The name the hub's egress proxy connects to the hub machine's 127.0.0.1: a sandbox has a loopback of its own.
 SANDBOX_HOST = "host.persona.internal"
 SANDBOX_ENV = "PERSONA_EXTENSION_SANDBOXED"
@@ -65,10 +68,12 @@ FAILED = "%s 没有成功，请稍后再试。"
 
 @dataclass(frozen=True)
 class Target:
-    """A command's own address (command_hook_targets) and whether its answer is posted back to the chat."""
+    """A command's own address (command_hook_targets), whether its answer is posted back to the chat, and the chats
+    whose known messages its answer may ask to forward natively into the command's chat (forward_from)."""
     command: str
     url: str
     reply: bool = False
+    forward_from: frozenset = frozenset()
 
 
 class Hooks:
@@ -168,9 +173,13 @@ class Hooks:
             reply(FAILED % command)
             return
         kind, answer = parse_answer(status, ctype, data)
+        if kind == "forward" and not target.forward_from:
+            kind = "error"  # forwarding is opt-in per target
         self._log("command hook %s answered (HTTP %d, %s)" % (command, status, kind))
         if kind in ("reply", "post"):
             reply(answer)
+        elif kind == "forward":
+            reply({"forward": answer, "forward_from": target.forward_from, "failed": FAILED % command})
         elif kind != "skip":
             reply(FAILED % command)
 
@@ -258,10 +267,14 @@ def _target(value):
             value = json.loads(value)
         except ValueError:
             return None
-    if not isinstance(value, dict) or not set(value) <= {"command", "url", "reply"}:
+    if not isinstance(value, dict) or not set(value) <= {"command", "url", "reply", "forward_from"}:
         return None
     command, url, reply = value.get("command"), value.get("url"), value.get("reply", False)
     if not isinstance(command, str) or not isinstance(url, str) or not isinstance(reply, bool):
+        return None
+    sources = value.get("forward_from", [])
+    if (not isinstance(sources, list) or len(sources) > FORWARD_FROM_MOST
+            or not all(isinstance(chat, str) and chat.strip() for chat in sources) or (sources and not reply)):
         return None
     command = command.strip().lower()
     if not COMMAND.fullmatch(command) or command in RESERVED:
@@ -270,7 +283,7 @@ def _target(value):
         url = parse_local_url(url)
     except ValueError:
         return None
-    return Target(command, url, reply) if url else None
+    return Target(command, url, reply, frozenset(chat.strip() for chat in sources)) if url else None
 
 
 def command_request(text, command):
@@ -455,6 +468,18 @@ def _parse_post_answer(value):
     return "post", {"post": {"title": title, "content": post["content"]}, "text": fallback}
 
 
+def _parse_forward_answer(value):
+    """Validate an application/json {"forward": {"message_id": "…"}} command hook answer: the id of one message to
+    forward natively into the command's own chat. Nothing else may come with it."""
+    forward = value.get("forward")
+    if set(value) != {"forward"} or not isinstance(forward, dict) or set(forward) != {"message_id"}:
+        return "error", ""
+    ident = forward["message_id"]
+    if not isinstance(ident, str) or not FORWARD_ID.fullmatch(ident):
+        return "error", ""
+    return "forward", ident
+
+
 def parse_answer(status, ctype, data):
     """("reply", text), ("post", {"post": ..., "text": ...}), ("skip", "") or ("error", ""): what a target with "reply"
     answered. A 2xx text/plain or text/markdown body (UTF-8) is the text; application/json is {"text": "…"},
@@ -475,6 +500,8 @@ def parse_answer(status, ctype, data):
                 return "error", ""
             if value.get("skip") is True:
                 return "skip", ""
+            if "forward" in value:
+                return _parse_forward_answer(value)
             if "post" in value:
                 return _parse_post_answer(value)
             text = value.get("text")

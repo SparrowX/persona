@@ -18,6 +18,8 @@ Use Feishu as yourself through [LarkAgentX](https://github.com/cv-cat/LarkAgentX
 - **In-app Feishu document reader & `larkx_read_doc` (0.7.0).**
   - Declares `contributes.api` (`prefix: "lark"`, `features: ["lark_docs"]`) and `contributes.messaging` (`documents` capability + `links` for `/docx/`, `/docs/`, `/doc/`, `/wiki/`), serving `GET /api/v1/lark/raw/documents/read` (`format=json` ProseMirror tree and `format=markdown`), `GET /api/v1/lark/raw/documents/media/<token>`, `GET /api/v1/messaging/larkx/documents`, and `GET /api/v1/messaging/larkx/media/doc/<token>` over the existing Feishu web session cookies so Persona apps open Feishu documents natively with inline images and copy/export permission flags.
   - Adds the read-only `larkx_read_doc` assistant tool to read Feishu `docx`, `wiki` (pointing to docx or legacy doc), and legacy `docs` bodies as clean Markdown with outline and permission flags.
+- **Scoped trusted sender rules (`agent_trusted_rules`, 0.8.0; `require_mention`, 0.9.0).**
+  - Adds structured `agent_trusted_rules` (up to 64 rules, default empty) so authorized non-owner senders can trigger the full `/agent` assistant by exact `chat`, all `dm`, all `group`, or `all` chats with per-rule `prefixes` (default `/agent`), opt-in `allow_mention` (default `false`), and opt-in `require_mention` (default `false`, requiring both a structured `@me` mention and an allowed prefix such as `@owner /agent task`), while keeping `guest_dm_*` fallback intact for non-matching DMs. See [Trusted sender rules](#trusted-sender-rules-080).
 
 ## Persona Messages
 
@@ -42,7 +44,9 @@ Read this before installing:
 
 ## Local command routes
 
-Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. Restart the extension after changes. A missing file keeps the built-in behavior. Invalid JSON, unknown top-level fields and duplicate commands fail initialization.
+Keep private routing choices outside the package in `routes.json` in the extension data directory. `LARKX_ROUTES_FILE` overrides that path. A missing file keeps the built-in behavior. Invalid JSON, unknown top-level fields and duplicate commands fail initialization.
+
+Edits are picked up without a restart: the next request or reply after the file changes (atomic replace or in-place write) reloads it. Only a regular file owned by you or root without group or world write access is reloaded. A file that fails to load, or is no longer private, is logged once and the last loaded routes stay in effect; a reply on a route with an `outbound_hook` then fails (and can be retried) instead of going out as unrendered text, until the file loads again. Deleting the file returns to the built-in behavior.
 
 Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats. To leave a chat to another bot, deny its chat ID in both entries. Filters work without a `routes` array.
 
@@ -60,6 +64,8 @@ Use `group_chat_filters` for non-DM chats and `dm_chat_filters` for direct chats
 ```
 
 `agent` covers the configured assistant prefix and self-mentions. A matched custom command uses `routes`, including direct commands, command threads and commands inside `/agent`. Rejected commands produce no acknowledgement, reaction or Hub request. Inbox collection and separate command hooks are unchanged.
+
+Set `"bypass_chat_filters": true` on a route to let your own command through both filters (for example a command meant for every chat). It never applies to `agent_trusted_rules`: a trusted sender's trigger always honors the filters.
 
 An omitted or null section allows all chats, as does an omitted entry. An `allowlist` admits only listed IDs (none for `[]`). A `denylist` excludes only listed IDs (none for `[]`). IDs are nonblank strings with surrounding whitespace trimmed. Invalid entries log a warning and block that entry. An invalid section blocks both entries for that chat kind.
 
@@ -125,11 +131,12 @@ The hook runs on a channel RPC worker after claiming the ref. `channel.send` han
 - Native preparation errors, upload failures and explicit rejection fall back to the original sender under the same claim. Once a gateway request may have arrived, a timeout or missing message id leaves the claim pending to prevent duplicate replies.
 - Set `plain: true` on a declined or native delivery result to send fallback text literally without Markdown or mentions. Set `fallback_to_inner: true` inside `post` to use its validated inner text if the post is known to be unsent. Invalid content keeps the original fallback. An uncertain delivery is never retried as text.
 - Write `{"handled":false,"fallback_text":"safe text"}` to substitute an adapter-sanitized body. Otherwise the original reply and configured suffix go through the regular sender. A timeout (default 5 seconds, maximum 30), nonzero exit or invalid output also takes this path. Keep stdout within 64 KiB.
+- Set `"fail_closed": true` on the hook (default `false`) so that a hook that cannot answer never lets the original reply out: a timeout, a nonzero exit, stdout over 64 KiB, invalid or empty output (`{}` or no `handled`), an untrusted executable, a `routes.json` that could not be reloaded, is no longer private, or changed while sending, or an unknown chat kind. The reply is then replaced by the optional one-line `fail_closed_text` (up to 500 characters, sent as plain text without the suffix) or, without it, suppressed like `{"handled":true,"suppress":true}`. A native post or image that turns out to be unsendable takes the same path unless `fallback_to_inner` applies. An explicit `{"handled":false}` still sends the original reply, and a chat outside the hook's scopes is not affected. Each closed reply is logged without its content.
 - Deduplicate deliveries by `ref` in the adapter. Set a shorter deadline for external calls. If the external service accepts a message but the adapter loses its response, local claims cannot prevent a second copy via fallback.
 
 ## Send real mentions
 
-The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.
+The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_messages` and `larkx_context` include the signed-in user's own reaction keys (`my_reactions=...`) in each message's leading metadata header when present (reusing the local reaction cache and bounded online refresh with no participant identities). `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys and aggregate counts. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.
 
 With user consent, a host can call the `larkx_mark_read` action with `chat` and `message_id` to mark the chat read through an incoming message. Other participants may see the receipt. The connector derives the position from its local copy and rejects unknown or cross-chat targets, outgoing messages, system messages and topic replies. Reuse the same `request_id` for retries. Receiving messages, polling and reading history never trigger this action.
 
@@ -147,13 +154,57 @@ With user consent, a host can call the `larkx_mark_read` action with `chat` and 
 
 Write your configured trigger prefix (default `/agent`, set via `agent_prefix`), such as `/agent <what to do>`, or mention your own signed-in Feishu account with a real rich-text @ tag in your own message. The @ tag is removed from the request. A mention without any other text uses the same context-based request as an empty trigger-prefix message.
 
-Only your own fresh live messages qualify: another person mentioning you does not invoke the assistant, and a reply ending with the configured AI-answer marker is ignored. Typing an `@name` as plain text is not a mention. Set **@自己唤起助手** (`agent_mention`, enabled by default) to `false` to allow only the configured trigger prefix (`agent_prefix`, `/agent` by default).
+Only your own fresh live messages qualify by default: an unauthorized person mentioning you does not invoke the assistant, replies ending in either AI disclosure are ignored, and allowlisted guest DMs follow the separate rules below. Typing an `@name` as plain text is not a mention. Set **@自己唤起助手** (`agent_mention`, enabled by default) to `false` to disable mention-only triggering while keeping configured trigger prefixes active.
+
+## Trusted sender rules (0.8.0)
+
+**受信任发送人规则** (`agent_trusted_rules`, default empty, up to 64 rules) authorizes selected non-owner senders to invoke the **full** `/agent` assistant—with the same conversation context, knowledge base, documents, and tools as your own `/agent`. This is **not** the isolated `guest_dm_*` guest sandbox; only authorize people you fully trust, and keep in mind that everyone in an authorized group can see the replies.
+
+Each rule is a flat object in the Persona configuration form (all subfields are scalar to satisfy Persona Hub's `ObjectList` schema):
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `sender_id` | Yes | Exact, case-sensitive stable sender ID from `larkx` messages, `larkx_members`, or `larkx_search` (same ID scheme as `guest_dm_allowed_senders`; no display names, whitespace, or wildcards). |
+| `scope` | Yes | `chat` (single conversation matching `chat_id`), `dm` (all 1:1 direct chats with this sender), `group` (all group and topic chats with this sender), or `all` (all direct and group chats). |
+| `chat_id` | Only when `scope` is `chat` | Exact chat ID from `larkx_chats` (same ID scheme as `guest_dm_allowed_chats`). Must stay empty for `dm`, `group`, or `all`. |
+| `prefixes` | No | Optional delimited string of one or more allowed trigger prefixes separated by `,`, `;`, spaces, or newlines (empty defaults to `/agent`). Each prefix must be 2–100 characters without whitespace, control characters, colons, leading `@`, reserved commands (`/stop`, `/停止`, `/停`, `/help`, `/new`, `/main`, `/status`), or AI reply-suffix conflicts. Prefixes ending in a letter or digit require whitespace, a colon, or end-of-message after them; symbol-ending prefixes such as `>>` may precede the text directly. |
+| `allow_mention` | No | Boolean, defaults to `false` so routine `@me` mentions in group or global scopes do not accidentally trigger the full assistant. Set to `true` to also allow real structured `@me` mentions alone (`@all` and plain text never count; still gated by `agent_mention`). Mutually exclusive with `require_mention`. Even with `allow_mention: false`, a message combining a structured `@me` with an allowed prefix (such as `@owner /agent task`) still triggers by prefix. |
+| `require_mention` | No | Boolean, defaults to `false` (since 0.9.0). Set to `true` to require that prefix triggers on this rule also carry a real structured `@me` mention (`@all` and plain text never count), such as `@owner /agent task`. Plain `/agent task` without `@me` and plain `@owner question` without an allowed prefix both fail to trigger the full assistant (plain `@owner question` in DMs continues to fall back to `guest_dm_*` when enabled). Mutually exclusive with `allow_mention`; remains active even if `agent_mention` is off. |
+
+Example (synthetic placeholders only):
+
+```json
+{
+  "agent_trusted_rules": [
+    {
+      "sender_id": "u_trusted_1",
+      "scope": "chat",
+      "chat_id": "c_project_group",
+      "prefixes": "/agent, >>",
+      "require_mention": true
+    },
+    {
+      "sender_id": "u_trusted_1",
+      "scope": "dm",
+      "allow_mention": true
+    }
+  ]
+}
+```
+
+- **Union evaluation:** When multiple rules match the same `(sender_id, chat_id)`, their union applies (any matching rule's prefix or `allow_mention: true` triggers; longest prefix wins, then configured route match, then most specific scope).
+- **Precedence with `guest_dm_*`:** A message matching `agent_trusted_rules` runs as a full `/agent` turn and is not reported as a guest DM. A message that does not match (including a plain `@me` when `allow_mention` is `false` or an unallowed prefix) falls back cleanly to `guest_dm_*` when enabled, or is ignored.
+- **Safety boundaries:** System messages, bots (`sender_type != "user"` or bot/official/system chats), recalled/deleted messages, messages older than 10 minutes, history backfill, reply-suffix messages (matching either `agent_reply_suffix` or `guest_dm_reply_suffix`), and owner `command_hooks` are never triggered. For `dm` and `group` scopes, unknown or conflicting conversation types fail closed. Every trusted request injects an actual-requester notice into the assistant's context naming the sender, `sender_id`, matched trust scope (`chat`/`dm`/`group`/`all`), original text, and structured mentions.
 
 ## Allowlisted private-DM guests
 
-Guest requests are off by default. **允许指定访客私聊唤起助手** (`guest_dm_enabled`) plus **访客发送者 ID 白名单** (`guest_dm_allowed_senders`) lets the listed non-owner senders use the configured trigger prefix or a real @mention of the signed-in account in a one-to-one chat. **访客私聊 ID 白名单** (`guest_dm_allowed_chats`) optionally limits the chats as well; an empty chat list adds no chat restriction. Use the stable sender and chat IDs shown by larkx, not display names. Only fresh live main-message-stream requests qualify: groups, history catch-up, topics, quotes, ordinary messages and AI-answer markers do not.
+Guest requests are off by default. **允许指定访客私聊唤起助手** (`guest_dm_enabled`) plus **访客发送者 ID 白名单** (`guest_dm_allowed_senders`) lets the listed non-owner senders use the configured trigger prefix or a real @mention of the signed-in account in a one-to-one chat. **访客私聊 ID 白名单** (`guest_dm_allowed_chats`) optionally limits the chats as well. Leaving the chat list empty adds no chat restriction. Use the stable sender and chat IDs shown by larkx rather than display names. Only fresh live requests in the direct chat or one of its topics qualify. Group messages, history catch-up, ordinary quotes and AI replies do not trigger a guest turn.
 
-The extension sends no owner chat history, member roster, quoted content or incoming pictures with a guest request. The hub still decides whether to admit it and how to isolate, review and answer it. A guest answer must be a text answer to that exact request and chat; it is quoted under the request in the main stream, never starts a topic or adds mentions/pictures, and always gets the same mandatory AI-answer suffix. The local request and send-once records survive restarts. This setting only reduces reports of obviously ineligible messages; it is not the hub's authorization boundary.
+The extension sends no owner chat history, member roster, quoted content or incoming pictures with a guest request. The connector filters requests locally. The hub checks authorization and decides how to isolate, review and answer each one. A guest answer goes back to the exact request in the original DM as text only, without mentions or pictures. It quotes the request in the main stream or replies in the existing topic. The local request and send-once records survive restarts.
+
+**Guest DM reply suffix** (`guest_dm_reply_suffix`) lets you use a different AI disclosure for visitors when your guest and personal assistants use different models. Enter 4–100 characters in the channel settings. The connector trims surrounding whitespace and keeps up to 100 characters. If the result is empty or shorter than 4 characters, the reply inherits `agent_reply_suffix`. If both settings are blank or too short, the built-in disclosure still appears. Your own `/agent` replies and pushes keep their usual closing line, and custom routes keep their overrides. Messages ending in either disclosure cannot trigger the assistant, a guest turn or a command hook.
+
+When the hub refuses to start a visitor's conversation, it answers `guest_start_refused` with a reason written for the visitor. The extension tries again after 2, 5 and 15 seconds, then posts that reason under the request, once and with the guest DM reply suffix. Any other failure is only logged, since its text may name the owner's computers.
 
 **Per-visitor rules** (`guest_dm_visitor_rules`) is a list of at most 32 objects, one per sender: `sender_id` (required), optional `chat_id` (empty means every direct chat of that sender), and `rules` (required, up to 2000 characters). An exact sender+chat rule wins over the sender-wide rule, which wins over the global `guest_dm_owner_note`. The hub parses this setting as objects (`[]visitorRule`); it is not a list of strings, and the connector itself does not read it. It needs a hub that supports flat object lists in configuration and the per-visitor-rules runtime.
 
@@ -172,6 +223,8 @@ With `agent_reply_in_thread` disabled, answers outside a topic quote your own re
 ## Command hooks
 
 List your own commands, such as `/todo` and `/note`, in **/命令 Hook** (`command_hooks`) and set **Hook 地址** (`command_hook_url`). Your own fresh message that starts with one of them then goes to that address as a JSON POST instead of to the assistant, once per message, without a model call: an `https://` address anywhere, or `http://` on the hub's machine (reached as `host.persona.internal` in the sandbox). The same guards as `/agent` apply: other people's messages, fetched history and AI answers never fire a hook. Set **Hook 签名密钥** (`command_hook_secret`) to sign every request with `X-Larkx-Signature: sha256=<HMAC-SHA256>`; **Hook 附带上文** and **Hook 附带引用** add the messages before the command and the one it replies to. The payload, the signature and the retries are in the [extension guide](../../docs/extensions/larkx.md#command-hooks). A command can also have an address of its own on this machine in **按命令的 Hook 地址** (`command_hook_targets`, one line of JSON per command); with `"reply": true` its answer is posted back to the chat as text or a rich-text `POST` (`{"post": {"title": "…", "content": […]}}`, with optional plain `"text"` fallback), without the AI-answer mark.
+
+Such a target can also list chats in `"forward_from"` (up to 20 chat ids; requires `"reply": true`). Its answer may then be `{"forward": {"message_id": "…"}}`: larkx forwards that message natively, as you, into the chat where you wrote the command (into its topic when the command was in one). The message must already be known to larkx, belong to one of the listed chats, and not be a system, recalled or deleted message; the destination is always the command's own chat. At most one forward or answer goes out per command, and an uncertain result is never retried. A refused or rejected forward posts the usual failure line instead. Targets without `forward_from` treat a forward answer as a failure.
 
 ## Pushes
 

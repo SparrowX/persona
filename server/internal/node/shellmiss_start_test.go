@@ -29,12 +29,12 @@ func withShellLaunchers(t *testing.T, names ...string) {
 		list = append(list, proto.Launcher{Name: name})
 	}
 	launcherCache.Lock()
-	oldAt, oldList, oldAgyEnvs := launcherCache.at, launcherCache.list, launcherCache.agyEnvs
-	launcherCache.at, launcherCache.list, launcherCache.agyEnvs = time.Now(), list, nil
+	oldAt, oldRC, oldList, oldAgyEnvs, oldBin, oldScript, oldShellPath := launcherCache.at, launcherCache.rc, launcherCache.list, launcherCache.agyEnvs, launcherCache.codexBin, launcherCache.codexScript, launcherCache.shellPath
+	launcherCache.at, launcherCache.rc, launcherCache.list, launcherCache.agyEnvs, launcherCache.codexBin, launcherCache.codexScript, launcherCache.shellPath = time.Now(), "", list, nil, "", "", ""
 	launcherCache.Unlock()
 	t.Cleanup(func() {
 		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.agyEnvs = oldAt, oldList, oldAgyEnvs
+		launcherCache.at, launcherCache.rc, launcherCache.list, launcherCache.agyEnvs, launcherCache.codexBin, launcherCache.codexScript, launcherCache.shellPath = oldAt, oldRC, oldList, oldAgyEnvs, oldBin, oldScript, oldShellPath
 		launcherCache.Unlock()
 	})
 }

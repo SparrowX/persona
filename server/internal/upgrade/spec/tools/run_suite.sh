@@ -42,7 +42,7 @@ mkdir -p "$BUILD" "$LOGD" "$PROBE_LOGD"
 # tla2tools 1.8.0 official release jar, pinned by SHA-256.
 JAR_VERSION="1.8.0"
 JAR_URL="https://github.com/tlaplus/tlaplus/releases/download/v${JAR_VERSION}/tla2tools.jar"
-JAR_SHA256="b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
+JAR_SHA256="146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89"
 
 START_EPOCH="$(date +%s)"
 FAILURES=()

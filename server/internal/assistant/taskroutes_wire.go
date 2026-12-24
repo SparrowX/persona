@@ -13,7 +13,6 @@ import (
 	todoview "github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/stoploss"
 )
@@ -72,7 +71,7 @@ func (h taskRoutesHost) ScopeTodo(fn http.HandlerFunc, allowed func(http.Respons
 
 func (h taskRoutesHost) ExtensionSeesTask(ctx context.Context, w http.ResponseWriter, id string) bool {
 	verdict, decided, err := h.s.extensionTodoVerdict(ctx, id, nil, nil)
-	return !writeTaskSubjectRefusal(w, verdict, decided, err, assistantwire.CodeTaskNotFound, i18n.Err("assistant-task_reads.not_found"))
+	return !taskRefusal().Refuse(w, !decided || verdict == todoHidden, verdict == todoUntold, err)
 }
 
 func (h taskRoutesHost) EnsureTodosLoaded(ctx context.Context) error {
@@ -99,11 +98,11 @@ func (h taskRoutesHost) WriteRepositoriesError(w http.ResponseWriter, err error)
 }
 
 func (s *Service) taskWritten(t Todo) assistantwire.TaskWritten {
-	return taskview.Written(s.taskManagerID(), &todoview.Facts{
-		ID: t.ID, Title: t.Title, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
-		DoneAt: t.DoneAt, ReopenedAt: t.ReopenedAt, SeenAt: t.SeenAt, CancelledAt: t.CancelledAt,
-		DueAt: t.DueAt, Priority: t.Priority, Project: t.Project, Quiet: t.Quiet, ExternalRun: t.ExternalRun,
-	}, t.Cancelled(), t.Notes)
+	return taskview.Written(s.taskManagerID(), (&todoview.Facts{
+		ID: t.ID, Title: t.Title, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, StartError: t.StartError,
+		DoneAt: t.DoneAt, ReopenedAt: t.ReopenedAt, SeenAt: t.SeenAt, CancelledAt: t.CancelledAt, Agents: projectionAgents(t.Agents),
+		DueAt: t.DueAt, Priority: t.Priority, Project: t.Project, Quiet: t.Quiet, StateRevision: t.StateRevision, ExternalRun: t.ExternalRun,
+	}).WithSessions(true, s.nodeSession), t.Cancelled(), t.Notes)
 }
 
 func (s *Service) writeTaskReply(w http.ResponseWriter, t Todo) {

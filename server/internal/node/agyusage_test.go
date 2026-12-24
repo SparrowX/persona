@@ -134,12 +134,12 @@ func TestAgyContextBreakdown(t *testing.T) {
 	bd := merge(t, firstTurn+secondTurn, nil)
 	if bd == nil || bd.Source != proto.ContextBreakdownEstimated ||
 		bd.SystemAndRules == nil || *bd.SystemAndRules <= 0 ||
-		bd.ToolsAndMCP == nil || *bd.ToolsAndMCP <= 0 ||
+		bd.ToolsAndMCP != nil || // no tool/MCP definition schemas in AGY transcripts; call name/args are ToolOutputs
 		bd.Conversation == nil || bd.ToolOutputs == nil || *bd.Conversation <= *bd.ToolOutputs || *bd.ToolOutputs <= 0 ||
 		bd.Free == nil || *bd.Free != 9200 {
 		t.Fatalf("multi-turn category breakdown = %+v", bd)
 	}
-	if got := *bd.SystemAndRules + *bd.ToolsAndMCP + *bd.Conversation + *bd.ToolOutputs; got != 800 {
+	if got := *bd.SystemAndRules + *bd.Conversation + *bd.ToolOutputs; got != 800 { // ToolsAndMCP omitted: tool calls are ToolOutputs
 		t.Fatalf("classified %d context tokens, want 800", got)
 	}
 
@@ -176,8 +176,8 @@ func TestAgyContextBreakdown(t *testing.T) {
 func TestAgyContextStatsBoundTextAndIgnoreMedia(t *testing.T) {
 	blob := strings.Repeat("A+/a", 128<<10)
 	stats := extractAgyUsage([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent("Input").SetMedia(json.RawMessage(`[{"uri":"data:image/png;base64,` + blob + `"}]`)), *newAgyStep().SetType("PLANNER_RESPONSE").SetThinking("考え").SetToolCalls([]*agyToolCall{newAgyToolCall().SetName("upload").SetArgs(json.RawMessage(`{"data":"` + blob + `"}`))}), *newAgyStep().SetType("GENERIC").SetContent(strings.Repeat("actual tool output ", 8192))}).ContextStats()
-	if stats.ConversationBytes != 13 || stats.SystemBytes != 0 || stats.ToolsBytes < 6 || stats.ToolsBytes > 100 ||
-		stats.ToolOutputBytes < 100 || stats.ToolOutputBytes > 4096 {
+	if stats.ConversationBytes != 13 || stats.SystemBytes != 0 || stats.ToolsBytes != 0 || // call name/args are ToolOutputs, not schemas
+		stats.ToolOutputBytes <= 4096 || stats.ToolOutputBytes > 4096+100 { // clipped call prefix adds on top of the 4096 output sample
 		t.Fatalf("bounded context stats = %+v", stats)
 	}
 }

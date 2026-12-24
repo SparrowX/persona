@@ -47,6 +47,12 @@ import {
   isProjectedAgentIntroducedRow,
   isQuietUnreadRow
 } from '../core/UnreadQuietRules';
+import {
+  filterActiveTerminalAgents,
+  type ActiveTerminalAgentInput,
+  type ActiveTerminalMachineInput
+} from '../core/NativeTemplates';
+import { machineOnline } from './MachineDashboard';
 
 const AGENT_GROUPINGS: string[] = ['repo','space','todo','state','machine','app','recent','direction'];
 export const agentGroupingLabels: Record<string,string> = {
@@ -556,7 +562,7 @@ export class AgentWorkspace {
     this.filterKept = this.keepSeenUnread ? (this.retainedKeptByScope.get(this.viewScope) || []).slice() : [];
     this.keptSeenCount = 0;
     this.resetVisitSeen();
-    this.preferredGrouping = this.defaultGrouping; this.groupingMode = this.defaultGrouping;
+    this.preferredGrouping = this.defaultGrouping; this.groupingMode = this.resolvedGrouping();
     this.supportsTodos = false; this.supportsDirections = false;
     this.machineFilter = ''; this.machineFilterName = ''; this.search = ''; this.history = false; this.selectedKey = '';
     this.readingDetail = false; this.freezeSuppressed = false;
@@ -683,9 +689,18 @@ export class AgentWorkspace {
   }
 
   private compactDisplay:boolean=false;
+  private runningTerminalOnly:boolean=false;
   setCompactDisplay(value:boolean):void {
     if(this.compactDisplay===value)return;
     this.compactDisplay=value;this.rebuild();
+  }
+  setRunningTerminalOnly(value:boolean):void {
+    if (this.runningTerminalOnly === value) return;
+    this.releaseFreeze();
+    this.runningTerminalOnly = value;
+    this.groupingMode = this.resolvedGrouping();
+    this.rebuild();
+    this.refreezeAfterFilter();
   }
 
   clearSeenCount(): number {
@@ -841,6 +856,7 @@ export class AgentWorkspace {
     return AGENT_GROUPINGS.filter((key:string)=>(key !== 'todo' || this.supportsTodos) && (key !== 'direction' || this.supportsDirections));
   }
   private resolvedGrouping(): string {
+    if (this.runningTerminalOnly) return 'machine';
     if (this.preferredGrouping === 'direction' && !this.supportsDirections) return this.supportsTodos ? 'todo' : 'space';
     return this.preferredGrouping === 'todo' && !this.supportsTodos ? 'space' : this.preferredGrouping;
   }
@@ -852,7 +868,15 @@ export class AgentWorkspace {
   }
   setGroupingMode(value: string): void {
     if (!this.groupingOptions().includes(value) || value === this.preferredGrouping) return;
-    this.releaseFreeze(); this.preferredGrouping = value; this.groupingMode = value; this.rebuild(); this.refreezeAfterFilter(); this.saveViewLater();
+    this.preferredGrouping = value;
+    const resolved = this.resolvedGrouping();
+    if (resolved !== this.groupingMode) {
+      this.releaseFreeze();
+      this.groupingMode = resolved;
+      this.rebuild();
+      this.refreezeAfterFilter();
+    }
+    this.saveViewLater();
   }
 
   groupingFolded(id: string, fallback: boolean): boolean {
@@ -1867,7 +1891,43 @@ export class AgentWorkspace {
     let matchedMembers: string[] | undefined;
     const previousViews = this.displayViews;
     try {
-      const prepared = this.filterAndFoldAgentRows(this.latestSourceRows);
+      let sourceRows = this.latestSourceRows;
+      if (this.runningTerminalOnly && this.client) {
+        const owners = this.shownOwners(this.client);
+        const machines: ActiveTerminalMachineInput[] = owners.flatMap((owner: ClientModel): ActiveTerminalMachineInput[] =>
+          owner.machines.map((m: ResourceRow): ActiveTerminalMachineInput => ({
+            id: m.id,
+            group: owner.profile.id,
+            manager: m.manager || owner.profile.manager,
+            online: machineOnline(m)
+          }))
+        );
+        interface TaggedRow extends ActiveTerminalAgentInput { row: ResourceRow; }
+        const tagged: TaggedRow[] = sourceRows.map((row: ResourceRow): TaggedRow => {
+          const data = row.readData();
+          return {
+            row,
+            machineId: rowMachine(row),
+            sessionId: rowSession(row),
+            machineGroup: row.group,
+            machineManager: row.manager,
+            paneId: Wire.text(data, 'pane_id'),
+            paneSource: Wire.text(data, 'pane_source') || undefined,
+            source: Wire.text(data, 'source') || undefined,
+            spaceKind: Wire.text(data, 'space_kind') || undefined,
+            host: Wire.text(data, 'host') || undefined,
+            sourceKind: Wire.text(data, 'source_kind') || undefined,
+            sourceInstanceId: Wire.text(data, 'source_instance_id') || undefined,
+            state: row.state || Wire.text(data, 'state'),
+            status: Wire.text(data, 'status'),
+            hiddenByDirectory: Wire.bool(data, 'hidden_by_directory'),
+            archived: Wire.bool(data, 'archived'),
+            assistant: Wire.bool(data, 'assistant')
+          };
+        });
+        sourceRows = filterActiveTerminalAgents<TaggedRow>(tagged, machines, true).map((item: TaggedRow) => item.row);
+      }
+      const prepared = this.filterAndFoldAgentRows(sourceRows);
       this.sideFold = prepared.fold;
       const relations = sessionRelations(
         prepared.listed,

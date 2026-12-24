@@ -209,6 +209,20 @@ func TestReadPaths(t *testing.T) {
 			t.Errorf("proved %s %s from %s", c.tool, c.input, c.cardCwd)
 		}
 	}
+	externalRaw := json.RawMessage(`{"command":"example-api GET /me"}`)
+	for _, tc := range []struct {
+		dispatch, allowed, want bool
+	}{{true, true, true}, {true, false, false}, {false, true, false}} {
+		classify := func(cmd string, args []string, cwd string) (bool, bool) {
+			return cmd == "example-api", cmd == "example-api" && tc.allowed
+		}
+		if loop, read, externalRead := ReadPathsWithDispatch("Bash", externalRaw, cwd, cwd, tc.dispatch, classify); loop || read != tc.want || externalRead != (tc.dispatch && tc.allowed) {
+			t.Errorf("dispatch=%v allowed=%v: loop=%v read=%v external=%v, want false %v %v", tc.dispatch, tc.allowed, loop, read, externalRead, tc.want, tc.dispatch && tc.allowed)
+		}
+	}
+	if _, read, externalRead := ReadPathsWithDispatch("Bash", json.RawMessage(`{"command":"ls"}`), cwd, cwd, true, func(string, []string, string) (bool, bool) { return false, false }); !read || externalRead {
+		t.Errorf("generic command borrowed an external proof: read=%v external=%v", read, externalRead)
+	}
 }
 
 func TestLoopWithLeadingCommentAndTab(t *testing.T) {

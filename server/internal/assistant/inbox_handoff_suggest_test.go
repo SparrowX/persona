@@ -30,7 +30,7 @@ func seedHandoffTargets(t *testing.T, s *Service, f *fakeHub, includeProcessing 
 	}
 	s.directions.mu.Unlock()
 	sess := []proto.Session{
-		{SessionID: "m1", Assistant: true, Title: "Main", Status: proto.StatusIdle},
+		{SessionID: "m1", Assistant: true, Title: "stale physical auto title", Status: proto.StatusIdle},
 		{SessionID: "lead-1", Assistant: true, Title: "Release Ops", Status: proto.StatusIdle},
 		{SessionID: "lead-arch", Assistant: true, Title: "Old Direction", Status: proto.StatusIdle},
 		{SessionID: "task-chat-1", Assistant: true, Title: "Login fix chat", Status: proto.StatusIdle},
@@ -69,7 +69,7 @@ func chainKindCount(it *InboxItem, kind string) int {
 
 func TestInboxSuggestHandoffEligibleTargetsWaitForConfirmation(t *testing.T) {
 	for _, tc := range []struct{ name, session, wantTitle, wantChain string }{
-		{"main", "m1", "Main", "助手建议交给 Persona 主对话"},
+		{"main", "m1", "主对话", "助手建议交给 Persona 主对话"},
 		{"leader", "lead-1", "Release Ops", "助手建议交给「Release Ops」"},
 		{"linked_task", "task-chat-1", "Login fix chat", "助手建议交给「Login fix chat」"},
 	} {
@@ -435,7 +435,7 @@ func TestInboxProcessingPromptListsEligibleHandoffTargets(t *testing.T) {
 	h.Service.inbox.items[it.ID] = it
 	h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
 	promptText, _ := h.f.lastSend(t)["text"].(string)
-	for _, want := range []string{"Eligible existing conversations for kind handoff", "[main] Main (machine: server, session: m1)", "[leader] Release Ops (machine: server, session: lead-1)", "[task] Login fix chat (machine: server, session: task-chat-1)", "kind handoff:"} {
+	for _, want := range []string{"Eligible existing conversations for kind handoff", "[main] Main chat (machine: server, session: m1)", "[leader] Release Ops (machine: server, session: lead-1)", "[task] Login fix chat (machine: server, session: task-chat-1)", "kind handoff:"} {
 		if !strings.Contains(promptText, want) {
 			t.Errorf("processing prompt missing %q:\n%s", want, promptText)
 		}

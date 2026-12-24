@@ -58,6 +58,7 @@ func TestDecideSettlesACardFromTheLevelAlone(t *testing.T) {
 		{"a workspace session leaves plan mode", workspace, capability.InteractionLeavePlan(), "defer"},
 		{"a workspace session asks something else", workspace, capability.InteractionOther(), "defer"},
 		{"a full session reports", full, capability.InteractionReport(), "allow"},
+		{"a full session leaves plan mode", full, capability.InteractionLeavePlan(), "allow"},
 		{"a full session writes", full, capability.InteractionWrite(), "defer"},
 		{"a full session asks something else", full, capability.InteractionOther(), "defer"},
 	} {

@@ -144,12 +144,22 @@ func (s *Store) HasKeyRing() bool {
 	return s.keyring != nil
 }
 
-// HasSealedSecrets reports whether any stored bot carries credentials that need unlocking.
+// HasSealedSecrets reports whether any stored bot, pending registration, or pending calendar auth carries credentials that need unlocking.
 func (s *Store) HasSealedSecrets() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, b := range s.data.Bots {
-		if b.AppSecret != "" || b.Meeting.CalendarUserToken != "" {
+		if b.AppSecret != "" || b.Meeting.CalendarUserToken != "" || b.Meeting.CalendarRefreshToken != "" {
+			return true
+		}
+	}
+	for _, r := range s.data.PendingRegistrations {
+		if r.DeviceCode != "" || r.AppSecret != "" {
+			return true
+		}
+	}
+	for _, a := range s.data.PendingCalendarAuths {
+		if a.DeviceCode != "" {
 			return true
 		}
 	}
@@ -166,6 +176,26 @@ func (s *Store) BotSecretError(botID string) string {
 	return s.secretErrs[botID]
 }
 
+// RegistrationSecretError returns the recorded decryption/key error for a bot's pending registration.
+func (s *Store) RegistrationSecretError(botID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.regSecretErrs == nil {
+		return ""
+	}
+	return s.regSecretErrs[botID]
+}
+
+// CalendarAuthSecretError returns the recorded decryption/key error for a bot's pending calendar OAuth.
+func (s *Store) CalendarAuthSecretError(botID string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.calAuthSecretErrs == nil {
+		return ""
+	}
+	return s.calAuthSecretErrs[botID]
+}
+
 // SetKeyRing attaches an AES-256-GCM KeyRing to s, decrypting any sealed credentials on disk
 // and immediately re-sealing any legacy plaintext credentials.
 // If any bot's ciphertext fails to decrypt, that bot is quarantined with an explicit error
@@ -178,6 +208,8 @@ func (s *Store) SetKeyRing(kr *KeyRing) error {
 	defer s.mu.Unlock()
 	s.keyring = kr
 	s.secretErrs = map[string]string{}
+	s.regSecretErrs = map[string]string{}
+	s.calAuthSecretErrs = map[string]string{}
 	dirty := false
 	var errs []error
 	for id, b := range s.data.Bots {
@@ -202,12 +234,66 @@ func (s *Store) SetKeyRing(kr *KeyRing) error {
 		} else if b.Meeting.CalendarUserToken != "" {
 			dirty = true
 		}
+		if IsSealed(b.Meeting.CalendarRefreshToken) {
+			pt, err := kr.Open(b.Meeting.CalendarRefreshToken)
+			if err != nil {
+				botErrs = append(botErrs, "calendar_refresh_token: "+err.Error())
+			} else {
+				b.Meeting.CalendarRefreshToken = pt
+			}
+		} else if b.Meeting.CalendarRefreshToken != "" {
+			dirty = true
+		}
 		if len(botErrs) > 0 {
 			msg := strings.Join(botErrs, "; ")
 			s.secretErrs[id] = msg
 			errs = append(errs, fmt.Errorf("bot %q credentials locked: %s", id, msg))
 		}
 		s.data.Bots[id] = b
+	}
+	for id, r := range s.data.PendingRegistrations {
+		var regErrs []string
+		if IsSealed(r.DeviceCode) {
+			pt, err := kr.Open(r.DeviceCode)
+			if err != nil {
+				regErrs = append(regErrs, "device_code: "+err.Error())
+			} else {
+				r.DeviceCode = pt
+			}
+		} else if r.DeviceCode != "" {
+			dirty = true
+		}
+		if IsSealed(r.AppSecret) {
+			pt, err := kr.Open(r.AppSecret)
+			if err != nil {
+				regErrs = append(regErrs, "app_secret: "+err.Error())
+			} else {
+				r.AppSecret = pt
+			}
+		} else if r.AppSecret != "" {
+			dirty = true
+		}
+		if len(regErrs) > 0 {
+			msg := strings.Join(regErrs, "; ")
+			s.regSecretErrs[id] = msg
+			errs = append(errs, fmt.Errorf("registration %q credentials locked: %s", id, msg))
+		}
+		s.data.PendingRegistrations[id] = r
+	}
+	for id, a := range s.data.PendingCalendarAuths {
+		if IsSealed(a.DeviceCode) {
+			pt, err := kr.Open(a.DeviceCode)
+			if err != nil {
+				msg := "device_code: " + err.Error()
+				s.calAuthSecretErrs[id] = msg
+				errs = append(errs, fmt.Errorf("calendar auth %q credentials locked: %s", id, msg))
+			} else {
+				a.DeviceCode = pt
+			}
+		} else if a.DeviceCode != "" {
+			dirty = true
+		}
+		s.data.PendingCalendarAuths[id] = a
 	}
 	if dirty {
 		if serr := s.saveLocked(); serr != nil {
@@ -217,7 +303,9 @@ func (s *Store) SetKeyRing(kr *KeyRing) error {
 	return errors.Join(errs...)
 }
 
-// marshalSealedStateLocked returns JSON bytes where AppSecret and CalendarUserToken are sealed.
+// marshalSealedStateLocked returns JSON bytes where AppSecret, CalendarUserToken,
+// CalendarRefreshToken, PendingRegistration secrets (DeviceCode and AppSecret), and
+// PendingCalendarAuth.DeviceCode are sealed.
 // Already-sealed ciphertexts pass through unchanged even when s.keyring is nil so unrelated
 // mutations (permits, sessions, rules, deleting another bot) continue to persist cleanly,
 // while any new plaintext secret still fails closed if no KeyRing is loaded.
@@ -245,7 +333,55 @@ func (s *Store) marshalSealedStateLocked() ([]byte, error) {
 			}
 			b.Meeting.CalendarUserToken = sealed
 		}
+		if b.Meeting.CalendarRefreshToken != "" && !IsSealed(b.Meeting.CalendarRefreshToken) {
+			if s.keyring == nil {
+				return nil, errors.New("store: refusing to persist plaintext calendar_refresh_token without bot_secrets_key")
+			}
+			sealed, err := s.keyring.Seal(b.Meeting.CalendarRefreshToken)
+			if err != nil {
+				return nil, err
+			}
+			b.Meeting.CalendarRefreshToken = sealed
+		}
 		copyState.Bots[id] = b
+	}
+	copyState.PendingRegistrations = make(map[string]PendingRegistration, len(s.data.PendingRegistrations))
+	for id, r := range s.data.PendingRegistrations {
+		if r.DeviceCode != "" && !IsSealed(r.DeviceCode) {
+			if s.keyring == nil {
+				return nil, errors.New("store: refusing to persist plaintext registration device_code without bot_secrets_key")
+			}
+			sealed, err := s.keyring.Seal(r.DeviceCode)
+			if err != nil {
+				return nil, err
+			}
+			r.DeviceCode = sealed
+		}
+		if r.AppSecret != "" && !IsSealed(r.AppSecret) {
+			if s.keyring == nil {
+				return nil, errors.New("store: refusing to persist plaintext registration app_secret without bot_secrets_key")
+			}
+			sealed, err := s.keyring.Seal(r.AppSecret)
+			if err != nil {
+				return nil, err
+			}
+			r.AppSecret = sealed
+		}
+		copyState.PendingRegistrations[id] = r
+	}
+	copyState.PendingCalendarAuths = make(map[string]PendingCalendarAuth, len(s.data.PendingCalendarAuths))
+	for id, a := range s.data.PendingCalendarAuths {
+		if a.DeviceCode != "" && !IsSealed(a.DeviceCode) {
+			if s.keyring == nil {
+				return nil, errors.New("store: refusing to persist plaintext calendar auth device_code without bot_secrets_key")
+			}
+			sealed, err := s.keyring.Seal(a.DeviceCode)
+			if err != nil {
+				return nil, err
+			}
+			a.DeviceCode = sealed
+		}
+		copyState.PendingCalendarAuths[id] = a
 	}
 	return json.MarshalIndent(copyState, "", "  ")
 }

@@ -346,9 +346,10 @@ final class TasksStore {
                 viewStore.receive(item, group: group)
             }
         }
-        // As a `todos` push: spaced, and only when the hub's revision moved (`TodoStore.pushed`).
+        // As a `todos` push: spaced, and only when the hub's revision moved (`TodoStore.pushed`). A plan waiting for the
+        // owner's Start reads at once: its tasks' rows are what the owner is about to look at.
         if item.kind == .plan || item.kind == .task || item.kind == .receipt || item.kind == .review || item.kind == .report {
-            todoStore.pushed()
+            todoStore.pushed(now: item.kind == .plan && item.plan?.isPendingStart == true)
         }
         if item.kind == .task, let id = item.ref, todoStore.byID[id] == nil {
             todoStore.ensureTodo(id, writeSeq: item.todoWriteSeq)
@@ -406,9 +407,9 @@ final class TasksStore {
         return (earlierFeeds[conversation] ?? []) + current
     }
 
-    /// The tasks the conversation opened, newest first.
+    /// The tasks belonging to the conversation (by origin, current supervisor, or direction), newest first.
     func tasks(of conversation: String) -> [TodoItem] {
-        todos.values.filter { $0.origin == conversation }
+        todos.values.filter { AssistantEntries.belongsToConversation($0, conversation: conversation, everyTodo: false) }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
     }
 
@@ -418,7 +419,7 @@ final class TasksStore {
         let model = AppModel.shared
         guard let main = model.assistantMain?.sessionID, conversation == main else { return [] }
         let group = model.hub?.group ?? ""
-        let tasks = todos.values.filter { !($0.origin ?? "").isEmpty && $0.doneAt == nil }
+        let tasks = todos.values.filter { !($0.origin ?? "").isEmpty && $0.effectiveDoneAt == nil }
         let keys = Set(tasks.flatMap { t in
             t.activeAgents.map { SessionKey(group: group, machineID: $0.machineID, sessionID: $0.sessionID) }
         })
@@ -431,7 +432,7 @@ final class TasksStore {
     func task(of key: SessionKey) -> TodoItem? {
         guard key.group == (AppModel.shared.hub?.group ?? "") else { return nil }
         return todos.values.first { t in
-            t.origin != nil && t.doneAt == nil && t.activeAgents.contains { $0.machineID == key.machineID && $0.sessionID == key.sessionID }
+            t.origin != nil && t.effectiveDoneAt == nil && t.activeAgents.contains { $0.machineID == key.machineID && $0.sessionID == key.sessionID }
         }
     }
 
@@ -447,12 +448,12 @@ final class TasksStore {
     /// by the hub's view (#21809).
     func supersededInfo(for todo: TodoItem, now: Date = .now) -> TodoSupersededInfo? {
         let view = todoStore.views[todo.id]
-        let target: TodoSupersededTarget? = (todo.failedToStart || view?.isSuperseded == true)
+        let target: TodoSupersededTarget? = (todo.failedToStart(view: view) || todo.isSuperseded(view: view))
             ? TodoTriageLogic.supersededFailedStartTargets(todoStore.todos, now: now, views: todoStore.views)[todo.id]
             : nil
         return TodoTriageLogic.supersededSummary(
             view: view,
-            superseded: target != nil,
+            superseded: todo.isSuperseded(view: view) || target != nil,
             target: target,
             titleOf: { self.todoStore.byID[$0]?.title }
         )
@@ -460,7 +461,7 @@ final class TasksStore {
 
     func state(_ todo: TodoItem) -> TaskState {
         if supersededInfo(for: todo) != nil { return .done }
-        let state = TaskState(todo: todo, sessions: sessions(todo))
+        let state = TaskState(todo: todo, sessions: sessions(todo), view: todoStore.views[todo.id])
         // A hub from before #1077 leaves the todo open when the agent did not start; its plan still says why.
         if state == .notStarted, todo.agents.isEmpty, planError(todo) != nil { return .failed }
         if state == .notStarted, !todo.isDone, !todo.isCancelled, let rolled = activeSubtaskState(for: todo) {
@@ -492,6 +493,31 @@ final class TasksStore {
         return todo.agents.isEmpty ? planError(todo) : nil
     }
 
+    /// Whether an Agent is actively being started for a to-do with no live session yet (mirrors Web's `beingStarted`
+    /// and `AssistantEntries.startInFlight`, while preserving `#40210` follow-up start diagnostics).
+    func isStarting(_ todo: TodoItem) -> Bool {
+        let view = todoStore.views[todo.id]
+        guard todo.effectiveDoneAt(view: view) == nil,
+              !todo.isCancelled,
+              sessions(todo).isEmpty,
+              todo.wait == nil,
+              todo.openAsk == nil,
+              view?.isSuperseded != true,
+              !todo.hasStartFailureDiagnostic,
+              !todo.failedToStart(view: view),
+              startFailure(todo) == nil else {
+            return false
+        }
+        if let view {
+            return view.reason == .starting
+        }
+        if todo.corePhase == "idle" { return false }
+        if let review = todo.reviewState, review != .ongoing && review != .rework {
+            return false
+        }
+        return AssistantEntries.startInFlight(todo, plans: plans)
+    }
+
     private func planError(_ todo: TodoItem) -> String? {
         guard let task = planTask(todo), !task.isCoveredOrSkipped,
               let error = task.error, !error.isEmpty else { return nil }
@@ -505,18 +531,26 @@ final class TasksStore {
         TaskStartRemedy.retryLauncher(planTask(todo), features: features)
     }
 
+    /// Only a genuine initial failure owns a list or handoff headline. The raw diagnostic stays available to detail.
+    private func startFailureHeadline(_ todo: TodoItem) -> String? {
+        if todo.hasFollowUpStartDiagnostic(view: todoStore.views[todo.id]) { return nil }
+        return startFailure(todo)
+    }
+
     func startFailureRow(_ todo: TodoItem) -> String? {
+        guard let failure = startFailureHeadline(todo) else { return nil }
         let task = planTask(todo)
         if let line = TaskStartRemedy.failureLine(code: task?.errorCode, args: task?.errorArgs) { return line }
-        return startFailure(todo).map(StartFailureWords.rowLine)
+        return StartFailureWords.rowLine(failure)
     }
 
     func startFailureCard(_ todo: TodoItem, canOpen: Bool) -> String? {
+        guard let failure = startFailureHeadline(todo) else { return nil }
         let task = planTask(todo)
         if let line = TaskStartRemedy.failureLine(code: task?.errorCode, args: task?.errorArgs) {
             return String(localized: "Didn't start: \(line) [Tasks Store 38bbb7]")
         }
-        return startFailure(todo).map { StartFailureWords.cardLine($0, canOpen: canOpen) }
+        return StartFailureWords.cardLine(failure, canOpen: canOpen)
     }
 
     /// The detail page leads with the coded short line; its raw hub error remains available under Details.

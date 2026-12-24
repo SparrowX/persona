@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/settings/rolefield"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -304,15 +305,21 @@ func (c *Component) RolePolicy(ctx context.Context, handle string) (name string,
 
 // RoleSnapshot enriches the live catalog with known model and effort defaults without probing nodes.
 func (c *Component) RoleSnapshot(ctx context.Context) (*ModelProfile, error) {
+	return c.roleSnapshot(ctx, false)
+}
+
+// RolesShown is RoleSnapshot for a message's context, which only shows the roles: the computers may be a few seconds
+// old. What starts or plans on a role takes RoleSnapshot.
+func (c *Component) RolesShown(ctx context.Context) (*ModelProfile, error) {
+	return c.roleSnapshot(ctx, true)
+}
+
+func (c *Component) roleSnapshot(ctx context.Context, recent bool) (*ModelProfile, error) {
 	profile, err := c.ActiveTiers(ctx)
 	if err != nil || profile == nil {
 		return nil, err
 	}
-	stored := c.StoredLaunchers(ctx)
-	decl := c.ExecDecl(ctx)
-	for id, role := range profile.Tiers {
-		profile.Tiers[id] = c.resolveTierCandidatesDisplay(ctx, "", role, stored, decl)
-	}
+	c.resolveTiersDisplay(ctx, profile.Tiers, recent)
 	return profile, nil
 }
 
@@ -543,9 +550,7 @@ func (c *Component) editRole(ctx context.Context, catalog *liveRoleCatalog, id s
 		if !input.candidatePolicySent {
 			tier.CandidatePolicy = previous.CandidatePolicy
 		}
-		if !input.delegationModeSent {
-			tier.DelegationMode = previous.DelegationMode
-		}
+		rolefield.RestorePairBool(&tier.DelegationMode, previous.DelegationMode, input.delegationModeSent, &tier.BriefingStyle, previous.BriefingStyle, input.briefingStyleSent)
 		if !input.readonlySent {
 			tier.Readonly = previous.Readonly
 		}

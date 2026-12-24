@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -121,17 +123,22 @@ func (s core) handleModel(ctx context.Context, ev botcard.MessageEvent, content 
 	return true
 }
 
+// modelWords is a message's text to look for a model command in.
+func modelWords(msgType string, content botcard.Content) string {
+	if msgType != "post" || len(content.Media) == 0 {
+		return content.Text
+	}
+	// Inline media can touch the preceding command without a space.
+	return strings.NewReplacer("[图片]", " [图片]", "[视频]", " [视频]").Replace(content.Text) // i18n-ignore: botcard media marker
+}
+
 // A matched command with no delivery has already been answered. Otherwise
 // callers can wrap the body for a to-do without resolving the target again.
 func (s core) prepareModel(ctx context.Context, ev botcard.MessageEvent, content botcard.Content, t botTarget, topic *feishuTopic, f FeishuFeatures) (*modelDelivery, bool) {
-	words := content.Text
 	if topic != nil {
-		words = openingCommandWords(ev, content)
+		content.Text = openingCommandWords(ev, content)
 	}
-	if ev.Message.MessageType == "post" && len(content.Media) > 0 {
-		// Inline media can touch the preceding command without a space.
-		words = strings.NewReplacer("[图片]", " [图片]", "[视频]", " [视频]").Replace(words) // i18n-ignore: botcard media marker
-	}
+	words := modelWords(ev.Message.MessageType, content)
 	word, _, ok := parseBotCommand(words)
 	verb := modelWord(word)
 	if !ok || reservedModelWord(verb) {
@@ -207,11 +214,8 @@ func (s core) prepareModel(ctx context.Context, ev botcard.MessageEvent, content
 			}
 		} else {
 			res, err := s.h.SwitchSessionModel(ctx, assistantwire.ChatModelSwitchReq{Target: t, MessageID: assistantwire.ChatMessageID(id), Reset: c.reset, Patch: assistantwire.ChatModelPatch(c.patch)})
-			if err != nil {
-				res = assistantwire.ChatModelSwitchResult{ReasonKey: modelErrorKey(err)}
-			}
-			reply := modelReceipt(l, res)
-			allowed := res.Outcome == assistantwire.ChatSwitched || res.Outcome == assistantwire.ChatSwitching
+			reply := botcard.ModelReceipt(l, res, err)
+			allowed := err == nil && res.Outcome == assistantwire.ChatSwitched || res.Outcome == assistantwire.ChatSwitching
 			if payload && !allowed {
 				reply += "\n" + i18n.T(l, "assistant-feishu_cards.model_unsent")
 			}
@@ -242,48 +246,6 @@ func modelSendFailure(l i18n.Lang, err error, media bool) string {
 	return text
 }
 
-func modelErrorKey(err error) string {
-	var m *i18n.Message
-	if errors.As(err, &m) && strings.HasPrefix(m.Key, "assistant-feishu_cards.model_") {
-		return m.Key
-	}
-	return "assistant-feishu_cards.model_refused"
-}
-
-func modelSpecText(s proto.ExecutionSpec) string {
-	part := func(v string) string {
-		if v == "" {
-			return "–"
-		}
-		return v
-	}
-	return strings.Join([]string{part(s.Runtime), channelSelector(s.Channel), part(s.Model), part(s.Effort)}, " · ")
-}
-
-func modelReceipt(l i18n.Lang, r assistantwire.ChatModelSwitchResult) string {
-	switch r.Outcome {
-	case assistantwire.ChatSwitched:
-		return i18n.T(l, "assistant-feishu_cards.model_applied")
-	case assistantwire.ChatSwitching:
-		return i18n.T(l, "assistant-feishu_cards.model_switching")
-	case assistantwire.ChatQueued:
-		return i18n.T(l, "assistant-feishu_cards.model_queued")
-	}
-	key := r.ReasonKey
-	if !strings.HasPrefix(key, "assistant-feishu_cards.model_") {
-		key = "assistant-feishu_cards.model_refused"
-	}
-	return i18n.T(l, key) + modelAlternatives(r.Alternatives)
-}
-
-func modelAlternatives(alts []proto.ExecutionSpec) string {
-	var out string
-	for _, a := range alts[:min(3, len(alts))] {
-		out += "\n→ " + modelSpecText(a)
-	}
-	return out
-}
-
 func renderModelCatalog(l i18n.Lang, cat assistantwire.ChatModelCatalog) string {
 	state := i18n.T(l, "assistant-feishu_cards.model_fixed")
 	if cat.Default {
@@ -303,14 +265,14 @@ func renderModelCatalog(l i18n.Lang, cat assistantwire.ChatModelCatalog) string 
 		}
 	}
 	var b strings.Builder
-	b.WriteString(i18n.T(l, "assistant-feishu_cards.model_summary", i18n.Args{"state": state, "current": modelSpecText(cat.Current), "efforts": strings.Join(cat.Efforts, " / "), "aliases": cmp.Or(strings.Join(names, " "), "–")}))
+	b.WriteString(i18n.T(l, "assistant-feishu_cards.model_summary", i18n.Args{"state": state, "current": botcard.ModelSpecText(cat.Current), "efforts": strings.Join(cat.Efforts, " / "), "aliases": cmp.Or(strings.Join(names, " "), "–")}))
 	for _, row := range modelRows(cat.Choices) {
 		spec := row.spec
 		spec.Effort = strings.Join(row.efforts, "/")
-		line := "\n• " + modelSpecText(spec)
+		line := "\n• " + botcard.ModelSpecText(spec)
 		if row.blocked {
 			reason := cmp.Or(row.reason, i18n.T(l, "assistant-feishu_cards.model_blocked"))
-			line += " · " + reason + modelAlternatives(row.alts)
+			line += " · " + reason + botcard.ModelAlternatives(row.alts)
 		}
 		if b.Len()+len(line) > 16000 {
 			return b.String() + "\n" + i18n.T(l, "assistant-feishu_cards.model_list_truncated")
@@ -355,7 +317,7 @@ func modelRows(choices []proto.CombinationVerdict) []modelRow {
 			if len(v.Reasons) > 0 && row.reason == "" {
 				row.reason = strings.TrimSpace(v.Reasons[0].Text)
 				if spec.Channel != "" {
-					row.reason = strings.ReplaceAll(row.reason, spec.Channel, channelSelector(spec.Channel))
+					row.reason = strings.ReplaceAll(row.reason, spec.Channel, botcard.ChannelSelector(spec.Channel))
 				}
 			}
 			for _, alt := range v.Alternatives {
@@ -369,4 +331,99 @@ func modelRows(choices []proto.CombinationVerdict) []modelRow {
 		}
 	}
 	return rows
+}
+
+// addRefusalChoices offers other models on a refused turn's card (botcard/refusal.go), only in the owner's private chat
+// with a Persona conversation: a group's topic has other readers, and /model works there.
+func (s core) addRefusalChoices(ctx context.Context, l i18n.Lang, r *channel.Run, end channel.End, cards ...*botcard.Card) {
+	t, original := botTargetOf(r), r.ReplyTo
+	if end != channel.EndError || r.SessionID == "" || r.Ext["chat"] != "" || readRun(r.Ext) || t.Kind != targetPersona {
+		return
+	}
+	if f, ready := s.feishuFeatures(ctx); !ready || !f.Cards || s.botAllowed(l, f, t) != nil {
+		return
+	}
+	if len(r.Folded) > 0 || botcard.PVactRunID(r.ID) {
+		original = "" // several messages, or a card button's reply (it answers the card): no one message to send again
+	}
+	botcard.AddRefusalChoices(ctx, s.h, l, t, original, cards...)
+}
+
+func (s core) refusalAction(ctx context.Context, a *botcard.CardAction) *botcard.CardResponse {
+	l, mid := s.botLang(ctx), a.Context.MessageID
+	if f, _ := s.feishuFeatures(ctx); s.botAllowed(l, f, botTarget{Kind: targetPersona}) != nil {
+		return toast("info", i18n.T(l, "assistant-feishu_cards.card_expired"))
+	}
+	return s.runCardToastAction(ctx, "refusal:"+mid, a.Context.ChatID, mid, 2*time.Minute, false, func(ctx context.Context) (string, string) {
+		return botcard.PressRefusal(i18n.With(ctx, l), refusalChat{s.h, s, l}, l, a)
+	})
+}
+
+// refusalChat is the chat's side of a press (botcard.RefusalChat).
+type refusalChat struct {
+	botcard.RefusalHost
+	s core
+	l i18n.Lang
+}
+
+func (c refusalChat) Claim(id string) (bool, error) { return c.s.claimBotMessage(id, nil) }
+
+func (c refusalChat) Seen(id string) bool {
+	b := c.s.fbot()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c.s.loadBotLocked(context.Background())
+	return slices.Contains(b.st.Seen, id)
+}
+
+func (c refusalChat) Read(ctx context.Context, t botTarget, id string) (it botcard.Item, content botcard.Content, ok bool) {
+	items, err := c.s.botMessages(ctx, id)
+	if err != nil || len(items) == 0 || items[0].Deleted || items[0].Sender.SenderType != "user" || c.s.botRecalled(id) {
+		return it, content, false
+	}
+	it = items[0]
+	content = botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
+	if _, _, slash := parseBotCommand(content.Text); !slash || content.Forward {
+		return it, content, true
+	}
+	cat, err := c.SessionModelCatalog(ctx, assistantwire.ChatModelQuery{Target: t, Lang: string(c.l)})
+	if err != nil {
+		return it, content, false // what the command was can't be told: better not sent than sent with it
+	}
+	return it, content, sentWords(&it, &content, cat)
+}
+
+// sentWords leaves in content what went to the conversation when the owner sent the message: the words after "/model …"
+// or "/new", as feishuMessage takes them. The command is not run again. ok is false when nothing of it can be sent.
+func sentWords(it *botcard.Item, content *botcard.Content, cat assistantwire.ChatModelCatalog) (ok bool) {
+	if c, matched := modelCommandFor(modelWords(it.MsgType, *content), cat); matched {
+		content.Text = c.body
+		return c.problem == "" && !c.query && (c.body != "" || len(content.Media) > 0)
+	}
+	if len(content.Media) > 0 {
+		return true // the bot's other commands are words alone
+	}
+	switch cmd, rest, _ := parseBotCommand(content.Text); cmd {
+	case "/new", "/新对话": // i18n-ignore: command alias typed by the user
+		words, task := newTaskWords(rest)
+		if content.Text = words; task {
+			it.ParentID = "" // an independent task quotes nothing
+		}
+		return words != ""
+	default:
+		if word, doubled := strings.CutPrefix(cmd, "/"); doubled && (botcard.IsCommandName(word) || botCommandTypo(word) != "") {
+			content.Text = strings.TrimPrefix(strings.TrimSpace(content.Text), "/") // "//stop": the text itself, one slash off (botCommand)
+		}
+	}
+	return true
+}
+
+func (c refusalChat) Resend(ctx context.Context, as string, rt resolvedTarget, t botTarget, it botcard.Item, content botcard.Content) string {
+	var ev botcard.MessageEvent
+	ev.Message.MessageID, ev.Message.ParentID, ev.Message.ChatType, ev.Message.MessageType = it.MessageID, it.ParentID, "p2p", it.MsgType
+	if err := c.s.sendResolvedAs(ctx, as, &ev, content, t, nil, rt, nil); err != nil {
+		c.s.logf("bots: send a refused message again: %v", err)
+		return modelSendFailure(c.l, err, len(content.Media) > 0)
+	}
+	return ""
 }

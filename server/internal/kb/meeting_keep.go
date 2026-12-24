@@ -12,16 +12,19 @@ import (
 
 // Re-exported from recordingwire.
 const (
-	PartRoom       = recordingwire.PartRoom
-	PartAsks       = recordingwire.PartAsks
-	PartPrivate    = recordingwire.PartPrivate
-	PartFollowup   = recordingwire.PartFollowup
-	PartPhotos     = recordingwire.PartPhotos
-	PartArtifacts  = recordingwire.PartArtifacts
-	PartLines      = recordingwire.PartLines
-	PartTopics     = recordingwire.PartTopics
-	PartHighlights = recordingwire.PartHighlights
-	PartSpeakers   = recordingwire.PartSpeakers
+	PartRoom         = recordingwire.PartRoom
+	PartAsks         = recordingwire.PartAsks
+	PartPrivate      = recordingwire.PartPrivate
+	PartFollowup     = recordingwire.PartFollowup
+	PartPhotos       = recordingwire.PartPhotos
+	PartArtifacts    = recordingwire.PartArtifacts
+	PartLines        = recordingwire.PartLines
+	PartTopics       = recordingwire.PartTopics
+	PartHighlights   = recordingwire.PartHighlights
+	PartSpeakers     = recordingwire.PartSpeakers
+	PartExplainer    = recordingwire.PartExplainer
+	PartExplanations = recordingwire.PartExplanations
+	PartPrivateAsks  = recordingwire.PartPrivateAsks
 )
 
 // MeetingRoomLean is declared in recordingwire (docs/plans/plan-kb-recording-port.md).

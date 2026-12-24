@@ -28,7 +28,7 @@ import { BASE } from "../../../lib/base";
 import { openSignedSocket } from "../../../lib/url-sign";
 import { setDesktopRecording } from "../../../lib/desktop-live";
 import { holdReload } from "../../../lib/new-version";
-import { browserKeptSound, finalRefusal, finishKept, RATE, sendKept, uploadBody, type FinishOutcome, type KeptMeeting, type KeptSound } from "./kept-sound";
+import { browserKeptSound, finalRefusal, finishKept, RATE, sendKept, uploadBody, type FinishOutcome, type KeptMeeting, type KeptSound, type MeetingExplainerStart } from "./kept-sound";
 import { MEETINGS_CHANNEL, meetingLockName } from "./meeting-parts";
 import { openMeetingAudio, type MeetingAudio, type MeetingSource } from "./recorder-audio";
 import {
@@ -37,6 +37,7 @@ import {
 } from "./device-recorder";
 
 export type { MeetingSource } from "./recorder-audio";
+export type { MeetingExplainerStart } from "./kept-sound";
 export { desktopMeetingTranscriptionSupported, type MeetingTranscriptionMode } from "./device-recorder";
 
 export type RecorderPhase = "starting" | "recording" | "paused" | "ending" | "ended" | "failed";
@@ -261,9 +262,9 @@ function snapshot(ended = false): KeptMeeting {
   return { id: r.id, title: r.title, source: r.source, startedAt: started, seconds: r.seconds, bookmarks: r.bookmarks, language, ended, savedAt: deps.now() };
 }
 
-function body(complete: boolean, from?: KeptMeeting): Record<string, unknown> {
+function body(complete: boolean, from?: KeptMeeting, explainer?: MeetingExplainerStart): Record<string, unknown> {
   revision = Math.max(revision + 1, deps.now());
-  return uploadBody(from ?? snapshot(), revision, complete, deps.now());
+  return uploadBody(from ?? snapshot(), revision, complete, deps.now(), explainer);
 }
 
 function audioErrorCode(e: unknown, fallback: "no_audio" | "audio_capture"): string {
@@ -494,7 +495,12 @@ function withCaption(lines: Caption[], c: Caption): Caption[] {
 
 /** Starts a meeting from `source`, named `title` ("" for the hub's own name), transcribed on the hub (default) or on
  *  this Mac (`mode === "device"`). Call it inside the click: the share is asked for before anything is awaited. */
-export async function startRecording(source: MeetingSource, title: string, mode: MeetingTranscriptionMode = "hub"): Promise<void> {
+export async function startRecording(
+  source: MeetingSource,
+  title: string,
+  mode: MeetingTranscriptionMode = "hub",
+  opts?: { explainer?: MeetingExplainerStart },
+): Promise<void> {
   if (current && (current.phase === "recording" || current.phase === "paused" || current.phase === "starting" || current.phase === "ending")) return;
   const gen = ++recordingGen;
   closeSocket();
@@ -527,7 +533,7 @@ export async function startRecording(source: MeetingSource, title: string, mode:
       },
     );
     deviceController = controller;
-    await controller.start(title);
+    await controller.start(title, opts?.explainer);
     return;
   }
   let opening: Promise<MeetingAudio>;
@@ -596,7 +602,7 @@ export async function startRecording(source: MeetingSource, title: string, mode:
     return;
   }
   try {
-    const res = await deps.upload(id, body(false));
+    const res = await deps.upload(id, body(false, undefined, opts?.explainer));
     if (res.transcription !== "hub") throw new Error(res.transcription_problem || "not_hub");
   } catch (e) {
     opened.close();

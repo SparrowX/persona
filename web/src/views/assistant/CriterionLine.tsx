@@ -2,7 +2,8 @@
 // to the line and its state; a click shows the whole of it with its evidence. Shared by the side panel's checklist and
 // the Tasks page, in the order the Agent reports them by.
 import { useId, useState } from "react";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
+import type { StoryConfidence } from "../../lib/task-story";
 import type { CheckMark } from "../../lib/supervision";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -18,7 +19,7 @@ const MARK: Record<CheckMark | "dropped", { icon: "check" | "x" | "clock" | "min
 };
 
 /** The line itself: the whole of the criterion once open. */
-export function CriterionHead({ text, mark, state, open, toggleExpanded, bodyId }: {
+export function CriterionHead({ text, mark, state, open, toggleExpanded, bodyId, confidence }: {
   text: string;
   mark: CheckMark | "dropped";
   /** The mark in the surface's own words. */
@@ -26,11 +27,14 @@ export function CriterionHead({ text, mark, state, open, toggleExpanded, bodyId 
   open: boolean;
   toggleExpanded: () => void;
   bodyId: string;
+  confidence?: StoryConfidence;
 }) {
-  const m = MARK[mark];
+  const m = mark === "met" && confidence === "reported" ? { icon: "info" as const, className: "text-orange" }
+    : mark === "met" && confidence === "unknown" ? { icon: "clock" as const, className: "text-ink-3" }
+      : MARK[mark];
   return (
     // shows the whole criterion with its evidence, or folds it to one line
-    <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={toggleExpanded}
+    <button type="button" aria-expanded={open} aria-controls={bodyId} data-story-confidence={confidence} onClick={toggleExpanded}
       className="criterion-head flex min-h-8 w-full min-w-0 items-start gap-2 rounded-control py-1.5 text-left text-meta hover:bg-hover pointer-coarse:min-h-11">
       <span aria-hidden className={cx("flex h-5 shrink-0 items-center", m.className)}><Icon name={m.icon} size={14} stroke={2.2} /></span>
       <span className={cx("min-w-0 flex-1 leading-5", mark === "met" || mark === "dropped" ? "text-ink-2" : "text-ink", open ? "[overflow-wrap:anywhere]" : "truncate")}>{text}</span>
@@ -45,13 +49,21 @@ export function CriterionHead({ text, mark, state, open, toggleExpanded, bodyId 
 /** The box its evidence opens in. */
 export const CRITERION_BODY = "mb-1.5 ml-6 rounded-control bg-inset px-3 py-2 text-meta text-ink-2 select-text [overflow-wrap:anywhere]";
 
-export function CriterionLine({ text, mark, state, evidence }: { text: string; mark: CheckMark | "dropped"; state: string; evidence?: string }) {
+export function CriterionLine({ text, mark, state, evidence, confidence, byline, bylineAt }: { text: string; mark: CheckMark | "dropped"; state: string; evidence?: string; confidence?: StoryConfidence; byline?: string; bylineAt?: string }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
+  const shownState = mark === "met" && confidence === "reported" ? t("task-story.criterion_reported_met")
+    : mark === "met" && confidence === "unknown" ? t("task-story.criterion_met_unknown")
+      : mark === "met" && confidence === "verified" ? t("task-story.criterion_verified_short") : state;
   return (
-    <li className="min-w-0" data-mark={mark}>
-      <CriterionHead text={text} mark={mark} state={state} open={open} toggleExpanded={() => setOpen(!open)} bodyId={bodyId} />
-      <div id={bodyId} hidden={!open} className={CRITERION_BODY}>{open && (evidence || t("task-glance.no_evidence"))}</div>
+    <li className="min-w-0" data-task-story-criterion data-mark={mark} data-story-confidence={confidence}>
+      <CriterionHead text={text} mark={mark} state={shownState} open={open} toggleExpanded={() => setOpen(!open)} bodyId={bodyId} confidence={confidence} />
+      <div id={bodyId} hidden={!open} className={CRITERION_BODY}>{open && <>
+        <div>{evidence || t("task-glance.no_evidence")}</div>
+        {(byline || bylineAt) && <p data-task-story-criterion-source className="mt-1 text-submeta text-ink-3">
+          {byline}{byline && bylineAt && " · "}{bylineAt && <time dateTime={bylineAt}>{formatDate(bylineAt, { dateStyle: "medium", timeStyle: "short" })}</time>}
+        </p>}
+      </>}</div>
     </li>
   );
 }

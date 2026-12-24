@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/extensions/recording/kbport"
@@ -73,6 +74,20 @@ func (s *Service) UpdateLive(ctx context.Context, id string, fn func(*Live) (boo
 		}
 		if next.Highlights != nil {
 			next.Highlights = append([]LiveHighlight(nil), l.Highlights...)
+		}
+		if l.Explainer != nil {
+			cfg := *l.Explainer
+			if cfg.Enabled != nil {
+				b := *cfg.Enabled
+				cfg.Enabled = &b
+			}
+			next.Explainer = &cfg
+		}
+		if next.Explanations != nil {
+			next.Explanations = append([]LiveExplanation(nil), l.Explanations...)
+		}
+		if next.PrivateAsks != nil {
+			next.PrivateAsks = append([]PrivateAsk(nil), l.PrivateAsks...)
 		}
 		changed, err := fn(&next)
 		if err != nil {
@@ -184,5 +199,135 @@ func (s *Service) ReplaceAsk(ctx context.Context, id string, ask LiveAsk) (Live,
 		out = append(out, ask)
 		l.Asks = out
 		return true, nil
+	})
+}
+
+// SetExplainerConfig updates per-meeting real-time auto-explainer overrides under CAS.
+func (s *Service) SetExplainerConfig(ctx context.Context, id string, enabled *bool, contextVal *string, now time.Time) (Live, bool, error) {
+	changed := false
+	live, err := s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		var cur ExplainerConfig
+		if l.Explainer != nil {
+			cur = *l.Explainer
+		}
+		beforeRaw, _ := json.Marshal(cur)
+		if enabled != nil {
+			b := *enabled
+			cur.Enabled = &b
+		}
+		if contextVal != nil {
+			cur.Context = *contextVal
+			cur.ContextSet = true
+		}
+		afterRaw, _ := json.Marshal(cur)
+		if string(beforeRaw) == string(afterRaw) && l.Explainer != nil {
+			return false, nil
+		}
+		cur.UpdatedAt = now.UTC().Truncate(time.Second)
+		l.Explainer = &cur
+		l.ExplainerRev++
+		changed = true
+		return true, nil
+	})
+	return live, changed, err
+}
+
+// AppendExplanations deduplicates items against stored explanations by NormKey,
+// advances ExplanationsCursor, and bumps ExplanationsRev when new items are added.
+func (s *Service) AppendExplanations(ctx context.Context, id string, cursor int, items []LiveExplanation, now time.Time, maxItems int) (Live, int, error) {
+	if maxItems <= 0 {
+		maxItems = 100
+	}
+	added := 0
+	live, err := s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		changed := false
+		if cursor > l.ExplanationsCursor {
+			l.ExplanationsCursor = cursor
+			changed = true
+		}
+		if len(items) == 0 {
+			return changed, nil
+		}
+		seen := make(map[string]bool, len(l.Explanations))
+		for _, ex := range l.Explanations {
+			key := strings.ToLower(strings.TrimSpace(ex.NormKey))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(ex.Term))
+			}
+			if key != "" {
+				seen[key] = true
+			}
+		}
+		for _, item := range items {
+			if len(l.Explanations) >= maxItems {
+				break
+			}
+			key := strings.ToLower(strings.TrimSpace(item.NormKey))
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(item.Term))
+			}
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			l.Explanations = append(l.Explanations, item)
+			added++
+		}
+		if added > 0 {
+			l.ExplanationsRev++
+			l.ExplanationsAt = now.UTC().Truncate(time.Second)
+			changed = true
+		}
+		return changed, nil
+	})
+	return live, added, err
+}
+
+// ReplacePrivateAsk appends a private ask (or replaces a failed one with the same id)
+// under CAS and bumps PrivateAsksRev.
+func (s *Service) ReplacePrivateAsk(ctx context.Context, id string, ask PrivateAsk, maxItems int) (Live, error) {
+	if maxItems <= 0 {
+		maxItems = 200
+	}
+	return s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		out := make([]PrivateAsk, 0, len(l.PrivateAsks)+1)
+		for _, existing := range l.PrivateAsks {
+			if strings.EqualFold(existing.ID, ask.ID) {
+				continue
+			}
+			out = append(out, existing)
+		}
+		if len(out) >= maxItems {
+			return false, fmt.Errorf("%w: private asks full", ErrInvalidRequest)
+		}
+		l.PrivateAsksRev++
+		out = append(out, ask)
+		l.PrivateAsks = out
+		return true, nil
+	})
+}
+
+// UpdatePrivateAsk updates a pending private ask by id under CAS and bumps PrivateAsksRev.
+func (s *Service) UpdatePrivateAsk(ctx context.Context, id, askID string, fn func(*PrivateAsk) error) (Live, error) {
+	return s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		for i := range l.PrivateAsks {
+			if !strings.EqualFold(l.PrivateAsks[i].ID, askID) {
+				continue
+			}
+			if l.PrivateAsks[i].State != "pending" {
+				return false, ErrLiveStale
+			}
+			before, _ := json.Marshal(l.PrivateAsks[i])
+			if err := fn(&l.PrivateAsks[i]); err != nil {
+				return false, err
+			}
+			after, _ := json.Marshal(l.PrivateAsks[i])
+			if string(before) == string(after) {
+				return false, nil
+			}
+			l.PrivateAsksRev++
+			return true, nil
+		}
+		return false, ErrLiveStale
 	})
 }

@@ -1,16 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { taskID, taskManagerID } from "../features/tasks/types";
 import { answeredLookup } from "./answered-lookup";
+import { decisionLaterKey } from "./assistant-entries";
 import {
   computeConversationSubtaskStatuses,
   createDirectionAgentWaitObserver,
   mergeLeaderCountsWithSubtasks,
   stabilizeSubtaskStatuses,
 } from "./conversation-subtask-status";
-import { normalizeTree, type DirectionTree } from "./direction-tree";
+import {
+  directionTreeReadState,
+  normalizeTree,
+  readDirectionTreeOnce,
+  refreshDirectionTree,
+  resetDirectionTree,
+  type DirectionTree,
+} from "./direction-tree";
 import type { TaskPlan } from "./feed";
 import { conversationID } from "./ids-wire";
+import { writeSidebarConversationTreeEnabled } from "./sidebar-conversation-tree";
+import * as storeMod from "./store";
 import { taskSessionLookup, type AnsweredCard } from "./store";
+import { startConversationWaitObserver } from "../views/use-conversation-subtask-status";
 import { taskDetailToTodoRow, taskSummaryToTodo } from "./todo-domain-wire";
 import { makeSessionLookup, withInteractionLookup, type Todo } from "./todos";
 import type { Interaction, Session } from "./types";
@@ -328,8 +339,10 @@ describe("computeConversationSubtaskStatuses", () => {
     expect(computeConversationSubtaskStatuses({ ...input, directionTree: { directions: [{ ...node, tasks: [] }] } })
       .get("original")?.needsYou).toBe(count);
     const incomplete = { ...idle, child_summary: { total: 2, open: 2, done: 0, working: 0, needs_you: 2 } };
-    const partial = computeConversationSubtaskStatuses({ ...input, todos: [incomplete, moved], directionTree: { directions: [node] } });
-    expect(mergeLeaderCountsWithSubtasks(base, partial).get("original")?.needs_you).toBe(count);
+    for (const parentTodo of [incomplete, { ...incomplete, supervision: { supervisor: "original" } }]) {
+      const partial = computeConversationSubtaskStatuses({ ...input, todos: [parentTodo, moved], directionTree: { directions: [node] } });
+      expect(mergeLeaderCountsWithSubtasks(base, partial).get("original")?.needs_you).toBe(count);
+    }
     const unknown = computeConversationSubtaskStatuses({ ...input, todos: [{ ...idle, idle: undefined }, moved], directionTree: { directions: [node] } });
     expect(mergeLeaderCountsWithSubtasks(base, unknown).get("original")?.needs_you).toBe(count);
     const refreshed = { ...node, counts: { ...node.counts, needs_you: 0 }, tasks: [] };
@@ -393,6 +406,116 @@ describe("computeConversationSubtaskStatuses", () => {
       expect(results.map((row) => row?.needs_you)).toEqual([count, count, anonymous, anonymous, anonymous, count]);
       expect([results[2]?.running, results[3]?.running]).toEqual([true, true]);
     }
+  });
+
+  it.each([0, 1])("settles a remotely answered card when the worker resumes before interaction_resolved (%i anonymous)", (anonymous) => {
+    const count = 1 + anonymous;
+    const { idle, briefing, moved, owner, tree } = recordedAgent(count);
+    const directionTree = tree("needs_you");
+    const base = new Map([["original", { needs_you: count, running: false }]]);
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const next: Interaction = { ...question, id: "next", created_at: "2026-12-22T10:01:00Z" };
+    const nextTurn: Interaction = { ...next, created_at: "2026-12-22T10:02:00Z" };
+    for (const todos of [[idle], [idle, briefing], [idle, moved]]) {
+      const sequence = (steps: Array<[Session, Interaction[]]>) => {
+        const observe = createDirectionAgentWaitObserver();
+        return steps.map(([live, interactions]) => {
+          const raw = withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+          const lookup = answeredLookup(raw, interactions, {});
+          const settledTreeAgents = observe(directionTree, raw, {});
+          const statuses = computeConversationSubtaskStatuses({ todos, knownConversationIds: homes, directionTree, interactions, lookup, settledTreeAgents, manager: "assistant" });
+          return mergeLeaderCountsWithSubtasks(base, statuses).get("original");
+        });
+      };
+      // The worker resumes while the old card is still pending, then the same card is withdrawn.
+      const settled = sequence([[waiting, [question]], [working, [question]], [working, []]]);
+      expect(settled.map((row) => row?.needs_you)).toEqual([count, count, anonymous]);
+      expect(settled[2]?.running).toBe(true);
+      // A new card arriving before or after the old one is withdrawn stays visible.
+      const renewed = sequence([[waiting, [question]], [working, [question]], [working, [question, next]], [working, [next]]]);
+      expect(renewed.map((row) => row?.needs_you)).toEqual([count, count, count, count]);
+      const replaced = sequence([[waiting, [question]], [working, [question]], [working, [next]], [working, [nextTurn]]]);
+      expect(replaced.map((row) => row?.needs_you)).toEqual([count, count, count, count]);
+      const afterWithdrawal = sequence([[waiting, [question]], [working, [question]], [working, []], [working, [next]], [working, [nextTurn]]]);
+      expect(afterWithdrawal.map((row) => row?.needs_you)).toEqual([count, count, anonymous, count, count]);
+    }
+  });
+
+  it("keeps a new occurrence of the same card id visible after the old stop evidence", () => {
+    const { idle, owner, tree } = recordedAgent(1);
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const old: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const replacement: Interaction = { ...old, created_at: "2026-12-22T10:01:00Z" };
+    const observe = createDirectionAgentWaitObserver();
+    const status = (live: Session, interactions: Interaction[]) => {
+      const raw = withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+      const lookup = answeredLookup(raw, interactions, {});
+      const settledTreeAgents = observe(directionTree, raw, {});
+      const statuses = computeConversationSubtaskStatuses({ todos: [idle], knownConversationIds: homes, directionTree, interactions, lookup, settledTreeAgents, manager: "assistant" });
+      return statuses.get("original")?.needsYou ?? 0;
+    };
+    expect([status(waiting, [old]), status(working, [old]), status(working, [replacement])]).toEqual([1, 1, 1]);
+  });
+
+  it("invalidates held stop evidence when working continuity is uncertain", () => {
+    const { owner, tree } = recordedAgent(1);
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const raw = (live: Session | undefined, interactions: Interaction[]) =>
+      withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: live ? [live] : [], taskRows: {} }), interactions);
+    const prepared = () => {
+      const observe = createDirectionAgentWaitObserver();
+      expect(observe(directionTree, raw(waiting, [question])).size).toBe(0);
+      expect(observe(directionTree, raw(working, [question])).size).toBe(0);
+      return observe;
+    };
+    const interruptions: Array<[string, (observe: ReturnType<typeof createDirectionAgentWaitObserver>) => void]> = [
+      ["unknown", (observe) => expect.soft(observe(directionTree, raw({ ...working, state: "unknown" }, [question])).size).toBe(0)],
+      ["idle", (observe) => expect.soft(observe(directionTree, raw({ ...working, state: "idle", status: "idle" }, [question])).size).toBe(0)],
+      ["missing session", (observe) => expect.soft(observe(directionTree, raw(undefined, [question])).size).toBe(0)],
+      ["missing card list", (observe) => expect.soft(observe(directionTree, makeSessionLookup([working], undefined)).size).toBe(0)],
+      ["disconnect", (observe) => expect.soft(observe(directionTree, raw(working, [question]), {}, false).size).toBe(0)],
+      ["failed tree read", (observe) => expect.soft(observe(null, raw(working, [question])).size).toBe(0)],
+      ["empty tree snapshot", (observe) => expect.soft(observe({ directions: [], conversations: [] }, raw(working, [question])).size).toBe(0)],
+    ];
+    for (const [name, interrupt] of interruptions) {
+      const observe = prepared();
+      interrupt(observe);
+      expect.soft(observe(directionTree, raw(working, [])).size, name).toBe(0);
+    }
+    const settled = createDirectionAgentWaitObserver();
+    expect(settled(directionTree, raw(waiting, [question])).size).toBe(0);
+    expect(settled(directionTree, raw(working, [question])).size).toBe(0);
+    expect(settled(directionTree, raw(working, [])).size).toBe(1);
+    expect.soft(settled(directionTree, raw({ ...working, state: "unknown" }, [])).size, "resumed settlement cleared on unknown").toBe(0);
+    expect.soft(settled(directionTree, raw(working, [])).size, "unknown settlement does not return").toBe(0);
+  });
+
+  it("keeps an ordinary same-conversation sub-decision when its idle parent does not carry it", () => {
+    const { idle, briefing, owner, tree } = recordedAgent(1);
+    const ordinary: Todo = { ...briefing, quiet: false, ask: briefing.ask ? { ...briefing.ask, for_briefing: false } : undefined };
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const observe = createDirectionAgentWaitObserver();
+    const status = (live: Session, interactions: Interaction[]) => {
+      const raw = withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+      const lookup = answeredLookup(raw, interactions, {});
+      const settledTreeAgents = observe(directionTree, raw, {});
+      return computeConversationSubtaskStatuses({ todos: [idle, ordinary], knownConversationIds: homes, directionTree, interactions, lookup, settledTreeAgents, manager: "assistant" }).get("original");
+    };
+    expect(status(waiting, [question])?.needsYou).toBe(1);
+    expect(status(working, [question])?.needsYou).toBe(1);
+    const row = status(working, []);
+    expect(row?.needsYou).toBe(1);
+    expect(row?.activeCount).toBe(1);
   });
 
   it.each([0, 1])("keeps a new question folded under the current supervisor out of the former home (%i anonymous)", (anonymous) => {
@@ -521,6 +644,710 @@ describe("computeConversationSubtaskStatuses", () => {
     const merged = mergeLeaderCountsWithSubtasks(new Map(), res);
     expect(merged.get("dir-a")).toEqual({ running: true, needs_you: 0 });
     expect(merged.get("dir-b")).toEqual({ running: false, needs_you: 1 });
+  });
+
+  it("folds a multi-level carried delivery approval into its highest visible carrier root", () => {
+    const middle: Todo = makeTodo({
+      id: "middle", title: "Prepare notes", origin: "original", part_of: parent.id,
+      phase: "idle", idle: { reason: "not_started" },
+    });
+    const approval: Todo = makeTodo({
+      id: "approval", title: "Approve release", origin: "original", part_of: middle.id, phase: "pending_review",
+      quiet: true, supervision: { supervisor: "original", state: "user_check" },
+      delivery: { state: "pr", unblock: "user" },
+    });
+    const status = computeConversationSubtaskStatuses({
+      todos: [parent, middle, approval], conversationNodes: [parentTree], knownConversationIds: homes,
+    }).get("original");
+    expect(status).toMatchObject({ needsYou: 1, running: 0, starting: 0, items: [{ key: "task:parent", phase: "needs_you" }] });
+  });
+
+  it("prunes historical workers, stale evidence, and withdrawn card DTOs after cards resolve", () => {
+    const count = 2000;
+    const workers: Session[] = Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${i}`, state: "needs_you", status: "blocked" }));
+    const cards: Interaction[] = workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${i}`, kind: "question", created_at: AT,
+    }));
+    let sessionQueries = 0;
+    let cardQueries = 0;
+    const lookupFor = (sessions: readonly Session[], interactions: readonly Interaction[]) => {
+      const base = makeSessionLookup([...sessions], interactions);
+      const lookup = ((mid: string, sid: string) => {
+        sessionQueries++;
+        return base(mid, sid);
+      }) as ReturnType<typeof makeSessionLookup>;
+      lookup.pendingCards = (mid: string, sid: string) => {
+        cardQueries++;
+        return base.pendingCards?.(mid, sid);
+      };
+      return lookup;
+    };
+    const observe = createDirectionAgentWaitObserver();
+    observe(undefined, lookupFor(workers, cards), {}, true, cards);
+    const working = workers.map((s) => ({ ...s, state: "working" as const, status: "working", pending_interactions: 0 }));
+    observe(undefined, lookupFor(working, cards), {});
+    observe(undefined, lookupFor(working, []), {});
+    // Clear the sessions and the tree while workers were withdrawn; the update prunes them, so the next one queries none.
+    const emptyNode = normalizeTree({ directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] });
+    observe(emptyNode, lookupFor([], []), {});
+    sessionQueries = 0;
+    cardQueries = 0;
+    observe(emptyNode, lookupFor([], []), {});
+    expect({ sessionQueries, cardQueries }).toEqual({ sessionQueries: 0, cardQueries: 0 });
+  });
+
+  it.each([0, 1])("does not re-add a stale named tree row after Core settled the task (%i anonymous)", (anonymous) => {
+    const root = { id: taskID("draft"), title: "Draft", manager: taskManagerID("assistant"),
+      effective_direction_id: conversationID("notes"), updated_at: AT, created_at: AT };
+    const owner = { machine_id: "studio", session_id: "writer" };
+    const detail = (patch: Record<string, unknown>) => taskDetailToTodoRow({ ...root, ...patch } as never)!;
+    const deferredTodo = detail({ phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: "notes", state: "needs_user" }, ask: { outcome: "decide", verdict: "Friday?", asked_at: AT, for_briefing: false } });
+    const cases: Array<{ name: string; todo: Todo; deferred?: Record<string, unknown>; active?: boolean }> = [
+      { name: "done", todo: taskSummaryToTodo({ ...root, phase: "done" } as never) },
+      { name: "waiting dependency", todo: taskSummaryToTodo({ ...root, phase: "waiting", wait: { kind: "dependency" } } as never) },
+      { name: "working", todo: taskSummaryToTodo({ ...root, phase: "working" } as never), active: true },
+      { name: "ordinary acceptance", todo: detail({ phase: "pending_review", supervision: { supervisor: "notes", state: "user_check" } }) },
+      { name: "local defer", todo: deferredTodo, deferred: { [decisionLaterKey(deferredTodo)]: true } },
+    ];
+    for (const c of cases) {
+      const tree = normalizeTree({
+        directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 + anonymous, ...(c.active ? { working: 1 } : {}) },
+          tasks: [{ id: root.id, title: root.title, state: "needs_you",
+            agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }],
+      });
+      const status = computeConversationSubtaskStatuses({
+        todos: [c.todo], directionTree: tree, knownConversationIds: new Set(["notes"]), mainId: "main", deferred: c.deferred ?? {},
+      }).get("notes");
+      expect.soft(status?.needsYou ?? 0, c.name).toBe(anonymous);
+      if (c.active) expect(status?.running ?? 0, `${c.name} running`).toBe(1);
+      else expect.soft(status?.activeCount ?? 0, `${c.name} active`).toBe(anonymous);
+    }
+  });
+
+  it("keeps slash-colliding worker tuples distinct when only one session answers", () => {
+    const aOwner = { machine_id: "studio/eu", session_id: "writer" };
+    const bOwner = { machine_id: "studio", session_id: "eu/writer" };
+    const a = makeSession({ ...aOwner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const b = makeSession({ ...bOwner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const cardA: Interaction = { ...aOwner, manager: "assistant", id: "a", kind: "question", created_at: AT };
+    const cardB: Interaction = { ...bOwner, manager: "assistant", id: "b", kind: "question", created_at: "2026-12-22T10:00:30Z" };
+    const tree = normalizeTree({
+      directions: [{ id: "notes", name: "Notes", counts: { needs_you: 2 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+        agents: [{ ...aOwner, title: "A", state: "needs_you" }, { ...bOwner, title: "B", state: "needs_you" }] }] }],
+    });
+    const [agentA, agentB] = tree.directions[0].tasks![0].agents!;
+    const base = makeSessionLookup([a, b], [cardA, cardB]);
+    expect(base.pendingCards!(aOwner.machine_id, aOwner.session_id)).toEqual([cardA]);
+    expect(base.pendingCards!(bOwner.machine_id, bOwner.session_id)).toEqual([cardB]);
+
+    const remote = createDirectionAgentWaitObserver();
+    expect(remote(tree, base).size).toBe(0);
+    const afterRemote = remote(tree, makeSessionLookup([{ ...a, state: "working", status: "working" }, b], [cardB]));
+    expect([...afterRemote]).toEqual([agentA]);
+    expect(afterRemote.has(agentB)).toBe(false);
+
+    const local = createDirectionAgentWaitObserver();
+    expect(local(tree, base, {}, true, [cardA, cardB]).size).toBe(0);
+    const answered = { a: { ix: cardA, resolution: { answers: { question: "Preview" } }, at: Date.parse(AT) } };
+    const afterLocal = local(tree, makeSessionLookup([a, b], [cardB]), answered);
+    expect([...afterLocal]).toEqual([agentA]);
+    expect(afterLocal.has(agentB)).toBe(false);
+    const localLookup = answeredLookup(makeSessionLookup([a, b], [cardB]), [cardB], answered);
+    expect(localLookup(aOwner.machine_id, aOwner.session_id)?.state).toBe("working");
+    expect(localLookup(bOwner.machine_id, bOwner.session_id)?.state).toBe("needs_you");
+  });
+
+  it.each(["unknown", "missing"] as const)("truncates a reverse card withdrawal interrupted by %s", (interruption) => {
+    const { owner, tree } = recordedAgent(1);
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const observe = createDirectionAgentWaitObserver();
+    const raw = (live: Session | undefined, interactions: Interaction[]) =>
+      withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: live ? [live] : [], taskRows: {} }), interactions);
+    expect(observe(directionTree, raw(waiting, [question])).size).toBe(0);
+    expect(observe(directionTree, raw(waiting, [])).size).toBe(0);
+    if (interruption === "unknown") {
+      expect(observe(directionTree, raw({ ...waiting, state: "unknown" }, [])).size).toBe(0);
+    } else {
+      expect(observe(directionTree, raw(undefined, [])).size).toBe(0);
+    }
+    expect(observe(directionTree, raw(working, [])).size).toBe(0);
+    expect(observe(directionTree, raw(working, [])).size).toBe(0);
+  });
+
+  it("re-observes workers and cards after a valid empty direction snapshot", () => {
+    const { owner } = recordedAgent(1);
+    const empty: DirectionTree = { directions: [], conversations: [] };
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const waitingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }] });
+    const observe = createDirectionAgentWaitObserver();
+    const raw = (live: Session, interactions: Interaction[]) =>
+      withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+    expect(observe(empty, raw(waiting, [question]), {}, true, [question]).size).toBe(0);
+    expect(observe(empty, raw(working, [question]), {}, true, [question]).size).toBe(0);
+    expect(observe(empty, raw(working, []), {}, true, []).size).toBe(0);
+    expect(observe(waitingTree, raw(working, [])).size).toBe(1);
+  });
+
+  const countingLookups = () => {
+    let sessionQueries = 0;
+    let cardQueries = 0;
+    const lookupFor = (sessions: readonly Session[], interactions: readonly Interaction[]) => {
+      const base = makeSessionLookup([...sessions], interactions);
+      const lookup = ((mid: string, sid: string) => {
+        sessionQueries++;
+        return base(mid, sid);
+      }) as ReturnType<typeof makeSessionLookup>;
+      lookup.pendingCards = (mid: string, sid: string) => {
+        cardQueries++;
+        return base.pendingCards?.(mid, sid);
+      };
+      return lookup;
+    };
+    return { lookupFor, reset: () => { sessionQueries = 0; cardQueries = 0; }, counts: () => ({ sessionQueries, cardQueries }) };
+  };
+
+  it("prunes withdrawn workers while their online idle sessions remain", () => {
+    const count = 2000;
+    const workers: Session[] = Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${i}`, state: "idle", status: "idle" }));
+    const cards: Interaction[] = workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${i}`, kind: "question", created_at: AT,
+    }));
+    const queries = countingLookups();
+    const observe = createDirectionAgentWaitObserver();
+    observe(undefined, queries.lookupFor(workers, cards), {}, true, cards);
+    observe(undefined, queries.lookupFor(workers, []), {}, true, []);
+    const cleared = normalizeTree({ directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] });
+    observe(cleared, queries.lookupFor(workers, []), {}, true, []);
+    queries.reset();
+    observe(cleared, queries.lookupFor(workers, []), {}, true, []);
+    expect(queries.counts()).toEqual({ sessionQueries: 0, cardQueries: 0 });
+  });
+
+  it("keeps in-flight old-tree evidence until that tree lands, then clears records", async () => {
+    const count = 2000;
+    const workers: Session[] = Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${i}`, state: "needs_you", status: "blocked" }));
+    const working = workers.map((s) => ({ ...s, state: "working" as const, status: "working" }));
+    const cards: Interaction[] = workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${i}`, kind: "question", created_at: AT,
+    }));
+    let release!: () => void;
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      calls++;
+      if (calls === 1) return Response.json({ directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] });
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(Response.json({ directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] }));
+      });
+    }));
+    try {
+      resetDirectionTree();
+      await refreshDirectionTree({ force: true });
+      const held = refreshDirectionTree({ force: true });
+      const queries = countingLookups();
+      const observe = createDirectionAgentWaitObserver();
+      observe(undefined, queries.lookupFor(workers, cards), {}, true, cards);
+      observe(undefined, queries.lookupFor(working, cards), {}, true, cards);
+      observe(undefined, queries.lookupFor(working, []), {}, true, []);
+      queries.reset();
+      observe(undefined, queries.lookupFor(working, []), {}, true, []);
+      // Evidence still awaits the old tree read, so its worker record is not dropped prematurely.
+      expect(queries.counts().sessionQueries).toBeGreaterThan(0);
+      release();
+      await held;
+      observe(undefined, queries.lookupFor(working, []), {}, true, []);
+      queries.reset();
+      observe(undefined, queries.lookupFor([], []), {}, true, []);
+      expect(queries.counts()).toEqual({ sessionQueries: 0, cardQueries: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+      resetDirectionTree();
+    }
+  });
+
+  it("prunes locally answered workers after sessions and answer records are removed", () => {
+    const count = 2000;
+    const workers: Session[] = Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${i}`, state: "needs_you", status: "blocked" }));
+    const cards: Interaction[] = workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${i}`, kind: "question", created_at: AT,
+    }));
+    const answered = Object.fromEntries(cards.map((ix) => [ix.id, { ix, resolution: { answers: {} }, at: Date.parse(AT) }]));
+    const queries = countingLookups();
+    const observe = createDirectionAgentWaitObserver();
+    observe(undefined, queries.lookupFor(workers, cards), {}, true, cards);
+    observe(undefined, queries.lookupFor(workers, []), answered, true, []);
+    observe(undefined, queries.lookupFor([], []), {}, true, []);
+    queries.reset();
+    observe(undefined, queries.lookupFor([], []), {}, true, []);
+    expect(queries.counts()).toEqual({ sessionQueries: 0, cardQueries: 0 });
+  });
+
+  it.each(["unknown", "missing"] as const)("keeps a reverse withdrawal interrupted after a refresh on %s waiting", (interruption) => {
+    const { owner, tree } = recordedAgent(1);
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const observe = createDirectionAgentWaitObserver();
+    const raw = (live: Session | undefined, interactions: Interaction[]) =>
+      withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: live ? [live] : [], taskRows: {} }), interactions);
+    expect(observe(directionTree, raw(waiting, [question])).size).toBe(0);
+    expect(observe(directionTree, raw(waiting, [])).size).toBe(0);
+    expect(observe(directionTree, raw(waiting, [])).size).toBe(0);
+    if (interruption === "unknown") {
+      expect(observe(directionTree, raw({ ...waiting, state: "unknown" }, [])).size).toBe(0);
+    } else {
+      expect(observe(directionTree, raw(undefined, [])).size).toBe(0);
+    }
+    expect(observe(directionTree, raw(working, [])).size).toBe(0);
+    expect(observe(directionTree, raw(working, [])).size).toBe(0);
+  });
+
+  it("protects fresh withdrawal evidence across a refresh started after the card withdraws", async () => {
+    const { owner } = recordedAgent(1);
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const waitingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }] });
+    const emptyTree = { directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] };
+    let held!: () => void;
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      calls++;
+      if (calls === 1) return Response.json(emptyTree);
+      return new Promise<Response>((resolve) => { held = () => resolve(Response.json({ directions: waitingTree.directions })); });
+    }));
+    try {
+      resetDirectionTree();
+      await refreshDirectionTree({ force: true });
+      const observe = createDirectionAgentWaitObserver();
+      const raw = (live: Session, interactions: Interaction[]) =>
+        withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+      expect(observe(emptyTree as never, raw(waiting, [question]), {}, true, [question]).size).toBe(0);
+      expect(observe(emptyTree as never, raw(working, [question]), {}, true, [question]).size).toBe(0);
+      expect(observe(emptyTree as never, raw(working, []), {}, true, []).size).toBe(0);
+      const refresh = refreshDirectionTree({ force: true });
+      await vi.waitFor(() => expect(held).toBeDefined());
+      expect(observe(emptyTree as never, raw(working, []), {}, true, []).size).toBe(0);
+      held();
+      await refresh;
+      expect(observe(waitingTree, raw(working, [])).size).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      resetDirectionTree();
+    }
+  });
+
+  it("rebuilds an armed working card after a concurrent empty snapshot lands before withdrawal", () => {
+    const { owner, tree } = recordedAgent(1);
+    const directionTree = tree("needs_you");
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const empty: DirectionTree = { directions: [], conversations: [] };
+    const observe = createDirectionAgentWaitObserver();
+    const raw = (live: Session, interactions: Interaction[]) =>
+      withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+    expect(observe(directionTree, raw(waiting, [question]), {}, true, [question]).size).toBe(0);
+    expect(observe(directionTree, raw(working, [question]), {}, true, [question]).size).toBe(0);
+    expect(observe(empty, raw(working, [question]), {}, true, [question]).size).toBe(0);
+    expect(observe(empty, raw(working, []), {}, true, []).size).toBe(0);
+    expect(observe(directionTree, raw(working, [])).size).toBe(1);
+  });
+
+  it("settles a failed tree read in flight state so withdrawn workers prune to zero queries", async () => {
+    const count = 2000;
+    const makeWorkers = (offset: number): Session[] => Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${offset + i}`, state: "needs_you", status: "blocked" }));
+    const cardsFor = (workers: Session[]): Interaction[] => workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${s.session_id}-${i}`, kind: "question", created_at: AT,
+    }));
+    const oldWorkers = makeWorkers(0);
+    const newWorkers = makeWorkers(count);
+    const oldCards = cardsFor(oldWorkers);
+    const newCards = cardsFor(newWorkers);
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      reads++;
+      if (reads === 1) return Response.json({ directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0 }, tasks: [] }] });
+      return new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } });
+    }));
+    try {
+      resetDirectionTree();
+      await refreshDirectionTree({ force: true });
+      const queries = countingLookups();
+      const observe = createDirectionAgentWaitObserver();
+      observe(undefined, queries.lookupFor(oldWorkers, oldCards), {}, true, oldCards);
+      await refreshDirectionTree({ force: true });
+      expect(directionTreeReadState()[4].size).toBe(0);
+      observe(undefined, queries.lookupFor(newWorkers, newCards), {}, true, newCards);
+      observe(undefined, queries.lookupFor([], []), {}, true, []);
+      observe(undefined, queries.lookupFor([], []), {}, true, []);
+      queries.reset();
+      observe(undefined, queries.lookupFor([], []), {}, true, []);
+      expect(queries.counts()).toEqual({ sessionQueries: 0, cardQueries: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+      resetDirectionTree();
+    }
+  });
+
+  it("does not double-count a worker reassigned to another task in the same or another direction while preserving an old task's own decision", () => {
+    const worker = { machine_id: "studio", session_id: "writer" };
+    const card: Interaction = { ...worker, id: "ask-next", kind: "question", created_at: AT };
+    const staleTree = normalizeTree({
+      directions: [
+        {
+          id: "dir-a",
+          name: "Dir A",
+          counts: { needs_you: 1, working: 0, stuck: 0, review: 0 },
+          tasks: [{ id: "old", title: "Old task", state: "needs_you", agents: [{ ...worker, title: "Writer", state: "needs_you" }] }],
+        },
+        {
+          id: "dir-b",
+          name: "Dir B",
+          counts: { needs_you: 0, working: 0, stuck: 0, review: 0 },
+          tasks: [],
+        },
+      ],
+    });
+    const oldIdle = taskSummaryToTodo({
+      id: taskID("old"),
+      title: "Old task",
+      manager: taskManagerID("assistant"),
+      effective_direction_id: conversationID("dir-a"),
+      updated_at: AT,
+      phase: "idle",
+      idle: { reason: "not_started" },
+    });
+    const oldOwnDecision = taskDetailToTodoRow({
+      id: taskID("old"),
+      title: "Old task",
+      manager: taskManagerID("assistant"),
+      effective_direction_id: conversationID("dir-a"),
+      origin: "dir-a",
+      created_at: AT,
+      updated_at: AT,
+      done_at: null,
+      notes: "",
+      quiet: false,
+      agents: [],
+      phase: "needs_you",
+      supervision: { supervisor: "dir-a", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Keep old plan?", asked_at: AT },
+    })!;
+    const nextIn = (dir: string): Todo => makeTodo({
+      id: "next",
+      title: "Next task",
+      origin: dir,
+      effective_direction_id: dir,
+      agents: [{ ...worker, linked_at: AT }],
+    });
+    const tiedSession = makeSession({ ...worker, state: "needs_you", status: "blocked", todo: { id: "next", title: "Next task" } });
+    const untiedSession = makeSession({ ...worker, state: "needs_you", status: "blocked" });
+    const known = new Set(["dir-a", "dir-b"]);
+
+    // Same-direction reassignment: dir-a badge is 1 (not 2), and 2 only when old task has its own independent decision.
+    for (const session of [tiedSession, untiedSession]) {
+      const sameDir = computeConversationSubtaskStatuses({
+        directionTree: staleTree,
+        todos: [oldIdle, nextIn("dir-a")],
+        sessions: [session],
+        interactions: [card],
+        knownConversationIds: known,
+      });
+      expect(sameDir.get("dir-a")?.needsYou).toBe(1);
+      expect(sameDir.get("dir-a")?.items.map((i) => i.key)).toEqual(["task:next"]);
+
+      const sameDirWithOwn = computeConversationSubtaskStatuses({
+        directionTree: staleTree,
+        todos: [oldOwnDecision, nextIn("dir-a")],
+        sessions: [session],
+        interactions: [card],
+        knownConversationIds: known,
+      });
+      expect(sameDirWithOwn.get("dir-a")?.needsYou).toBe(2);
+    }
+
+    // Cross-direction reassignment: [dir-a, dir-b] is [0, 1], and [1, 1] when old task keeps its own decision.
+    for (const session of [tiedSession, untiedSession]) {
+      const crossDir = computeConversationSubtaskStatuses({
+        directionTree: staleTree,
+        todos: [oldIdle, nextIn("dir-b")],
+        sessions: [session],
+        interactions: [card],
+        knownConversationIds: known,
+      });
+      expect([crossDir.get("dir-a")?.needsYou ?? 0, crossDir.get("dir-b")?.needsYou ?? 0]).toEqual([0, 1]);
+
+      const crossDirWithOwn = computeConversationSubtaskStatuses({
+        directionTree: staleTree,
+        todos: [oldOwnDecision, nextIn("dir-b")],
+        sessions: [session],
+        interactions: [card],
+        knownConversationIds: known,
+      });
+      expect([crossDirWithOwn.get("dir-a")?.needsYou ?? 0, crossDirWithOwn.get("dir-b")?.needsYou ?? 0]).toEqual([1, 1]);
+    }
+  });
+
+  it("keeps bounded reverse-withdrawal marker across a refresh started between resolve and working, then prunes to zero", async () => {
+    const { owner } = recordedAgent(1);
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const workingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: "draft", title: "Draft", state: "working",
+      agents: [{ ...owner, title: "Write notes", state: "working" }] }] }] });
+    const waitingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }] });
+    let release!: () => void;
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      calls++;
+      if (calls === 1) return Response.json({ directions: workingTree.directions });
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(Response.json({ directions: waitingTree.directions }));
+      });
+    }));
+    try {
+      resetDirectionTree();
+      await refreshDirectionTree({ force: true });
+      const observe = createDirectionAgentWaitObserver();
+      const queries = countingLookups();
+      observe(workingTree, queries.lookupFor([waiting], [question]), {}, true, [question]);
+      // Card withdraws while working tree has no waiting row and no refresh is in flight yet.
+      observe(workingTree, queries.lookupFor([waiting], []), {}, true, []);
+      // Refresh starts and holds a stale waiting tree.
+      const held = refreshDirectionTree({ force: true });
+      await vi.waitFor(() => expect(release).toBeDefined());
+      // Worker resumes working while the stale refresh is in flight.
+      observe(workingTree, queries.lookupFor([working], []), {}, true, []);
+      // Release the stale waiting tree: settles as running (1).
+      release();
+      await held;
+      expect(observe(waitingTree, queries.lookupFor([working], []), {}, true, []).size).toBe(1);
+      // Steady-state after tree clears drops queries to zero.
+      observe(workingTree, queries.lookupFor([working], []), {}, true, []);
+      queries.reset();
+      observe(workingTree, queries.lookupFor([working], []), {}, true, []);
+      expect(queries.counts()).toEqual({ sessionQueries: 0, cardQueries: 0 });
+    } finally {
+      vi.unstubAllGlobals();
+      resetDirectionTree();
+    }
+  });
+
+  it.each(["idle", "unknown", "missing", "control"] as const)("does not re-arm an interrupted observation across a legitimate empty tree (%s)", async (mode) => {
+    const { owner } = recordedAgent(1);
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const emptyTree: DirectionTree = { directions: [], conversations: [] };
+    const waitingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }] });
+    const waiters: Array<() => void> = [];
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      reads++;
+      const payload = reads === 1 ? { directions: [] } : { directions: waitingTree.directions };
+      return new Promise<Response>((resolve) => {
+        waiters.push(() => resolve(Response.json(payload)));
+      });
+    }));
+    try {
+      resetDirectionTree();
+      const firstRead = readDirectionTreeOnce(Date.now() + 10_000);
+      const secondRead = readDirectionTreeOnce(Date.now() + 20_000);
+      await vi.waitFor(() => expect(waiters).toHaveLength(2));
+      const observe = createDirectionAgentWaitObserver();
+      const raw = (live: Session | undefined, interactions: Interaction[]) =>
+        withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: live ? [live] : [], taskRows: {} }), interactions);
+      observe(undefined, raw(waiting, [question]), {}, true, [question]);
+      observe(undefined, raw(working, [question]), {}, true, [question]);
+      if (mode === "idle") {
+        observe(undefined, raw({ ...working, state: "idle", status: "idle" }, [question]), {}, true, [question]);
+        observe(undefined, raw(working, [question]), {}, true, [question]);
+      } else if (mode === "unknown") {
+        observe(undefined, raw({ ...working, state: "unknown", status: "unknown" }, [question]), {}, true, [question]);
+        observe(undefined, raw(working, [question]), {}, true, [question]);
+      } else if (mode === "missing") {
+        observe(undefined, raw(undefined, [question]), {}, true, [question]);
+        observe(undefined, raw(working, [question]), {}, true, [question]);
+      }
+      // First in-flight read returns a legitimate empty tree.
+      waiters[0]();
+      await firstRead;
+      expect(observe(emptyTree, raw(working, [question]), {}, true, [question]).size).toBe(0);
+      // Card withdraws, then the second (late) stale waiting tree lands.
+      expect(observe(emptyTree, raw(working, []), {}, true, []).size).toBe(0);
+      waiters[1]();
+      await secondRead;
+      expect(observe(waitingTree, raw(working, []), {}, true, []).size).toBe(mode === "control" ? 1 : 0);
+    } finally {
+      vi.unstubAllGlobals();
+      resetDirectionTree();
+    }
+  });
+
+  it.each(["mode-switch-abort", "concurrent-newer-wins"] as const)("invalidates in-flight read evidence when superseded (%s)", async (scenario) => {
+    const { owner } = recordedAgent(1);
+    const waiting = makeSession({ ...owner, manager: "assistant", state: "needs_you", status: "blocked" });
+    const working: Session = { ...waiting, state: "working", status: "active" };
+    const question: Interaction = { ...owner, manager: waiting.manager, id: "ask", kind: "question", created_at: AT };
+    const workingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 0, working: 1 }, tasks: [{ id: "draft", title: "Draft", state: "working",
+      agents: [{ ...owner, title: "Write notes", state: "working" }] }] }] });
+    const waitingTree = normalizeTree({ directions: [{ id: "notes", name: "Notes", counts: { needs_you: 1 }, tasks: [{ id: "draft", title: "Draft", state: "needs_you",
+      agents: [{ ...owner, title: "Write notes", state: "needs_you" }] }] }] });
+    const waiters: Array<{ resolve: () => void; aborted: boolean }> = [];
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Promise.resolve(Response.json({}));
+      reads++;
+      if (reads === 1) return Promise.resolve(Response.json({ directions: workingTree.directions }));
+      const payload = { directions: waitingTree.directions };
+      return new Promise<Response>((resolve, reject) => {
+        const entry = { resolve: () => resolve(Response.json(payload)), aborted: false };
+        init?.signal?.addEventListener("abort", () => {
+          entry.aborted = true;
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+        waiters.push(entry);
+      });
+    }));
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void storage.set(k, v),
+      removeItem: (k: string) => void storage.delete(k),
+    });
+    try {
+      writeSidebarConversationTreeEnabled(false);
+      resetDirectionTree();
+      await refreshDirectionTree({ force: true });
+      const observe = createDirectionAgentWaitObserver();
+      const raw = (live: Session, interactions: Interaction[]) =>
+        withInteractionLookup(taskSessionLookup({ sessions: {}, sessionSummaries: [live], taskRows: {} }), interactions);
+      // Read 2 starts and stays in flight while worker resumes and withdraws.
+      const readOld = refreshDirectionTree({ force: true });
+      await vi.waitFor(() => expect(waiters).toHaveLength(1));
+      observe(workingTree, raw(waiting, [question]), {}, true, [question]);
+      observe(workingTree, raw(working, [question]), {}, true, [question]);
+      observe(workingTree, raw(working, []), {}, true, []);
+
+      if (scenario === "mode-switch-abort") {
+        writeSidebarConversationTreeEnabled(true);
+        await vi.waitFor(() => expect(waiters).toHaveLength(2));
+        expect(waiters[0].aborted).toBe(true);
+        waiters[1].resolve();
+        await Promise.allSettled([readOld]);
+        await vi.waitFor(() => expect(directionTreeReadState()[4].size).toBe(0));
+      } else {
+        const readNew = readDirectionTreeOnce(Date.now() + 10_000);
+        await vi.waitFor(() => expect(waiters).toHaveLength(2));
+        // Concurrent newer read finishes BEFORE the older read.
+        waiters[1].resolve();
+        await readNew;
+        waiters[0].resolve();
+        await readOld;
+      }
+      expect(observe(waitingTree, raw(working, []), {}, true, []).size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      writeSidebarConversationTreeEnabled(false);
+      resetDirectionTree();
+    }
+  });
+
+  it("prunes 2,000 retained worker and ended records immediately on HTTP 500 in the real hook without any session change", async () => {
+    const count = 2000;
+    const workers: Session[] = Array.from({ length: count }, (_, i) =>
+      makeSession({ machine_id: "studio", session_id: `team/w${i}`, state: "needs_you", status: "blocked" }));
+    const working: Session[] = workers.map((s) => ({ ...s, state: "working", status: "working" }));
+    const cards: Interaction[] = workers.map((s, i) => ({
+      machine_id: s.machine_id, session_id: s.session_id, id: `card-${i}`, kind: "question", created_at: AT,
+    }));
+    const workingTree = { directions: [{ id: "studio", name: "Studio", counts: { needs_you: 0, working: 1 }, tasks: [] }] };
+    let release500!: () => void;
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!String(url).includes("/assistant/directions/tree")) return Response.json({});
+      reads++;
+      if (reads === 1) return Response.json(workingTree);
+      if (reads === 2) {
+        return new Promise<Response>((resolve) => {
+          release500 = () => resolve(new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } }));
+        });
+      }
+      return new Response(JSON.stringify({ error: "boom-2" }), { status: 500, headers: { "Content-Type": "application/json" } });
+    }));
+    const realTaskSessionLookup = storeMod.taskSessionLookup;
+    let lastSessionQueries = -1;
+    let lastCardQueries = -1;
+    let observeCalls = 0;
+    const spy = vi.spyOn(storeMod, "taskSessionLookup").mockImplementation((state) => {
+      observeCalls++;
+      let sessionQueries = 0;
+      let cardQueries = 0;
+      const base = realTaskSessionLookup(state);
+      const wrapped = ((mid: string, sid: string) => {
+        sessionQueries++;
+        lastSessionQueries = sessionQueries;
+        return base(mid, sid);
+      }) as ReturnType<typeof realTaskSessionLookup>;
+      wrapped.pendingCards = (mid: string, sid: string) => {
+        cardQueries++;
+        lastCardQueries = cardQueries;
+        return base.pendingCards?.(mid, sid);
+      };
+      lastSessionQueries = 0;
+      lastCardQueries = 0;
+      return wrapped;
+    });
+    try {
+      storeMod.reset();
+      resetDirectionTree();
+      startConversationWaitObserver();
+      await refreshDirectionTree({ force: true });
+      // Seed 2,000 waiting workers and pending cards into real store.
+      storeMod.applyCompleteSessions(workers, [], { interactions: cards });
+      // Start refresh (read 2, will return HTTP 500).
+      const failedRead = refreshDirectionTree({ force: true });
+      await vi.waitFor(() => expect(release500).toBeDefined());
+      // Transition all 2,000 workers to working and withdraw all cards while read 2 is in flight.
+      storeMod.applyCompleteSessions(working, [], { interactions: [] });
+      expect(lastSessionQueries).toBe(count);
+      const callsBefore500 = observeCalls;
+      // HTTP 500 lands with NO external session change: observer must automatically run and prune all 2,000 records.
+      release500();
+      await failedRead;
+      expect(directionTreeReadState()[4].size).toBe(0);
+      expect(observeCalls, "HTTP 500 immediately triggers observer pruning without external session changes").toBeGreaterThan(callsBefore500);
+      // Confirm 0 retained workers/ended records remain by triggering a read settle with ZERO session changes.
+      await refreshDirectionTree({ force: true });
+      expect(lastSessionQueries).toBe(0);
+      expect(lastCardQueries).toBe(0);
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+      storeMod.reset();
+      resetDirectionTree();
+    }
   });
 
   it("stabilizes unchanged status objects so memoized rows do not re-render unnecessarily", () => {

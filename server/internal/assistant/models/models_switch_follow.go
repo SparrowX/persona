@@ -108,7 +108,7 @@ func (s *switchAllPlan) planFollow(pinned map[string]bool) []assistantwire.Model
 		if pinned[string(pick.SessionID)] {
 			continue // listed by planPins
 		}
-		if machine, ok := marked[string(pick.SessionID)]; ok && machine == string(pick.MachineID) {
+		if machine, ok := marked[string(pick.SessionID)]; ok && c.sameMachine(string(pick.SessionID), machine, string(pick.MachineID)) {
 			// Its own model is pinned (model_pick_pins.go): it keeps it, and the preview says so.
 			s.skip(assistantwire.ModelSwitchTargetKindConversation, string(pick.SessionID), pick.Title, assistantwire.ModelSwitchSkipCodePinnedConversation, "")
 			continue
@@ -140,7 +140,7 @@ func (c *Component) followDefaults(ctx context.Context, out *assistantwire.Model
 	resetCtx := context.WithValue(ctx, followDefaultsResetKey{}, true)
 	kept := out.Conversations[:0]
 	for _, pick := range follow {
-		if err := c.SetModelPick(resetCtx, string(pick.SessionID), nil); err != nil {
+		if err := c.SetModelPick(WithPickMachine(resetCtx, string(pick.MachineID)), string(pick.SessionID), nil); err != nil {
 			c.host.Logf("switch all: follow the defaults in %s: %v", textfmt.Short(string(pick.SessionID)), err)
 			out.Skipped = append(out.Skipped, assistantwire.ModelSwitchSkipped{
 				Kind: assistantwire.ModelSwitchTargetKindConversation, ID: assistantwire.ModelSwitchTargetID(pick.SessionID), Name: pick.Title,

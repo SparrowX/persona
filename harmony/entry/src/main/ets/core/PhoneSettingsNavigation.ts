@@ -40,7 +40,7 @@ export function phoneAppearancePage(page: string): boolean {
 export function phoneSettingsLink(page: string): string {
   if (page === 'phone_agent_layout') return 'phone_look_layout';
   if (isSettingsV2CategoryPage(page)) return page;
-  if (phoneAppearancePage(page) || ['labs','assistant_watches','integrations','phone_agent_options','phone_language_options','phone_meeting_options','phone_knowledge_selection',
+  if (phoneAppearancePage(page) || ['labs','assistant_watches','integrations','phone_agent_options','phone_agent_templates','phone_language_options','phone_meeting_options','phone_knowledge_selection',
     'machines','phone_settings_advanced','phone_inbox_sources','phone_default_permissions','phone_hubs','sharing_links','about','storage','phone_pairing','phone_live_screen','phone_native_alarms','phone_health_reports','phone_xiaoyi'].includes(page)) return page;
   return '';
 }

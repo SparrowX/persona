@@ -53,6 +53,8 @@ type Plan struct {
 	Pkg, Data, Run string
 	// Tools are its command-line programs (manifest.tools), read-only; "" when it has none.
 	Tools string
+	// MachineTools are its links to host-installed programs (manifest.tools), read-only; "" when it has none.
+	MachineTools string
 	// Grants (macOS) are the extra paths the owner let it read and the helpers it may run (ResolveGrant, #31778);
 	// none for every extension the owner granted nothing.
 	Grants      []GrantedPath
@@ -128,6 +130,8 @@ type Support struct {
 	SandboxExec bool
 	Why         string        // why there is no sandbox, when there is none
 	Reason      *StatusReason `json:"reason,omitempty"` // structured form of Persona-owned Why, when available
+	// Transient: the probe was cut short (cutShort), so Why says nothing about the machine. Try again.
+	Transient bool
 }
 
 // WhyIn renders Persona-owned probe reasons in lang. A probe without metadata keeps its original diagnostic verbatim.
@@ -162,6 +166,9 @@ var (
 // (see Probe): LookPath is cheap, so it is tried on every call and recovers the moment bwrap is installed.
 const probeRetryInterval = 2 * time.Second
 
+// probeTime is how long the probe's sandbox checks may take together, and then its systemd-run (tests shorten it).
+var probeTime = 10 * time.Second
+
 // Probe finds out what this machine can do. A machine that can sandbox is probed once. A machine that cannot is
 // probed again at most every probeRetryInterval (a broken mount stays cached so list endpoints do not spawn bwrap over
 // and over), except that a missing bwrap is checked on every call: LookPath costs microseconds and one installed a
@@ -182,7 +189,7 @@ func Probe() Support {
 
 func probe() Support {
 	s := Support{OS: runtime.GOOS}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
 	defer cancel()
 	switch runtime.GOOS {
 	case "linux":
@@ -211,20 +218,29 @@ func probe() Support {
 		out, err := exec.CommandContext(ctx, path, bwrapProbeArgs(pkg, data, run, trueBin)...).CombinedOutput()
 		if err != nil {
 			s.setReason("extension-status.sandbox_bwrap_start", i18n.Args{"err": firstLine(out, err)})
+			s.Transient = cutShort(ctx, err)
 			return s
 		}
 		// The namespaces alone are not enough: a container or a restricted user namespace may let bwrap make them and
 		// still refuse /proc, the tmpfs mounts or the read-only remount. Try the very mounts a start makes.
-		if reason := probeMounts(ctx, path); reason != nil {
-			s.Why, s.Reason = reason.Error(), reason
+		if reason, transient := probeMounts(ctx, path); reason != nil {
+			s.Why, s.Reason, s.Transient = reason.Error(), reason, transient
 			return s
 		}
-		s.Bwrap = path
 		if p, err := exec.LookPath("systemd-run"); err == nil {
-			if exec.CommandContext(ctx, p, "--user", "--scope", "--quiet", "--collect", "--", "true").Run() == nil {
-				s.Scope = true
+			// Its own time, or a slow bwrap would leave it none. Cut short, it says nothing about scopes: a success kept
+			// without one would run every extension without its memory and CPU limits until the manager restarts.
+			ctx, cancel := context.WithTimeout(context.Background(), probeTime)
+			defer cancel()
+			err := exec.CommandContext(ctx, p, "--user", "--scope", "--quiet", "--collect", "--", "true").Run()
+			if err != nil && cutShort(ctx, err) {
+				s.setReason("extension-status.sandbox_scope", i18n.Args{"err": err.Error()})
+				s.Transient = true
+				return s
 			}
+			s.Scope = err == nil
 		}
+		s.Bwrap = path
 	case "darwin":
 		if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
 			s.setReason("extension-status.sandbox_no_exec", nil)
@@ -232,6 +248,7 @@ func probe() Support {
 		}
 		if out, err := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true").CombinedOutput(); err != nil {
 			s.setReason("extension-status.sandbox_exec_start", i18n.Args{"err": firstLine(out, err)})
+			s.Transient = cutShort(ctx, err)
 			return s
 		}
 		s.SandboxExec = true
@@ -242,26 +259,42 @@ func probe() Support {
 }
 
 // probeMounts runs true in a sandbox set up exactly as Linux sets one up, with throwaway directories for the
-// package, data, run directory and personad; nil when it starts, else a structured reason why not.
-func probeMounts(ctx context.Context, bwrap string) *StatusReason {
+// package, data, run directory and personad; nil when it starts, else a structured reason why not and
+// whether it was only cut short.
+func probeMounts(ctx context.Context, bwrap string) (*StatusReason, bool) {
 	dir, err := os.MkdirTemp("", "persona-sandbox-probe-")
 	if err != nil {
-		return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()})
+		return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()}), false
 	}
 	defer os.RemoveAll(dir)
 	plan := Plan{Pkg: filepath.Join(dir, "pkg"), Data: filepath.Join(dir, "data"), Run: filepath.Join(dir, "run"), Self: filepath.Join(dir, "self")}
 	for _, d := range []string{plan.Pkg, plan.Data, plan.Run} {
 		if err := os.Mkdir(d, 0o700); err != nil {
-			return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()})
+			return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()}), false
 		}
 	}
 	if err := os.WriteFile(plan.Self, nil, 0o600); err != nil {
-		return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()})
+		return NewStatusReason("extension-status.sandbox_probe_dir", i18n.Args{"err": err.Error()}), false
 	}
 	if out, err := exec.CommandContext(ctx, bwrap, append(linuxSetup(plan), "--", "true")...).CombinedOutput(); err != nil {
-		return NewStatusReason("extension-status.sandbox_mount", i18n.Args{"err": firstLine(out, err)})
+		return NewStatusReason("extension-status.sandbox_mount", i18n.Args{"err": firstLine(out, err)}), cutShort(ctx, err)
 	}
-	return nil
+	return nil, false
+}
+
+// cutShort says whether a probe's command failed because ctx's deadline passed or it was killed from outside (SIGKILL,
+// SIGTERM), as happens on a busy machine, rather than because the machine refused it. Any other signal is the program's
+// own end, such as a seccomp filter's SIGSYS or a crash, and comes again on every try.
+func cutShort(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	st, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && st.Signaled() && (st.Signal() == syscall.SIGKILL || st.Signal() == syscall.SIGTERM)
 }
 
 func firstLine(out []byte, err error) string {
@@ -444,6 +477,9 @@ func linuxSetup(plan Plan) []string {
 	if plan.Tools != "" {
 		args = append(args, "--ro-bind-try", plan.Tools, plan.Tools)
 	}
+	if plan.MachineTools != "" {
+		args = append(args, "--ro-bind-try", plan.MachineTools, plan.MachineTools)
+	}
 	args = append(args,
 		"--setenv", "HOME", plan.Data, "--setenv", "TMPDIR", "/tmp",
 		"--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "XDG_RUNTIME_DIR",
@@ -499,7 +535,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 	// directory, so without these every such path fails (execvp: Operation not permitted). Each link is allowed on
 	// its own (literal): reading it gives only where it points, and what is behind it is checked by its real path.
 	var links []string
-	paths := []string{plan.Pkg, plan.Data, plan.Run, tmp, plan.Command, plan.Tools}
+	paths := []string{plan.Pkg, plan.Data, plan.Run, tmp, plan.Command, plan.Tools, plan.MachineTools}
 	for _, g := range plan.Grants {
 		paths = append(paths, g.path)
 	}
@@ -536,6 +572,7 @@ func Darwin(plan Plan) (string, []string, []string) {
 		`(deny file-read* (subpath ` + q(real(home)) + `))`,
 		`(allow file-read* ` + programRead + ` (subpath ` + q(real(plan.Data)) + `) (subpath ` + q(real(plan.Run)) + `))`,
 		toolsRule(plan.Tools, real),
+		toolsRule(plan.MachineTools, real),
 		linkRule,
 	}
 	// The owner's grants come last and only allow reading (and running a granted helper): the network and write

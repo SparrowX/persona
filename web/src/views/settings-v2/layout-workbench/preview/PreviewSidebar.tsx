@@ -256,7 +256,8 @@ export function PreviewSidebar({
 
   const localRowMaskCount = isDefaultRowDisplay(localRowDisplay)
     ? 0
-    : (localRowDisplay.machineBadge ? 0 : 1) +
+    : (localRowDisplay.todoTag ? 0 : 1) +
+      (localRowDisplay.directionBadge ? 0 : 1) +
       (localRowDisplay.originMark ? 0 : 1) +
       (localRowDisplay.timestamp ? 0 : 1) +
       (localRowDisplay.secondaryHints ? 0 : 1);
@@ -829,11 +830,11 @@ export function PreviewSidebar({
                               <span className="min-w-0 flex-1">
                                 <div className={cx("sidebar-row flex items-center gap-2 text-meta text-ink-2", showDirTodos ? "pl-1" : "pl-0")}>
                                   {statusSlot("working")}
-                                  <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_pinned_chat")}</span>
+                                  <span className={cx("min-w-0 truncate", !shown(convRowDirectionBadgeEntry) && "flex-1")}>{t("settings-ui-layout.sample_pinned_chat")}</span>
                                   {shown(convRowDirectionBadgeEntry) && (
                                     <button
                                       type="button"
-                                      className={cx(CONVERSATION_DIRECTION_BADGE_CLASS, "rounded-chip p-0.5 hover:bg-hover-2 hover:text-ink")}
+                                      className={cx(CONVERSATION_DIRECTION_BADGE_CLASS, "mr-auto rounded-chip p-0.5 hover:bg-hover-2 hover:text-ink")}
                                       data-direction-indicator=""
                                       data-ui-placement="core/navigation.conversation-row-direction-badge"
                                       data-ui-focused={focusedItemId === "core/navigation.conversation-row-direction-badge" ? "true" : undefined}

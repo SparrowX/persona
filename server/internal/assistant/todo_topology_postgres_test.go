@@ -732,7 +732,16 @@ func TestMatterWatchPostgres(t *testing.T) {
 	cache := machineSessions{}
 	check(now, "ok", cache)
 	failSupervisionIf(t, len(cache) != 0, "short read leaked into shared cache")
-	root.Agents = nil
+	root.Agents, root.Supervision = nil, &Supervision{Supervisor: "lead", Waits: &OwnerWait{At: old}}
+	putTodo(s, root)
+	logf, counted := s.logf, ""
+	s.logf = func(format string, args ...any) { counted += fmt.Sprintf(format, args...) + "\n" }
+	s.signalAgain(ctx, superviseSignal{Todo: root.ID, Kind: sigOrphaned, Key: "held back"}, now.Add(time.Hour))
+	check(now.Add(time.Hour), "ok", nil) // a signal held back counts as a signal; only the log tells of the task
+	s.logf = logf
+	failSupervisionIf(t, !strings.Contains(counted, "nothing sent: 1 would be told of") || !strings.Contains(counted, " waits_for_owner=1 "), "the count: %s", counted)
+	failSupervisionIf(t, len(storedSupervisePending(t, s)) != 0, "the dry run told somebody")
+	root.Supervision = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
 	check(now, "violation", nil)
 	pending := func(to string) superviseSignal {
 		t.Helper()
@@ -779,6 +788,30 @@ func TestMatterWatchPostgres(t *testing.T) {
 	}
 	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{At: old}}
 	check(now.Add(34*time.Minute), "violation", nil)
+
+	// A signal held back while the task waits counts as a sign of it when raising it would add it to the outbox, and only then.
+	at := now.Add(time.Hour)
+	heldBack := func(kind, told string, want ...string) {
+		t.Helper()
+		g := superviseSignal{Todo: root.ID, Kind: kind, Key: "the stretch"}
+		s.supervise.sent = map[string]string{g.id(): told} // a restart knows of none
+		for _, state := range want {
+			at = at.Add(31 * time.Minute)
+			s.signalAgain(ctx, g, at)
+			check(at, state, nil)
+		}
+	}
+	for _, kind := range []string{sigStalled, sigNoProgress, sigOrphaned} {
+		heldBack(kind, "", "ok", "ok")
+		heldBack(kind, "the stretch", "violation", "escalated")
+		heldBack(kind, "", "ok") // told before a restart: raised again, as ever
+	}
+	setSettings(t, s, func(v *Settings) { v.AutoSupervisionMode = supervisionModeOutcomes }) // drops stalled signals
+	heldBack(sigStalled, "", "violation", "escalated")
+	setSettings(t, s, func(v *Settings) { v.AutoSupervisionMode = supervisionModeAll })
+	heldBack(sigOrphaned, "", "ok")
+	s.reporters.loaded, s.reporters.m = true, map[string]reporter{root.Origin: {StoppedAt: &now}} // the owner's /stop
+	heldBack(sigOrphaned, "", "violation", "escalated")
 }
 
 func TestMatterAcceptancePostgres(t *testing.T) {

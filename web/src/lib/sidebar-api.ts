@@ -1,4 +1,5 @@
 import { browserStorage, storedValue, storeValue } from "./compatibility";
+import { sessionRowKey } from "./child-sessions";
 // What the sidebar offers the keyboard shortcuts (docs/web/web.md "Keyboard shortcuts"): fold or open every group, switch how Agents are
 // grouped, walk the rows. The sidebar's groups subscribe through useFolded (`onFoldAll`), Sidebar.tsx subscribes to
 // `onGrouping` and marks its list `data-sidebar-rows`, and the shortcuts call the rest. Kept out of the sidebar's views
@@ -222,7 +223,7 @@ export function sidebarLocateTarget({ mid, sid, assistant, main, mainId }: {
     return { key: main || !sid || (mainId !== undefined && sid === mainId) ? "persona" : `j:${sid}` };
   }
   return {
-    key: `s:${mid}/${sid}`,
+    key: sessionRowKey(mid, sid),
     session: { machineId: mid, sessionId: sid },
   };
 }

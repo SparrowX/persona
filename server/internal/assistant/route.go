@@ -37,7 +37,7 @@ const (
 	// routeOfferKeep: an offer nobody answered in this long is dropped.
 	routeOfferKeep = 7 * 24 * time.Hour
 	// leadersMost is the hard limit on leaders, the same for every way one is made (setLeaders, the owner's taps).
-	leadersMost = 20
+	leadersMost = 100
 )
 
 // routeLeader is a current leader as the model and the rules see it.
@@ -171,6 +171,9 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	if id == cfg.BackgroundSupervisor {
 		return nil, errors.New("the background supervisor is built in: a direction is another side conversation")
 	}
+	if err := checkNotRouterRole(ctx, s, id, "a direction leader"); err != nil {
+		return nil, err
+	}
 	c, machine, ok := s.leaderCandidateSession(ctx, cfg, id)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a Persona conversation on any computer of this assistant", id)
@@ -189,7 +192,7 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	// a direction that exists.
 	added := false
 	if _, err := s.updateProfile(context.WithoutCancel(ctx), func(v *Settings, write settings.ProfileEdit) error {
-		if id == v.Main || id == v.BackgroundSupervisor {
+		if id == v.Main || id == v.BackgroundSupervisor || isRouterSessionRestricted(ctx, s, id) {
 			return convpins.ErrRole
 		}
 		var err error
@@ -294,15 +297,13 @@ func (s *Service) finishEndedDirection(ctx context.Context, id string) {
 	b.mu.Lock()
 	var cp *direction
 	if s.directionsLocked(ctx) {
-		record := b.m[id]
-		if record == nil {
-			now := b.clock()
-			record = &direction{At: now, EndedAt: &now}
-			b.m[id] = record
+		now := b.clock()
+		if b.m[id] == nil {
+			b.m[id] = &direction{At: now}
 		}
-		record.By = directionByUser
+		convpins.EndRecord(&b.m[id].EndedAt, &b.m[id].By, directionByUser, now)
 		s.saveDirectionsLocked(ctx)
-		copy := *record
+		copy := *b.m[id]
 		cp = &copy
 	}
 	b.mu.Unlock()
@@ -357,8 +358,7 @@ func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Sett
 // Ending the direction or approving its removal from assistant.leaders authorizes the transfer.
 // Each task moves as it would through agent_transfer (transferTaskLocked). Its new assignment survives restarts,
 // its supervisor-held cards and queued signals follow it, and owner-escalated cards keep their state.
-// Making the same chat a direction again leaves those tasks with main.
-// Pinning and unpinning the chat never trigger a transfer.
+// Making the same chat a direction again leaves those tasks with main. Unpinning an active direction ends it too.
 //
 // Its open tasks are the ones whose ledger names id (planned by it, transferred to it, or assigned to it by hand) and
 // that are not closed for good: a failed start still waits on the owner (the To-dos SOP keeps it open). The ledger's

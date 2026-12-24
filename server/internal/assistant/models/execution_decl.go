@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -259,6 +260,27 @@ func (c *Component) ExecDeclFor(ctx context.Context, purpose string) ExecDecl {
 
 func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose string, preloaded []assistantwire.Device) ExecDecl {
 	ctx = WithSettingsMemo(ctx)
+	d := s.buildExecDecl(ctx, computers, false, purpose, preloaded)
+	if computers {
+		now := time.Now()
+		for _, rec := range s.HealthRecords(ctx, "", "") {
+			d.foldDispatchHealth(rec, now)
+		}
+	}
+	return d
+}
+
+// execDeclNoHealth is ExecDecl without the launchers' health, which HealthRecords reads the hub's inventory again for
+// (#40002). Only for what asks no readiness: judging on a computer (Judge, Resolve), the catalog and a start's facts
+// need ExecDecl.
+func (c *Component) execDeclNoHealth(ctx context.Context) ExecDecl {
+	return c.buildExecDecl(ctx, true, false, "", nil)
+}
+
+// buildExecDecl is ExecDeclOf before the launchers' health is folded in. recent: the declaration is only shown, so its
+// computers may come from an inventory the hub gave a few seconds ago (devicelist.WithCachedDevices).
+func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, purpose string, preloaded []assistantwire.Device) ExecDecl {
+	ctx = WithSettingsMemo(ctx)
 	modelCtx := WithLauncherPurpose(ctx, cmp.Or(purpose, launcherPurpose(ctx)))
 	d := ExecDecl{
 		Runtimes:                 MergeRuntimeCaps(BuiltinRuntimeCaps(), s.executionSettings(ctx).Runtimes),
@@ -355,8 +377,14 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 	var seen []ZshrcLaunchers
 	var devs []assistantwire.Device
 	if computers {
+		inventoryCtx := ctx
+		if recent {
+			// Not ctx itself: a binding resolved above can refresh a gateway's catalog, which is then pushed to the
+			// computers.
+			inventoryCtx = devicelist.WithCachedDevices(ctx)
+		}
 		var haveInventory bool
-		seen, _, devs, haveInventory = s.zshrcLaunchersLastSeen(ctx, preloaded...)
+		seen, _, devs, haveInventory = s.zshrcLaunchersLastSeen(inventoryCtx, preloaded...)
 		// An account with a manager always has a device, so an empty inventory read failed.
 		if !haveInventory || len(devs) == 0 {
 			devs = s.host.DeviceList(ctx)
@@ -497,12 +525,6 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 	}
 	for _, name := range slices.Sorted(maps.Keys(aliases)) {
 		d.Aliases = append(d.Aliases, aliases[name])
-	}
-	if computers {
-		now := time.Now()
-		for _, rec := range s.HealthRecords(ctx, "", "") {
-			d.foldDispatchHealth(rec, now)
-		}
 	}
 	d.Channels = RunnableRuntimes(d.Channels, d.Runtimes)
 	// Keep the shared catalog hydrated for callers without a target machine. Machine-specific reads use their own rows.

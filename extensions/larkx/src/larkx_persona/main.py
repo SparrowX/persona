@@ -4,11 +4,13 @@ import os
 import sys
 import tempfile
 
+from .agent_trusted import normalize_agent_trusted_rules
 from .command_routes import normalize_command_threads
-from .connector import (ID, Connector, normalize_agent_prefix, normalize_auto_react_emoji, normalize_exclude_chats,
+from .connector import (AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST, ID, Connector,
+                        normalize_agent_prefix, normalize_auto_react_emoji, normalize_exclude_chats,
                         normalize_guest_ids, normalize_quoted_reply_target, normalize_retention_days)
 from .hooks import Hooks
-from .routes import load_route_config
+from .routes import load_route_config, route_file_signature, routes_path
 from .store import Store
 from .wire import Peer, RpcError
 
@@ -73,8 +75,12 @@ class Plugin:
             os.makedirs(data_dir, mode=0o700, exist_ok=True)
             config = params.get("config") or {}
             prefix = normalize_agent_prefix(config.get("agent_prefix"))
+            raw_suffix = (config.get("agent_reply_suffix") or "").strip()[:AGENT_SUFFIX_MOST].strip()
+            effective_suffix = raw_suffix if len(raw_suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
             try:
                 command_threads = normalize_command_threads(config.get("agent_command_threads"), prefix)
+                trusted_rules = normalize_agent_trusted_rules(config.get("agent_trusted_rules"), suffix=effective_suffix)
+                routes_signature = route_file_signature(routes_path(data_dir))
                 routes, chat_filters = load_route_config(data_dir, prefix)
             except ValueError as error:
                 raise RpcError(str(error), "invalid_params") from error
@@ -82,7 +88,9 @@ class Plugin:
             hub = Hub(self.peer)
             self.connector = Connector(backend, Store(os.path.join(data_dir, "larkx.db")), hub,
                                        config.get("triage_rules") or "", config.get("agent_reply_suffix") or "",
-                                       prefix, command_threads=command_threads)
+                                       prefix, command_threads=command_threads,
+                                       guest_suffix=config.get("guest_dm_reply_suffix") or "")
+            self.connector.trusted_rules = trusted_rules
             self.connector.chat_filters = chat_filters
             if routes:
                 self.connector.configure_routes(routes)
@@ -103,6 +111,8 @@ class Plugin:
             if self.connector.hooks.replies:
                 self.connector.store.index_sent_messages()
             self.connector.private_dirs = (data_dir,)
+            if hasattr(self.connector, "_remember_routes_stat"):
+                self.connector._remember_routes_stat(routes_signature)
             self.connector.messaging = bool(os.environ.get("PERSONA_EXTENSION_SOCKET"))
             self.connector.start()
         return {"protocol": PROTOCOL, "id": self.manifest["id"], "version": self.manifest["version"], "contributes": self.manifest["contributes"]}

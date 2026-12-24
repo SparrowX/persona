@@ -539,6 +539,11 @@ what the script sets (a value it does not spell out is left out, never sent to a
 no wrapper, or a claude in a branch, is "not seen". The page's text is the script's first 40 lines, keys redacted. What the page shows of a probe masks keys by
 form and by name: an inline `--settings '{…}'` is shown as `{…}`, a header value such as `x-api-key: …` and a proxy URL's user and password as •••.
 
+A function or alias may forward to the file of its own name (`function mycc { command mycc "$@"; }`). On macOS and Linux the `command` stub reports that file
+with the arguments and environment it was given instead of running it (#40403). The file is read as above, with those arguments in place of `"$@"` (none, if
+the function passed none) and the script's own values over the function's environment. A file the node cannot read is still "not seen". `command` runs any
+other name as usual, since a launcher may need it first (a token). Another name, an absolute path or `exec` is not intercepted.
+
 **Launchers that cannot be intercepted** (#1489): If a function calls another script that then `exec …/claude` by absolute path, stub functions cannot replace it, and the probe does not observe the Agent starting.
 - The page says “This launcher's gateway and model could not be detected… It still works normally,” rather than treating it as broken.
 - Sending and creation with a model (`launcherModelCheck`) use the old pre-probe path: pass the model to the launcher through `--model`, no longer returning 502.

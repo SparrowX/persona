@@ -253,6 +253,12 @@ func connect(ctx context.Context, conn net.Conn, target string, user *url.Userin
 	return nil
 }
 
+// noRedirects hands every 3xx answer back to the caller instead of following it. Authenticated clients must never
+// follow redirects: Go strips Authorization only when the hostname changes, while custom credential headers such
+// as X-MBX-APIKEY are copied to every redirect target, which would leak the key to another host. Callers treat
+// the non-2xx response as an error and close its body.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // newHTTPClient is the client for Binance: through proxy when set, else the environment's proxy.
 func newHTTPClient(proxy *url.URL, upstream upstreamFunc, timeout time.Duration) *http.Client {
 	t := &http.Transport{
@@ -267,5 +273,5 @@ func newHTTPClient(proxy *url.URL, upstream upstreamFunc, timeout time.Duration)
 		t.Proxy = nil
 		t.DialContext = newDialer(proxy, upstream).DialContext
 	}
-	return &http.Client{Transport: t, Timeout: timeout}
+	return &http.Client{Transport: t, Timeout: timeout, CheckRedirect: noRedirects}
 }

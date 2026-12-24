@@ -293,6 +293,19 @@ pauses between file batches and index merges while a search is active. Searches 
 caller's cancellation between files, and honor that cancellation while waiting for the index-state lock; an interactive query returns the matches found inside
 its read budget with a partial marker instead of continuing after the caller's deadline. One-time open maintenance also runs from the
 archive lane after the engine is published, so a cold open does not hold the first search behind project and index-file housekeeping.
+
+Heavy disk work also coordinates with host tools that load the same disk, such as a scheduled backup of the data directory (#39909).
+Before it touches the disk, it takes the data directory's heavy-disk lock (`<data dir>/.heavy-disk.lock`, or the path in
+`PERSONA_HEAVY_DISK_LOCK`) with `flock(2)` `LOCK_EX | LOCK_NB`. This covers the one-time open maintenance, the archive lane's
+full-archive scan (compression, project rewrites, finished projects), recording retention, the daily prune, the index lane and the
+`kb/stats` disk walk. A host tool takes the same lock on the same file. Persona never truncates, renames, recreates or removes the file,
+and never changes its mode, because both sides must lock the same inode; an existing read-only file owned by the same user is enough.
+Taking the lock never waits. When another process holds it, the step stays due, logs one
+`kb: heavy-disk: step=<step> action=yield reason=lock_held` line, and retries in a later round. The index update and the disk walk give
+the lock back while they wait out pressure at a yield point. If a host tool takes the lock meanwhile, they end early as a deferral, not a
+failure. The archive-lane steps above also defer to host resource pressure, for at most 30 minutes in a row so they cannot starve.
+Holders inside the Manager share one hold, so the heavy-lane limit still decides how much runs at once. A lock file that cannot be
+opened at all does not stop the knowledge base: the step runs as before, and the log says `action=run_unlocked` once.
 Before starting lanes a round only checks, quickly, that the knowledge base is writable and the user's zone readable;
 moving the archive into the user's zone ("Time zones") is the archive lane's first step, so the loop never waits behind a
 lane's writes. The steps' backoffs (a failed source put off, `retryWait`) live with the manager's knowledge base, not the
@@ -1063,6 +1076,10 @@ The same work often has different names in different groups. Previously the mode
 
 - **At the source**: "known projects" during compression includes each project's one-line description (`kb/known_projects`); prompts require recognizing the same work by that description, using its original name,
   and adding this group's name to aliases.
+- **Which aliases these prompts list** (#39846): the names of merged projects stay aliases beyond the bound of 12, so a project merged many times would make every known-projects list and duplicate check longer.
+  Both list all of a project's aliases up to 12; past that, every alias the prompt's text mentions (compared without case, spaces or punctuation; in a duplicate check, the other project's side is the text)
+  and then the ones added last, up to 12 (`promptAliases`). Nothing stored changes, and a name the model writes is looked up among all of them, so an old name still finds its project.
+  The prompts about one project (`kb/project`, `kb/moments_link`) list all of its aliases.
 - **The shown form is not a name** (#5824): known projects are listed as 「名字（别名、…）：一句话」 and models sometimes copied the whole line as the name, so lookups
   found nothing and a new project 「X（a、b）」 appeared; dedupe then merged the real X into it, and the copy's name was shown and copied again (2026-11-06: about 15 such projects in a day).
   The compression prompt now says the name is only the name; `FindProject` retries without the one line and trailing bracket groups (not when what is left is too generic, like 「无」);

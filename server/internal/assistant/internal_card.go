@@ -12,16 +12,13 @@ import (
 	"time"
 )
 
-func askUserDecisionClass(whyOwner, ownerAction string) proto.DecisionClass {
-	return cardpolicy.AskUserDecisionClass(whyOwner, ownerAction)
-}
 func questionOwnerSource(ix proto.Interaction) string {
 	return cardpolicy.QuestionOwnerSource(ix)
 }
 
 // internalCard admits only decisions within the supervisor's authority. A source
 func (s *Service) internalCard(ix proto.Interaction) bool {
-	if secretOrForm(ix) || ix.Private || ix.OutwardWrite || ix.DecisionClass.Valid() || ix.OwnerProposal || ix.ApprovalBatchID != "" {
+	if secretOrForm(ix) || ix.Private || ix.OutwardWrite || ix.DecisionClass.Valid() || ix.OwnerProposal || ix.ApprovalBatchID != "" || ix.Reversible != nil && !*ix.Reversible {
 		return false
 	}
 	src := s.inputCardSource(ix, false)

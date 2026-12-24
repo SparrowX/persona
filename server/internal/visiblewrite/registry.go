@@ -71,7 +71,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"a2a_get", "a2a_read", "a2a_sessions",
 		"agent_autoname_receipt", "agent_read", "agents_list", "machines_list", "task_start_screen",
 		// assistant
-		"code_exec", "conversation_read", "conversations_list", "expand_event", "extension_discover",
+		"conversation_read", "conversations_list", "expand_event", "extension_discover",
 		"direction_get", "external_sources_read", "model_profile_get", "model_profiles_list", "owner_messages",
 		"repositories_list", "repository_get", "view_get",
 		// browser, cloud, computer, dispatch, entries, fold
@@ -106,7 +106,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"subscription_list", "subscription_sources",
 		// task-workspace, task, todo, voice
 		"workspace_decision_groups", "workspace_hierarchy_get", "workspace_merge_train",
-		"workspace_progress_read", "workspace_sorting_items", "workspace_task_trace",
+		"workspace_okr_get", "workspace_progress_read", "workspace_sorting_items", "workspace_task_trace",
 		"workspace_write_conflicts",
 		"task_get", "task_list",
 		"todo_decisions", "todo_get", "todo_list", "todo_repositories_get",
@@ -124,7 +124,8 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"machine_redeploy", "task_dispatch", "task_plan", "task_plan_withdraw",
 		"task_retry", "task_review", "task_scope", "task_spawn", "task_start_keys",
 		// assistant
-		"conversations_switch", "external_sources_write", "launcher_import", "model_probe",
+		// The Code Mode orchestrator submits operations; each target retains its own audience and approval policy.
+		"code_exec", "conversations_switch", "external_sources_write", "launcher_import", "model_probe",
 		"model_profile_capture", "model_profile_clear", "model_profile_deactivate",
 		"model_profile_rollback", "model_profile_switch", "owner_action_prepare",
 		"persona_settings", "secret_run", "supervision_finish", "watch_source",
@@ -180,7 +181,9 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"space_state_update",
 		// task-workspace, task, todo, voice
 		"workspace_decisions_batch", "workspace_directions", "workspace_hierarchy_set",
-		"workspace_merge", "workspace_reorganize", "workspace_retitle", "workspace_split",
+		"workspace_merge", "workspace_okr_artifact_ingest", "workspace_okr_controls_set", "workspace_okr_cycle_rollover", "workspace_okr_cycle_save",
+		"workspace_okr_guidance_propose", "workspace_okr_observation_record", "workspace_okr_proposal_decide",
+		"workspace_reorganize", "workspace_retitle", "workspace_split",
 		"task_complete", "task_create", "task_decisions", "task_delete", "task_reopen", "task_update",
 		"concern_report", "todo_complete", "todo_create", "todo_decision_add",
 		"bgjob_register", "bgjob_update", "bgjob_ack", "todo_delete", "todo_merge", "todo_reopen", "todo_split", "todo_update", "todo_visual",

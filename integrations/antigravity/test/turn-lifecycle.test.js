@@ -37,10 +37,14 @@ function runningToolFixture({ plannerStatus = 'DONE', results = [], reply = true
 }
 
 function backgroundResult(stepIndex = 12) {
+  return backgroundResultAt(stepIndex, 'RUNNING')
+}
+
+function backgroundResultAt(stepIndex, status) {
   return {
     step_index: stepIndex,
     type: 'GENERIC',
-    status: 'RUNNING',
+    status,
     created_at: iso(NOW - 25_000),
     content: `Tool is running as a background task with task id: ${TASK_ID}`,
   }
@@ -79,3 +83,12 @@ test('a running foreground sibling keeps a parallel tool step blocked', () => {
     assert.equal(completion(fx), undefined)
   }
 })
+
+test('a pending or queued background result notice does not count as foreground work', () => {
+  for (const status of ['PENDING', 'IN_PROGRESS', 'QUEUED']) {
+    const fx = runningToolFixture({ results: [backgroundResultAt(12, status)] })
+    assert.equal(hasForegroundWork(fx.turn, fx.exported), false, status)
+    assert.equal(completion(fx)?.index, 13, status)
+  }
+})
+

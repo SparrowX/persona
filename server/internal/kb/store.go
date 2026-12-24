@@ -379,6 +379,27 @@ type Store struct {
 	indexMu        sync.Mutex
 	indexRequested atomic.Uint64
 	indexWritten   uint64 // requests covered by the last successful render, under indexMu
+	// mutationVersion advances on every store mutation so short-TTL read caches invalidate immediately.
+	mutationVersion atomic.Uint64
+	// chatFactsIdx and sources keep chat scalar facts and the project source catalog across calls
+	// (source_catalog_cache.go). Lock order: metaMu, then sources.mu (held across a build), then chatFactsIdx.mu and
+	// meta.mu, both leaves.
+	chatFactsIdx chatFactsIndex
+	sources      sourceCatalogCache
+}
+
+// MutationVersion returns the store's monotonic write counter for cache invalidation.
+func (s *Store) MutationVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.mutationVersion.Load()
+}
+
+func (s *Store) bumpMutationVersion() {
+	if s != nil {
+		s.mutationVersion.Add(1)
+	}
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -388,7 +409,10 @@ func NewStore(dir string) (*Store, error) {
 		}
 	}
 	s := &Store{Dir: dir}
+	s.meta.configureFromEnv()
 	s.itemMeta.configureFromEnv()
+	s.projectList.configureFromEnv()
+	s.peopleList.configureFromEnv()
 	if err := s.recoverRecordings(); err != nil {
 		return nil, err
 	}
@@ -1150,6 +1174,9 @@ func (s *Store) PruneBySource(now time.Time, textDays int, attachmentDays func(s
 		}
 	}
 	removed += s.sweepAttachmentPoolLocked(livePool)
+	if removed > 0 {
+		s.bumpMutationVersion()
+	}
 	return removed
 }
 

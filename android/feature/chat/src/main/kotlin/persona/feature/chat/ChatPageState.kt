@@ -446,10 +446,12 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val earliest = remember(snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading, snapshot.items) {
         loadedEarliest(snapshot.items, snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading)
     }
+    val plainMainChat = LocalNativeTemplateStore.current?.state?.collectAsStateWithLifecycle()?.value?.plainMainChat == true &&
+        renderStyle == ChatRenderStyle.Assistant
     val replyModelProjection = remember(assistantPresentation, search.selected, resolvedJumpItem, feed, tasks, taskPlans, taskTodos,
         taskCardProjection, renderStyle, inlineRecords, nestedSubagents, viewedStrips, modelChanges, places, snapshot.hasOlder,
         earliest, openWork, collaborationRoles, session?.requestedModel, session?.modelPick, session?.agent, session?.launcher,
-        session?.model, session?.modelFallback, snapshot.loading, snapshot.error) {
+        session?.model, session?.modelFallback, snapshot.loading, snapshot.error, plainMainChat) {
         val base = searchVisibleLines(assistantPresentation.foreground, search.selected?.itemId ?: resolvedJumpItem)
             .let {
                 when {
@@ -459,7 +461,8 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
                     else -> persona.core.domain.tasks.AssistantLines.lines(it,
                         persona.core.domain.tasks.SentToAgents.shown(feed), earliest = earliest)
                 }
-            }.let { persona.core.domain.lines.Subagents.withNested(it, nestedSubagents) }
+            }.let { if (plainMainChat) filterPlainMainChatLines(it) else it }
+            .let { persona.core.domain.lines.Subagents.withNested(it, nestedSubagents) }
             .let { persona.core.domain.lines.ChildSessionCards.lines(it, places, !snapshot.hasOlder, openWork) }
             // The strip of what a turn's work looked at is Glass's, as iOS draws it (#4339 C9); Brief and Board keep their lines.
             .let { if (viewedStrips) it else it.filterNot { line -> line is ChatLine.Viewed } }
@@ -1056,8 +1059,8 @@ internal fun rememberChatPageListKeys(chrome: ChatChromeBindings, snapshot: pers
     requests: List<Interaction>, messages: List<OutboxMessage>, statusSheet: Boolean, overlay: Boolean, terminalHelp: Boolean,
     taskPageVisible: Boolean, fullText: String?, linkVisible: Boolean, chatList: ChatListState, search: ChatSearchState,
     foldsHeader: Boolean, headerFold: ChatHeaderFold, lines: List<ChatLine>, lifecycle: Lifecycle.State, lastUserId: String?,
-    assistantChat: Boolean, heldRows: List<HeldAgentMessage>, tailRows: List<String>, undeliveredKeys: List<String>,
-    earlierKeys: List<String>): ChatPageListKeys {
+    assistantChat: Boolean, heldRows: List<HeldAgentMessage>, tailRows: List<String>,
+    undeliveredRows: List<UndeliveredMessage>, earlierKeys: List<String>): ChatPageListKeys {
     val requestIds = remember(requests) { requests.map { it.id }.toSet() }
     LaunchedEffect(headerFold, requestIds) { if (foldsHeader) headerFold.requests(requestIds) }
     LaunchedEffect(headerFold, chrome.covered) { if (!chrome.covered) headerFold.open() }
@@ -1071,28 +1074,32 @@ internal fun rememberChatPageListKeys(chrome: ChatChromeBindings, snapshot: pers
         line.holds(lastUserId)
     }?.let { ChatListEntry(it.contentKey, lastLineAtTop = true) } else null
     val placed = remember(lines, messages, writtenAt) { placeFailed(lines.asReversed(), messages, writtenAt) }
+    // Server kept rows: waiting stays at the bottom; failed rows sit by timestamp with their anchor line (#38509).
+    val undeliveredPlacement = remember(lines, undeliveredRows) { placeUndelivered(lines, undeliveredRows) }
     // Persona's first message, not in the transcript yet: its day stands over it across every style (iOS `DayLine`, #1911).
     val pendingDay = if (assistantChat && lines.isEmpty() && placed.rest.isNotEmpty())
         placed.rest.mapNotNull { it.createdAt }.minOrNull()?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
             ?: java.time.LocalDate.now()
         else null
-    // The list's keys from the bottom (reverse layout): the tail rows, the outbox's bubbles still on their way, that day,
-    // then the lines, each with the failed sends written before it just above it (#2769).
-    val listKeys = remember(lines, placed, heldRows, tailRows, undeliveredKeys, pendingDay != null, earlierKeys) {
+    // The list's keys from the bottom (reverse layout): the tail rows, the held and waiting kept rows, the outbox's
+    // bubbles still on their way, that day, then the lines, each with the failed sends and failed kept messages written
+    // before it just above it (#2769, #38509). This must mirror the reader's emission order for scroll anchoring.
+    val listKeys = remember(lines, placed, undeliveredPlacement, heldRows, tailRows, pendingDay != null, earlierKeys) {
         buildList {
             addAll(tailRows)
             heldRows.asReversed().forEach { add("held-${it.id}") }
-            addAll(undeliveredKeys)
+            undeliveredPlacement.rest.asReversed().forEach { add("undelivered-${it.id}") }
             placed.rest.asReversed().forEach { add("outbox-${it.clientMessageId}") }
             if (pendingDay != null) add(PENDING_DAY_ROW)
             for (line in lines) {
                 add(line.contentKey)
                 placed.before[line.id].orEmpty().asReversed().forEach { add("outbox-${it.clientMessageId}") }
+                undeliveredPlacement.before[line.id].orEmpty().asReversed().forEach { add("undelivered-${it.id}") }
             }
             addAll(earlierKeys)
         }
     }
-    return ChatPageListKeys(unreadEntry, placed, pendingDay, listKeys)
+    return ChatPageListKeys(unreadEntry, placed, pendingDay, listKeys, undeliveredPlacement)
 }
 
 /** What [rememberChatPageListKeys] hands back to ChatPage: plain values, and the state objects ChatPage reads and writes. */
@@ -1101,6 +1108,7 @@ internal class ChatPageListKeys(
     val placed: persona.core.domain.lines.PlacedMessages,
     val pendingDay: java.time.LocalDate?,
     val listKeys: List<String>,
+    val undeliveredPlacement: UndeliveredPlacement,
 )
 
 /** "Branch to new chat" (#2137) from a reply, "Rewind to here" (#2436) on your message: the menu's session-wide extras

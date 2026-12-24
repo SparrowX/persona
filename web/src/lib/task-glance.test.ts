@@ -71,6 +71,40 @@ describe("the same state says the same words in the side panel and on the Tasks 
     }
   });
 
+  it("keeps a completed round visible when the detail retains a follow-up start error (#39513)", () => {
+    const got = page({ start_error: "readonly_unsupported", idle: { reason: "finished" } });
+    expect(got.state).toBe("finished");
+    expect(got.status.tone).toBe("success");
+    expect(page({ start_error: "launcher_missing", idle: { reason: "start_failed" } }).state).toBe("start_failed");
+  });
+
+  it("does not turn a legacy follow-up failure timestamp into a completed glance", () => {
+    const got = panel({
+      start_error: "readonly_unsupported",
+      done_at: iso(1),
+      agents: [agent],
+      ...view("finished_unseen", { phase: "ready", section: "just_finished" }),
+    }, { status: "follow_up" });
+    expect(got.state).toBe("finished");
+  });
+
+  it("keeps a needs-you prior round when no ask accompanies the retained start error", () => {
+    const got = page({ phase: "needs_you", start_error: "readonly_unsupported", agents: [agent] });
+    expect(got.state).toBe("needs_you");
+    expect(got.status.text).not.toContain("没启动起来");
+    expect(page({ phase: "needs_you", needs: { kind: "retry" }, start_error: "refused" }).state).toBe("start_failed");
+  });
+
+  it("keeps a legacy needs_you initial failure summary without prior-round evidence", () => {
+    for (const needs of [undefined, { kind: "retry" as const }]) {
+      const got = page({ phase: "needs_you", needs, start_error: "launcher_missing" }, { failure: "The launcher is unavailable" });
+      expect(got.state).toBe("start_failed");
+      expect(got.status.text).toBe("没启动起来：The launcher is unavailable");
+    }
+    expect(page({ phase: "needs_you", start_error: "launcher_missing", failed_start_superseded: true }).state).toBe("needs_you");
+    expect(page({ phase: "needs_you", needs: { kind: "question" }, start_error: "launcher_missing" }).state).toBe("needs_you");
+  });
+
   it("completed and cancelled say when, and have no deadline", () => {
     const at = iso(60);
     for (const got of [panel({ done_at: at, due_at: iso(120) }), page({ phase: "done", done_at: at, due_at: iso(120) })]) {
@@ -185,7 +219,7 @@ describe("what the card leaves out rather than guess", () => {
 
   it("an older manager's phase alone reads plainly", () => {
     expect(page({ phase: "working", agents: [agent] }).status.text).toBe("正在做");
-    expect(page({ phase: "needs_you", agents: [agent] }).status.text).toBe("等你处理");
+    expect(page({ phase: "needs_you", agents: [agent] }).status.text).toBe("需要你");
     expect(page({ phase: "waiting", agents: [agent] }).status.text).not.toContain("没开始");
   });
 });

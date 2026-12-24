@@ -14,6 +14,7 @@
 package outboundcomposeadapt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,9 +152,11 @@ func WithHookProviders(v any) ComponentOption {
 }
 
 // RecordNodeDocWriteWithHook is the single root delegate for a gated node
-// document write: it always emits the anonymous document observation, then
-// runs the legacy doc-brief ledger only outside ModeOff.
+// write: it exposes direct Bash CLI bypasses into ActionLedger's universal
+// denominator regardless of mode, emits the anonymous document observation,
+// and writes the legacy doc-brief ledger only outside ModeOff.
 func (c *Component) RecordNodeDocWriteWithHook(ctx context.Context, params json.RawMessage, mode outboundcompose.Mode) {
+	c.RecordNodeWriteBypassAudit(params)
 	c.HookObserveDocWrite(ctx, params)
 	if mode == outboundcompose.ModeOff {
 		return
@@ -161,18 +164,75 @@ func (c *Component) RecordNodeDocWriteWithHook(ctx context.Context, params json.
 	c.RecordNodeDocWrite(params)
 }
 
-// ShadowInboxReplyWithHook runs the neutral provider prepare shadow strictly in ModeShadow.
-// ModeOff and ModeEnforce perform zero shadow hook invocations.
+// ShadowInboxReplyWithHook runs production Inbox ModeShadow through CoreCompose asynchronously
+// via RunAsyncDetached (bounded by c.asyncSem with component.go panic recovery, zero inbox latency),
+// falling back to the legacy IPC hook only when test legacy hook fallback or hook-only setup is
+// active with no Core completer. ModeOff and ModeEnforce perform zero shadow invocations.
 func (c *Component) ShadowInboxReplyWithHook(ctx context.Context, mode outboundcompose.Mode, snap InboxShadowSnapshot) {
-	if mode != outboundcompose.ModeShadow {
+	if c == nil || mode != outboundcompose.ModeShadow {
 		return
 	}
-	c.HookPrepareInbox(ctx, snap)
+	if c.allowLegacyShadowHook() && c.resolveCoreCompleter(ctx) == nil {
+		c.HookPrepareInbox(ctx, snap)
+		return
+	}
+	if snap.eventID == "" {
+		snap.eventID = c.BeginMessageSendIngress()
+	}
+	if !snap.valid || strings.TrimSpace(snap.draft) == "" {
+		if c.actionLedger != nil && snap.eventID != "" {
+			c.actionLedger.UpdateEligibility(snap.eventID, snap.source, visiblewrite.OriginInboxAgent.String(), outboundreceipt.AudienceExternalHuman, false, outboundreceipt.EligibilitySkippedOther)
+		}
+		c.RecordFunnelEvent(NewFunnelEvent(
+			FunnelCheckerCompose, FunnelStageSkipped,
+			WithFunnelEventID(snap.eventID),
+			WithFunnelReason(FunnelReasonEmptyCandidate),
+			WithFunnelChannel(snap.source),
+			WithFunnelOrigin(visiblewrite.OriginInboxAgent.String()),
+			WithFunnelMode(FunnelModeShadow),
+		))
+		return
+	}
+	target, internalWS := ResolveInboxShadowTarget(snap.source, snap.larkFeedID, snap.larkIsGroup, snap.connThread, snap.mailThread, snap.mailFrom)
+	if target == "" {
+		if c.actionLedger != nil && snap.eventID != "" {
+			c.actionLedger.UpdateEligibility(snap.eventID, snap.source, visiblewrite.OriginInboxAgent.String(), outboundreceipt.AudienceExternalHuman, false, outboundreceipt.EligibilitySkippedOther)
+		}
+		c.RecordFunnelEvent(NewFunnelEvent(
+			FunnelCheckerCompose, FunnelStageSkipped,
+			WithFunnelEventID(snap.eventID),
+			WithFunnelReason(FunnelReasonUnknown),
+			WithFunnelChannel(snap.source),
+			WithFunnelOrigin(visiblewrite.OriginInboxAgent.String()),
+			WithFunnelMode(FunnelModeShadow),
+		))
+		return
+	}
+	ch, _ := resolveShadowChannelAndScope(snap.source, internalWS)
+	if c.actionLedger != nil && snap.eventID != "" {
+		c.actionLedger.UpdateEligibility(snap.eventID, ch.String(), visiblewrite.OriginInboxAgent.String(), outboundreceipt.AudienceExternalHuman, false, outboundreceipt.EligibilityEligible)
+	}
+	c.RecordFunnelEvent(NewFunnelEvent(
+		FunnelCheckerCompose, FunnelStageEligible,
+		WithFunnelEventID(snap.eventID),
+		WithFunnelChannel(snap.source),
+		WithFunnelOrigin(visiblewrite.OriginInboxAgent.String()),
+		WithFunnelMode(FunnelModeShadow),
+	))
+	req := buildInboxComposeRequest(
+		snap, target, internalWS, outboundcompose.ModeShadow,
+		WithAsyncDedupScope("shadow:"+cmp.Or(snap.eventID, "inbox:"+strings.TrimSpace(snap.itemID))),
+	)
+	if !c.CheckAsyncEligibility(req) {
+		return
+	}
+	c.RunAsyncDetached(req, func(context.Context, FrozenPublishResult) {})
 }
 
 // ShadowMessageSendWithHook records a ModeOff skip without invoking any provider/LLM, skips
-// shadow completely in ModeEnforce (avoiding double invocation), and runs the shadow prepare
-// fan-out strictly in ModeShadow for eligible external-human targets.
+// shadow completely in ModeEnforce (avoiding double invocation), and runs ModeShadow for eligible
+// external-human targets (routing production ModeShadow asynchronously through CoreCompose via
+// RunAsyncDetached with zero added card latency).
 func (c *Component) ShadowMessageSendWithHook(
 	ctx context.Context, mode outboundcompose.Mode,
 	machine, session, actionID, channel, target, accountScope, chatTitle, draft, ask, purpose string,
@@ -182,15 +242,37 @@ func (c *Component) ShadowMessageSendWithHook(
 	origin visiblewrite.Origin, eventID string,
 	ownerName ...string,
 ) bool {
-	effOrigin := normalizeOriginOrMain(origin)
-	effID := ResolveMessageSendIdentity(identity, prepOptions, defaultSender)
+	parsedPurpose, _ := visiblewrite.ParseIntentPurpose(strings.TrimSpace(purpose))
 	owner := ""
 	if len(ownerName) > 0 {
 		owner = ownerName[0]
 	}
+	return c.ShadowMessageSendWithIntent(
+		ctx, mode,
+		machine, session, actionID, actionID, channel, target, accountScope, chatTitle, draft, ask,
+		parsedPurpose, false, "", outboundcompose.OutboundIntent{},
+		identity, protoOpts, prepOptions, defaultSender, privacyBlocked,
+		mentions, replyTo, replyInThread, origin, eventID, owner,
+	)
+}
+
+// ShadowMessageSendWithIntent executes IM message_send ModeOff accounting or ModeShadow dispatch,
+// carrying verbatim, priorThreadRef, and structured OutboundIntent into CoreCompose asynchronously
+// via RunAsyncDetached so approval card display never blocks on the shadow model call.
+func (c *Component) ShadowMessageSendWithIntent(
+	ctx context.Context, mode outboundcompose.Mode,
+	machine, session, sendID, cardID, channel, target, accountScope, chatTitle, draft, ask string,
+	purpose visiblewrite.IntentPurpose, verbatim bool, priorThreadRef string, intent outboundcompose.OutboundIntent,
+	identity string, protoOpts []proto.SenderOption, prepOptions []assistantwire.InboxOutboundOption,
+	defaultSender proto.SenderKey, privacyBlocked bool,
+	mentions []connectorwire.OutboundMention, replyTo string, replyInThread bool,
+	origin visiblewrite.Origin, eventID, ownerName string,
+) bool {
+	effOrigin := normalizeOriginOrMain(origin)
+	effID := ResolveMessageSendIdentity(identity, prepOptions, defaultSender)
 	if mode == outboundcompose.ModeOff {
 		if c != nil && c.actionLedger != nil && eventID != "" {
-			aud := c.classifyMessageSendAudience(channel, target, chatTitle, owner, prepOptions, defaultSender)
+			aud := c.classifyMessageSendAudience(channel, target, chatTitle, ownerName, prepOptions, defaultSender)
 			c.actionLedger.UpdateEligibility(eventID, channel, effOrigin.String(), aud, false, outboundreceipt.EligibilitySkippedModeOff)
 		}
 		c.RecordFunnelEvent(NewFunnelEvent(
@@ -207,6 +289,7 @@ func (c *Component) ShadowMessageSendWithHook(
 	if mode != outboundcompose.ModeShadow {
 		return false
 	}
+	useLegacyHook := c.allowLegacyShadowHook() && c.resolveCoreCompleter(ctx) == nil
 	if privacyBlocked {
 		c.RecordFunnelEvent(NewFunnelEvent(
 			FunnelCheckerOutboundHook, FunnelStageSkipped,
@@ -217,13 +300,13 @@ func (c *Component) ShadowMessageSendWithHook(
 			WithFunnelIdentity(effID),
 			WithFunnelMode(FunnelModeShadow),
 		))
-	} else {
-		c.hookPrepareMessageSend(ctx, channel, accountScope, draft, ask, purpose, mentions,
-			c.hookMessageSendCoreScope(channel, target, chatTitle, ownerName, prepOptions, defaultSender),
+	} else if useLegacyHook {
+		c.hookPrepareMessageSend(ctx, channel, accountScope, draft, ask, purpose.String(), mentions,
+			c.hookMessageSendCoreScope(channel, target, chatTitle, []string{ownerName}, prepOptions, defaultSender),
 			effOrigin, eventID, effID)
 	}
-	ok, _, skipReason := c.messageSendComposeEligibility(identity, protoOpts, prepOptions, defaultSender, privacyBlocked, channel, target, chatTitle, owner)
-	aud := c.classifyMessageSendAudience(channel, target, chatTitle, owner, prepOptions, defaultSender)
+	ok, _, skipReason := c.messageSendComposeEligibility(identity, protoOpts, prepOptions, defaultSender, privacyBlocked, channel, target, chatTitle, ownerName)
+	aud := c.classifyMessageSendAudience(channel, target, chatTitle, ownerName, prepOptions, defaultSender)
 	if !ok {
 		if c != nil && c.actionLedger != nil && eventID != "" {
 			elig := outboundreceipt.EligibilitySkippedOther
@@ -256,6 +339,23 @@ func (c *Component) ShadowMessageSendWithHook(
 		WithFunnelIdentity(effID),
 		WithFunnelMode(FunnelModeShadow),
 	))
+	if c != nil && !useLegacyHook {
+		effSendID := cmp.Or(sendID, cardID, eventID)
+		req := BuildMessageSendAsyncRequest(
+			machine, session, effSendID, cardID, "shadow:"+cmp.Or(eventID, cardID, effSendID),
+			channel, target, accountScope, chatTitle, draft, ask,
+			purpose, verbatim, priorThreadRef, mentions, replyTo, replyInThread, string(defaultSender),
+			effOrigin, outboundcompose.ModeShadow,
+			WithAsyncEventID(eventID),
+			WithAsyncIdentity(effID),
+			WithAsyncIntent(intent),
+			WithAsyncGroupOptions(prepOptions, defaultSender),
+		)
+		if !c.CheckAsyncEligibility(req) {
+			return false
+		}
+		c.RunAsyncDetached(req, func(context.Context, FrozenPublishResult) {})
+	}
 	return true
 }
 

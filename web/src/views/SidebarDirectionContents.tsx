@@ -1,5 +1,6 @@
 // Content below a direction’s disclosure, loaded only when opened.
 import { memo, useMemo } from "react";
+import { sessionRowKey } from "../lib/child-sessions";
 import { t } from "../i18n";
 import {
   filedSessionRoute,
@@ -131,7 +132,7 @@ export default function SidebarDirectionContents({ node, mode, agentSessions, sh
     return isHiddenFiledSession ? list.filter((s) => !isHiddenFiledSession(s)) : list;
   }, [node.sessions, isHiddenFiledSession]);
   const { todos, direct } = useMemo(() => {
-    const sessions = new Map(agentSessions.map((s) => [`${s.machine_id}/${s.session_id}`, s]));
+    const sessions = new Map(agentSessions.map((s) => [sessionRowKey(s.machine_id, s.session_id, ""), s]));
     const placed = new Set<string>();
     const todos = (node.tasks ?? []).map((td) => directionTaskNode(td, sessions, placed, { keyPrefix: "direction:task:", folded: true, standIns: true }));
     const direct = mode === "pinned" ? [] : directionAgentNodes(orderFiledSessions(visibleSessions), sessions, placed, true);

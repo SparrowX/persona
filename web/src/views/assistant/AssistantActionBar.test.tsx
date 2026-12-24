@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate, t } from "../../i18n";
 import { requestRunningTray } from "../../lib/direct-waiting";
-import { getFeedState, loadFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
+import { getFeedState, loadFeed, setRoute, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { setAgentOpenMode } from "../../lib/agent-open";
@@ -21,7 +21,7 @@ import type { Interaction, Session } from "../../lib/types";
 import { dropToastsSaying, Toasts } from "../../ui/atoms";
 import { resetClearedFinishedCache } from "../../lib/finished-cleared";
 import { SOURCE_INLINE, SOURCE_NARROW } from "../../lib/task-source";
-import { AssistantActionBar, DOCK_CAPSULE, FeedLineView } from "./Tasks";
+import { AssistantActionBar, DOCK_CAPSULE, FeedLineView, RouteChip } from "./Tasks";
 import { TaskDock } from "./TaskRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -126,6 +126,47 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(entry("running").getAttribute("aria-expanded")).toBe("false");
     await act(async () => requestRunningTray(conversation));
     expect(entry("running").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("hides tray entries and closes an already-open tray consistently when plain flips on (#16898)", async () => {
+    const onTrayOpenChange = vi.fn();
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} onTrayOpenChange={onTrayOpenChange} /></StrictMode>);
+    });
+    await act(async () => {
+      entry("running").click();
+    });
+    expect(entry("running").getAttribute("aria-expanded")).toBe("true");
+    expect(onTrayOpenChange).toHaveBeenLastCalledWith(true);
+
+    // Switching to plain hides the tray, removes tray capsules, and reports tray closed.
+    await act(async () => {
+      root.render(<StrictMode><AssistantActionBar conversation={conversation} plain onTrayOpenChange={onTrayOpenChange} /></StrictMode>);
+    });
+    expect(entries()).toHaveLength(0);
+    expect(host.querySelector("[data-assistant-actionbar]")).toBeNull();
+    expect(onTrayOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("keeps an active RouteChip visible alongside plain AssistantActionBar so routed sends stay disclosed (#40459)", async () => {
+    await act(async () => {
+      setRoute(conversation, todo.id);
+      root.render(
+        <StrictMode>
+          <AssistantActionBar conversation={conversation} plain />
+          <RouteChip conversation={conversation} />
+        </StrictMode>,
+      );
+    });
+    expect(entries()).toHaveLength(0);
+    expect(host.textContent).toContain(todo.title);
+    const giveBack = host.querySelector<HTMLButtonElement>(`button[aria-label="${t("assistant-tasks.give_back")}"]`)!;
+    expect(giveBack).not.toBeNull();
+    await act(async () => {
+      giveBack.click();
+    });
+    expect(getFeedState().routes[conversation]).toBeUndefined();
+    expect(host.querySelector(`button[aria-label="${t("assistant-tasks.give_back")}"]`)).toBeNull();
   });
 
   it("shows the same held result and send outcome on the task card and In Progress row", async () => {

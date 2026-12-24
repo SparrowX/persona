@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT, account TEX
 CREATE TABLE IF NOT EXISTS guest_requests (
   id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0,
   created_at REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS trusted_requests (
+  id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '',
+  trigger TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS command_threads (
   command_group TEXT NOT NULL, chat TEXT NOT NULL, thread TEXT NOT NULL, created_at REAL NOT NULL,
@@ -64,6 +67,8 @@ class Store:
             self._db.execute("ALTER TABLE messages ADD COLUMN sender_type TEXT NOT NULL DEFAULT ''")
         if "recalled" not in columns:
             self._db.execute("ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0")
+        if "deleted" not in columns:
+            self._db.execute("ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
         # Older chats have no verified mute or feed state. Keep their existing inbox behavior until a refresh succeeds.
         columns = {r["name"] for r in self._db.execute("PRAGMA table_info(chats)")}
         if "mute" not in columns:
@@ -105,20 +110,30 @@ class Store:
             return cur.rowcount
 
     def add_message(self, m, sender_name, mine, *, history_only=False):
-        """Keeps a message once; True when it is new."""
-        return self._do(
+        """Keeps a message once; True when it is new. If an existing message is later seen as recalled or deleted,
+        persists that state while still returning False."""
+        recalled = 1 if m.get("recalled") else 0
+        deleted = 1 if m.get("deleted") else 0
+        inserted = self._do(
             "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
-            " at_me, at_all, sender_type, recalled, media, mentions, markdown, in_topic, history_only)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
             m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
             1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
-            1 if m.get("recalled") else 0, json.dumps(m.get("media") or [], ensure_ascii=False),
+            recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
             json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
             1 if m.get("in_topic") else 0, int(history_only)) > 0
+        if not inserted and (recalled or deleted):
+            self._do("UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
+                     recalled, deleted, m["id"])
+        return inserted
 
     def mark_recalled(self, msg_id):
         self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
+
+    def mark_deleted(self, msg_id):
+        self._do("UPDATE messages SET deleted = 1 WHERE id = ?", str(msg_id))
 
     def update_message_text(self, msg_id, text):
         self._do("UPDATE messages SET text = ? WHERE id = ?", str(text), str(msg_id))
@@ -247,7 +262,7 @@ class Store:
     def search_messages(self, query="", *, chat="", sender="", at_me=False, mine_only=False,
                         since=0, until=0, limit=20, offset=0):
         """Local SQLite fallback message search, newest first."""
-        clauses, args = ["type != 'SYSTEM'", "recalled = 0"], []
+        clauses, args = ["type != 'SYSTEM'", "recalled = 0", "deleted = 0"], []
         if query:
             clauses.append("text LIKE ?")
             args.append("%" + query + "%")
@@ -344,6 +359,7 @@ class Store:
             gone = cur.rowcount
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM trusted_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM meta WHERE key GLOB 'route:*' AND substr(key, 7) NOT IN (SELECT id FROM messages)")
             self._db.commit()
             if gone > 0:
@@ -390,6 +406,10 @@ class Store:
     def sent_message(self, ident, account):
         return self._one("SELECT 1 FROM sends WHERE result = ? AND account = ?", ident, account) is not None
 
+    def record_sent_message(self, key, ident, account):
+        """Durably record an echoed outgoing message id so sent_message recognizes it."""
+        self._do("INSERT OR IGNORE INTO sends (key, result, account) VALUES (?, ?, ?)", key, ident, account)
+
     def set_name(self, key, name):
         self._do("INSERT INTO names (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", key, name)
 
@@ -428,6 +448,17 @@ class Store:
         """Marks that an answer was sent; delivery idempotency itself stays in the sends table keyed by ref."""
         self._do("UPDATE guest_requests SET claimed = 1 WHERE id = ?", msg_id)
 
+    def register_trusted_request(self, msg_id, chat, sender, scope, trigger, created_at):
+        """Records a trusted-sender full /agent request handed to the hub so channel.send can verify it across restarts."""
+        self._do(
+            "INSERT INTO trusted_requests (id, chat, sender, scope, trigger, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET chat = excluded.chat, sender = excluded.sender,"
+            " scope = excluded.scope, trigger = excluded.trigger",
+            msg_id, chat, sender, scope, trigger, created_at)
+
+    def trusted_request(self, msg_id):
+        return self._one("SELECT * FROM trusted_requests WHERE id = ?", msg_id)
+
     def finish_send(self, key, result, *, owner=None):
         self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"
                  " AND (account IS NULL OR owner IS NOT NULL)",
@@ -452,5 +483,6 @@ def _message(row):
     row["at_me"] = bool(row.get("at_me"))
     row["at_all"] = bool(row.get("at_all"))
     row["recalled"] = bool(row.get("recalled"))
+    row["deleted"] = bool(row.get("deleted"))
     row["in_topic"] = bool(row.get("in_topic"))
     return row

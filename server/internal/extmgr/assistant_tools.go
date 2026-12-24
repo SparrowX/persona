@@ -87,15 +87,15 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 		return assistantNames[name]
 	}
 	taken := map[string]bool{}
-	// Snapshots (not List) copies each mutable Record under the registry lock and shares the immutable effective
-	// Manifest, so a concurrent contribution switch (SetContribution writes the record and replaces Manifest under
-	// that lock) cannot race this walk's reads of p.Record/p.Manifest. The returned per-p copy is private to the
-	// walk; the manifest it points at is published immutable.
-	for _, p := range ps.reg.Snapshots() {
-		if !p.Record.Enabled || p.Problem != "" || p.Manifest == nil || extension.DeclaresMemorySources(p) {
+	// MCPToolOffers (not List) yields enabled, problem-free, memory-free entries as Records snapshotted under the
+	// registry lock that share the immutable effective Manifest, so a concurrent contribution switch (SetContribution
+	// writes the record and replaces Manifest under that lock) cannot race this walk's reads. The snapshots and items are
+	// cached until the registry's next write and shared read-only between listings; the manifest is published immutable.
+	for p, items := range ps.reg.MCPToolOffers() {
+		if !h.claimedModuleContributes(p.Record.ID) {
 			continue
 		}
-		for _, item := range p.Manifest.MCPTools() {
+		for _, item := range items {
 			name := string(item.ID)
 			switch {
 			case taken[name]:
@@ -215,8 +215,8 @@ func (h *Manager) ExternalDataTool(name string) bool {
 // held and woken (Hold + Wait) before the call; the call itself is bounded by mcpToolCallTimeout. Errors are mapped
 // to model-facing text with the tool name, as connector errors are; nothing here retries.
 func (h *Manager) callMCPTool(ctx context.Context, by asker, t offeredTool, args json.RawMessage, assistant bool) proto.ToolResult {
-	if !h.healthFormalCallAllowed(ctx, t.ext, false) {
-		return proto.TextResult(string(t.item.ID)+": the Health provider is not active for this installation", true)
+	if !h.moduleCallAllowed(ctx, t.ext, false) {
+		return proto.TextResult(string(t.item.ID)+": the module provider is not active for this installation", true)
 	}
 	res := h.extensions.get(t.ext.Record.ID).invokeMCPTool(ctx, by, t, args, assistant)
 	if !res.IsError {

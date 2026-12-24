@@ -499,8 +499,10 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// start_error. Present only when start_error is present; absent from older managers, whose clients must retain
     /// the legacy detail fallback.
     public var failedStartSuperseded: Bool?
+    /// Server close blocker; absent when completion is allowed or the task is closed.
+    public var closeGuard: TodoCloseGuard?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil, closeGuard: TodoCloseGuard? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -524,6 +526,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.quiet = quiet
         self.priority = priority
         self.failedStartSuperseded = failedStartSuperseded
+        self.closeGuard = closeGuard
     }
 
     enum CodingKeys: String, CodingKey {
@@ -550,6 +553,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case quiet
         case priority
         case failedStartSuperseded = "failed_start_superseded"
+        case closeGuard = "close_guard"
     }
 
     public init(from decoder: Decoder) throws {
@@ -577,6 +581,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet)
         self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
         self.failedStartSuperseded = try c.decodeIfPresent(Bool.self, forKey: .failedStartSuperseded)
+        self.closeGuard = try c.decodeIfPresent(TodoCloseGuard.self, forKey: .closeGuard)
     }
 }
 
@@ -744,10 +749,14 @@ public nonisolated struct TaskWritten: Codable, Hashable, Sendable {
     public var priority: CoreTaskPriority?
     /// Whether the task is muted from supervision and digest nudges; always present.
     public var quiet: Bool
+    /// Monotonic server-owned state revision advanced on every committed edit or lifecycle transition (#39867).
+    /// Omitted when zero or from older managers; pass as expected_version on PATCH or cancel for optimistic
+    /// concurrency control.
+    public var stateRevision: Int64?
     /// The bound external run, when one exists.
     public var externalRun: TaskExternalRun?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), notes: String = "", createdAt: String = "", updatedAt: String = "", doneAt: String? = nil, reopenedAt: String? = nil, seenAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, priority: CoreTaskPriority? = nil, quiet: Bool = false, externalRun: TaskExternalRun? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), notes: String = "", createdAt: String = "", updatedAt: String = "", doneAt: String? = nil, reopenedAt: String? = nil, seenAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, priority: CoreTaskPriority? = nil, quiet: Bool = false, stateRevision: Int64? = nil, externalRun: TaskExternalRun? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -762,6 +771,7 @@ public nonisolated struct TaskWritten: Codable, Hashable, Sendable {
         self.project = project
         self.priority = priority
         self.quiet = quiet
+        self.stateRevision = stateRevision
         self.externalRun = externalRun
     }
 
@@ -780,6 +790,7 @@ public nonisolated struct TaskWritten: Codable, Hashable, Sendable {
         case project
         case priority
         case quiet
+        case stateRevision = "state_revision"
         case externalRun = "external_run"
     }
 
@@ -799,6 +810,7 @@ public nonisolated struct TaskWritten: Codable, Hashable, Sendable {
         self.project = try c.decodeIfPresent(String.self, forKey: .project)
         self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
         self.quiet = try c.decode(Bool.self, forKey: .quiet)
+        self.stateRevision = try c.decodeIfPresent(Int64.self, forKey: .stateRevision)
         self.externalRun = try c.decodeIfPresent(TaskExternalRun.self, forKey: .externalRun)
     }
 }

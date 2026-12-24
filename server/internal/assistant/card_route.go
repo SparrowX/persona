@@ -58,12 +58,12 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction, un
 		return proto.Resolution{}, false, nil
 	}
 	sess, ok := s.nodeSession(s.canonical(ix.MachineID), ix.SessionID)
-	loop, write, read := dispatchcap.NativeClaims(ix)
+	loop, write, read, externalRead := dispatchcap.NativeClaims(ix)
 	bound := ok && !persona && sess.Cwd != "" && sess.Cwd == ix.Cwd
 	safe := false
 	if ix.Kind == proto.IxPermission && !persona && tool == "Bash" {
 		var ask bool // an inspection its computer did not prove goes to a person at every level, never a denial
-		if safe, ask, *unconfirmed = dispatchcap.BashInspection(ix, bound && loop, read); ask || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) {
+		if safe, ask, *unconfirmed = dispatchcap.BashInspectionWithNodeProof(ix, bound && loop, read, bound && externalRead); ask || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) {
 			return proto.Resolution{}, false, nil
 		}
 	}
@@ -79,7 +79,17 @@ func (s *Service) capabilityDecide(ctx context.Context, ix proto.Interaction, un
 	switch {
 	case rule.Verdict == "allow":
 		allow := true
-		r = proto.Resolution{Allow: &allow}
+		if ix.Kind == proto.IxPlan {
+			mode := proto.ModeBypass
+			if ix.PlanThen != "" && ix.PlanThen != proto.ModePlan {
+				mode = ix.PlanThen
+			} else if ok && sess.PermissionMode != "" && sess.PermissionMode != proto.ModePlan {
+				mode = sess.PermissionMode
+			}
+			r = proto.Resolution{Approve: &allow, Mode: mode}
+		} else {
+			r = proto.Resolution{Allow: &allow}
+		}
 	case rule.Verdict == "deny" && ix.Kind == proto.IxPlan:
 		r = cardreceipt.PolicyDenyResolution(s.lang(ctx), cardreceipt.KindPlan, rule.Reason)
 	case rule.Verdict == "deny":
@@ -127,12 +137,22 @@ func (s *Service) directSessionLevel(ctx context.Context, ix proto.Interaction) 
 		return capabilityadapt.ResolvedLevel(capability, legacyMode).Level
 	}
 	if st := s.custodyStore(); st != nil {
-		if row, err := st.Custody(ctx, machine, ix.SessionID); err == nil && row != nil && dispatchcap.CustodyRowPromotesReadonly(row.Origin, row.ResolvedLaunch, lvl) {
-			return capabilityadapt.Level(true, "").Level, nil
+		if row, err := st.Custody(ctx, machine, ix.SessionID); err == nil && row != nil {
+			if dispatchcap.CustodyRowPromotesReadonly(row.Origin, row.ResolvedLaunch, lvl) {
+				return capabilityadapt.Level(true, "").Level, nil
+			}
+			if dispatchcap.CustodyRowAutonomousFull(row.ResolvedLaunch, lvl) {
+				return capabilityadapt.Level(false, proto.ModeBypass).Level, nil
+			}
 		}
 	}
-	if link, ok := s.lookupSubagentLink(ctx, machine, ix.SessionID); ok && dispatchcap.LinkPromotesReadonly(link.Origin, link.ResolvedLaunch, lvl) {
-		return capabilityadapt.Level(true, "").Level, nil
+	if link, ok := s.lookupSubagentLink(ctx, machine, ix.SessionID); ok {
+		if dispatchcap.LinkPromotesReadonly(link.Origin, link.ResolvedLaunch, lvl) {
+			return capabilityadapt.Level(true, "").Level, nil
+		}
+		if dispatchcap.LinkAutonomousFull(link.ResolvedLaunch, lvl) {
+			return capabilityadapt.Level(false, proto.ModeBypass).Level, nil
+		}
 	}
 	return capabilityadapt.Level(false, sess.PermissionMode).Level, nil
 }
@@ -513,7 +533,7 @@ func (s *Service) ownerCardScreenReason(ctx context.Context, ix proto.Interactio
 // hardOwnerOnlyDirect reports whether card ix is a hard owner-only card that must go straight to the owner instead of
 // waiting on a supervision ladder.
 func (s *Service) hardOwnerOnlyDirect(ctx context.Context, ix proto.Interaction) bool {
-	if s.releaseWithinCustody(ctx, ix) {
+	if s.releaseWithinCustody(ctx, ix) || ix.Kind == proto.IxPermission && s.inputCardSource(ix, false) == cardConfirmOutbound && s.internalCard(ix) {
 		return false
 	}
 	return cardpolicy.HardOwnerOnlyDirect(ix, s.ownerCardScreenReason(ctx, ix))

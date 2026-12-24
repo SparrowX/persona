@@ -14,6 +14,7 @@ import {
 } from "./sidebar-time-sort";
 import { timeMs } from "./times";
 import type { Session } from "./types";
+import { sessionRowKey } from "./child-sessions";
 
 export const DIRECTIONS_FOLD_KEY = "directions";
 const PINNED_ORDER_PREFIX = "persona.sidebar-pinned-order:";
@@ -128,7 +129,7 @@ export function directionRowKey(entry: SidebarDirectionEntry): string {
   if (entry.conversation) return `j:${entry.conversation.session_id}`;
   const mid = entry.external?.machine_id;
   const sid = entry.external?.session_id;
-  return mid && sid ? `s:${mid}/${sid}` : `j:${entry.id}`;
+  return mid && sid ? sessionRowKey(mid, sid) : `j:${entry.id}`;
 }
 
 /** Returns the direction ID matching the currently active/located sidebar key, if any. */

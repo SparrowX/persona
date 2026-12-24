@@ -149,7 +149,22 @@ func (s *Component) routes() {
 			return
 		}
 		kb.FilterDetail(d, hidden)
-		out := map[string]any{"detail": d}
+		var detailPayload any = d
+		if d.Kind == kb.KindRecording && s.full(r) {
+			explanations, privateAsks := e.Store.ReadPrivateLive(d.ID)
+			if len(explanations) > 0 || len(privateAsks) > 0 {
+				detailPayload = struct {
+					*kb.Detail
+					Explanations json.RawMessage `json:"explanations,omitempty"`
+					PrivateAsks  json.RawMessage `json:"private_asks,omitempty"`
+				}{
+					Detail:       d,
+					Explanations: explanations,
+					PrivateAsks:  privateAsks,
+				}
+			}
+		}
+		out := map[string]any{"detail": detailPayload}
 		if d.Kind == kb.KindRecording {
 			out["supports_expected_pinned"] = true
 		}

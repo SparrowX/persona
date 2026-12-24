@@ -14,6 +14,7 @@ import type { Todo, SessionLookup } from "../../lib/todos";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { DisclosureSection } from "../../ui/DisclosureSection";
+import { taskStoryCriterionConfidence, type StoryConfidence } from "../../lib/task-story";
 import { AcceptanceEvidence } from "./AcceptanceEvidence";
 import { acceptanceRecheckText } from "./acceptance-recheck";
 import { CriterionHead, CRITERION_BODY } from "./CriterionLine";
@@ -90,7 +91,7 @@ export function ReviewChecklist({
     lookup,
   };
   const counted = list.filter((c) => c.mark !== "unchecked");
-  const criterionRows = list.map((c) => <CriterionRow key={`${todo.manager ?? ""}/${todo.id}/${c.criterion}`} todo={todo} entry={c} authorCtx={authorCtx} verificationDetails={verificationDetails} compact={compact} />);
+  const criterionRows = list.map((c) => <CriterionRow key={`${todo.manager ?? ""}/${todo.id}/${c.criterion}`} todo={todo} entry={c} authorCtx={authorCtx} verificationDetails={verificationDetails} compact={compact} confidence={taskStoryCriterionConfidence(c, Date.now())} />);
   if (verificationDetails) return list.length > 0 && (
     <DisclosureSection data-verify-drawer-checks bodyId={detailsId} lazy chevron="end"
       className="min-w-0 rounded-control border border-line text-meta"
@@ -159,16 +160,19 @@ function CriterionBy({ entry: c, authorCtx }: { entry: ChecklistEntry; authorCtx
 
 /** Where the owner checks the result only their own current pass folds by default: unresolved or expired proof stays
  *  visible. Beside the task's own card (`compact`) each is one line, its evidence on a click. */
-function CriterionRow({ todo, entry: c, authorCtx, verificationDetails = false, compact = false }: { todo: Todo; entry: ChecklistEntry; authorCtx: EvidenceAuthorContext; verificationDetails?: boolean; compact?: boolean }) {
+function CriterionRow({ todo, entry: c, authorCtx, verificationDetails = false, compact = false, confidence }: { todo: Todo; entry: ChecklistEntry; authorCtx: EvidenceAuthorContext; verificationDetails?: boolean; compact?: boolean; confidence: StoryConfidence }) {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const passed = c.mark === "met" && c.by?.trim() === "user";
   const open = compact ? expanded : !passed || expanded;
   const m = MARK[c.mark];
+  const reported = c.mark === "met" && c.by?.trim().startsWith("agent:") === true && confidence !== "verified";
+  const state = reported ? t("task-story.criterion_reported_met") : t(`criterion-review.acceptance_${c.mark}`);
+  const sourceTone = reported ? "text-orange" : m.className;
   return (
-    <li data-mark={c.mark} className={compact ? "min-w-0" : cx("py-3 text-meta first:pt-2 last:pb-1", verificationDetails && "col-span-full")}>
-      {compact ? <CriterionHead text={c.criterion} mark={c.mark} state={t(`criterion-review.acceptance_${c.mark}`)} open={open} toggleExpanded={() => setExpanded(!expanded)} bodyId={bodyId} /> : <div className="flex items-baseline gap-2">
-        <span aria-label={m.label()} className={cx("inline-flex shrink-0 items-center gap-1 text-meta", m.className)}>{c.mark === "unchecked" && <Icon name="minus" size={13} stroke={2.4} />}{t(`criterion-review.acceptance_${c.mark}`)}</span>
+    <li data-mark={c.mark} data-story-confidence={confidence} className={compact ? "min-w-0" : cx("py-3 text-meta first:pt-2 last:pb-1", verificationDetails && "col-span-full")}>
+      {compact ? <CriterionHead text={c.criterion} mark={c.mark} state={state} open={open} toggleExpanded={() => setExpanded(!expanded)} bodyId={bodyId} confidence={reported ? "reported" : undefined} /> : <div className="flex items-baseline gap-2">
+        <span aria-label={m.label()} className={cx("inline-flex shrink-0 items-center gap-1 text-meta", sourceTone)}>{c.mark === "unchecked" && <Icon name="minus" size={13} stroke={2.4} />}{state}</span>
         {passed ? <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setExpanded(!expanded)} className="touch-hit flex min-w-0 items-center gap-1 text-left text-ink pointer-coarse:min-h-11">
           <span className="min-w-0 [overflow-wrap:anywhere]">{c.criterion}</span><Icon name={open ? "chevron" : "chevronRight"} size={12} className="shrink-0 text-ink-3" />
         </button> : <span className="min-w-0 text-ink [overflow-wrap:anywhere]">{c.criterion}</span>}

@@ -6,7 +6,9 @@ review-only. GitHub writes and merging require explicit local opt-in.
 """
 import argparse
 import fcntl
+import hashlib
 import json
+import math
 import os
 import queue
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +29,7 @@ import pr_watch_merge
 import pr_watch_common
 import pr_watch_repair
 import pr_watch_recovery
-from pr_watch_review import review as semantic_review
+from pr_watch_review import FINDING_CATEGORIES, MANUAL_REPAIR_CATEGORIES, MAX_P2_FINDINGS, REVIEW_GUIDE_POLICY_VERSION, review as semantic_review
 import pr_watch_human
 from pr_watch_local_gate import require_local_gate, LocalGateError
 from pr_watch_verify import verify
@@ -38,6 +40,11 @@ import host_bash  # noqa: E402
 FORMAT_VERSION = 1
 VERIFICATION_POLICY_VERSION = 3
 REVIEW_POLICY_VERSION = 3
+# Blocking-policy version 2: P0 and P1 semantic findings block; P2 remains a
+# published note. Records and credentials from the earlier P0-only policy have
+# no version marker or an older one and must be reviewed again.
+BLOCKING_POLICY_VERSION = 2
+BLOCKING_SEVERITIES = ("P0", "P1")
 REPAIR_LIMIT = 3
 INFRASTRUCTURE_ATTEMPT_LIMIT = 3
 # `gh pr list` returns the newest PRs first and pages through `--limit` itself,
@@ -47,6 +54,350 @@ MERGE_VERIFY_INFRA_EXIT = 2
 MERGE_VERIFY_REFUSAL_EXIT = 3
 MERGE_VERIFY_INFRA_WINDOW_SECONDS = 3600
 MERGE_VERIFY_INFRA_MAX_NOTICES = 2
+REVIEW_GUIDE_TERMINAL_OUTCOMES = (
+    "merged", "continuation", "repair_exhausted", "repair_published",
+    "repair_comment_pending", "stale_closed", "stale_close_pending",
+    "human_changes_requested", "human_commented",
+)
+HUMAN_DISABLED_PRESERVED_OUTCOMES = (
+    "merged", "continuation", "repair_exhausted", "repair_published",
+    "repair_comment_pending", "stale_closed", "stale_close_pending",
+)
+PENDING_PUBLICATION_FIELDS = (
+    "pending_findings", "pending_publication_head", "pending_publication_base",
+    "pending_publication_attempts", "pending_publication_retry_after",
+)
+
+
+def semantic_review_fingerprint(repo, number, head, findings):
+    """Versioned fingerprint binding a semantic verdict to the guide loader and blocking policy."""
+    return fingerprint(repo, number, head,
+                       "semantic-guide-v%d-blocking-v%d" % (
+                           REVIEW_GUIDE_POLICY_VERSION, BLOCKING_POLICY_VERSION), findings)
+
+
+def semantic_credential(head, base, semantic, findings, review_fingerprint=None):
+    """Structured credential stored next to semantic evidence for strict verification."""
+    payload = json.dumps([BLOCKING_POLICY_VERSION, REVIEW_GUIDE_POLICY_VERSION, semantic,
+                          head, base, findings, review_fingerprint],
+                         ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return {"blocking_policy": BLOCKING_POLICY_VERSION,
+            "guide_policy": REVIEW_GUIDE_POLICY_VERSION, "semantic": semantic,
+            "head": head, "base": base, "digest": digest}
+
+
+def guide_evidence_current(item):
+    """True only when the semantic result itself carries matching guide and blocking-policy credentials."""
+    if not isinstance(item, dict):
+        return False
+    credential = item.get("semantic_credential")
+    if not isinstance(credential, dict):
+        return False
+    if credential.get("blocking_policy") != BLOCKING_POLICY_VERSION:
+        return False
+    if credential.get("guide_policy") != REVIEW_GUIDE_POLICY_VERSION:
+        return False
+    if item.get("blocking_policy") != BLOCKING_POLICY_VERSION:
+        return False
+    if item.get("review_guide_policy") != REVIEW_GUIDE_POLICY_VERSION:
+        return False
+    expected = semantic_credential(item.get("head"), item.get("base"), item.get("semantic"),
+                                   item.get("findings") or [], item.get("review_fingerprint"))
+    return credential == expected
+
+
+def human_approval_current(item):
+    """True only for a semantic pass backed by a real exact-head APPROVED human review."""
+    if not isinstance(item, dict) or item.get("semantic") != "passed":
+        return False
+    if item.get("semantic_source") != "human":
+        return False
+    review = item.get("human_review")
+    if not isinstance(review, dict) or review.get("state") != pr_watch_human.APPROVED:
+        return False
+    head = item.get("head")
+    if not isinstance(head, str) or not SHA.fullmatch(head):
+        return False
+    if review.get("commit_id") != head:
+        return False
+    review_id = review.get("id")
+    if not isinstance(review_id, int) or isinstance(review_id, bool) or review_id < 1:
+        return False
+    if not isinstance(review.get("login"), str) or not review["login"].strip():
+        return False
+    # An old watcher's automatic review fingerprint cannot masquerade as a human approval.
+    if item.get("review_fingerprint") is not None:
+        return False
+    return True
+
+
+def has_inherited_human_source(item):
+    """True for an automatic review result carrying stale human-source markers."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("semantic_source") != "human" and item.get("human_review") is None:
+        return False
+    if human_approval_current(item):
+        return False
+    return item.get("semantic") == "findings" or item.get("review_fingerprint") is not None
+
+
+def clear_inherited_human_source(item):
+    """Remove inherited human markers while keeping automatic findings and repairs."""
+    if not has_inherited_human_source(item):
+        return False
+    item.pop("semantic_source", None)
+    item.pop("human_review", None)
+    return True
+
+
+def exact_evidence_key(repo, number, base, head):
+    return repo + "#" + str(number) + "@" + str(base) + ".." + str(head)
+
+
+DEADLINE_FIELDS = ("retry_after", "merge_retry_after", "pending_publication_retry_after")
+UNRESOLVED_BY_HEAD_FIELD = "unresolved_blocking_by_head"
+STATE_CORRUPTION_FIELD = "state_corruption"
+FINDING_SEVERITIES = ("P0", "P1", "P2")
+
+
+def valid_finding(finding, severities=FINDING_SEVERITIES):
+    """A finding must carry safe, hashable anchor fields and review text."""
+    if not isinstance(finding, dict):
+        return False
+    path = finding.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return False
+    line = finding.get("line")
+    if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+        return False
+    if finding.get("severity") not in severities:
+        return False
+    if "category" in finding and finding.get("category") not in FINDING_CATEGORIES:
+        return False
+    if not isinstance(finding.get("summary"), str):
+        return False
+    if not isinstance(finding.get("suggestion"), str):
+        return False
+    return True
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def valid_retry_deadline(value):
+    number = _finite_number(value)
+    return number is not None and number > 0
+
+
+def stored_deadline(value):
+    number = _finite_number(value)
+    if number is None or number < 0:
+        return None
+    return value
+
+
+def latest_deadline(*values):
+    valid = [value for value in values if valid_retry_deadline(value)]
+    return max(valid, key=float) if valid else None
+
+
+def normalize_deadline_fields(item, coalesce=False):
+    """Coerce every persisted deadline to a finite non-negative number (never bool)."""
+    if not isinstance(item, dict):
+        return False
+    changed = False
+    for field in DEADLINE_FIELDS:
+        if field not in item or item[field] is None:
+            continue
+        if stored_deadline(item[field]) is None:
+            fallback = stored_deadline(item.get("retry_after")) if field != "retry_after" else None
+            item[field] = fallback if valid_retry_deadline(fallback) else 0
+            changed = True
+    if (coalesce and item.get("outcome") == "merge_failed"
+            and not item.get("blocking") and not item.get("merge_verify_blocked")):
+        deadline = latest_deadline(item.get("retry_after"), item.get("merge_retry_after"))
+        if deadline is not None:
+            if item.get("retry_after") != deadline:
+                item["retry_after"] = deadline
+                changed = True
+            if item.get("merge_retry_after") != deadline:
+                item["merge_retry_after"] = deadline
+                changed = True
+    return changed
+
+
+def needs_deadline_normalization(item):
+    if not isinstance(item, dict):
+        return False
+    probe = dict(item)
+    return normalize_deadline_fields(probe)
+
+
+def merge_evidence_ready(item, repo, number, pr, respect_human_reviews=True):
+    """True only for exact-head/base valid semantic evidence with completed verification."""
+    if not isinstance(item, dict):
+        return False
+    head, base = pr.get("headRefOid"), pr.get("baseRefOid")
+    if not isinstance(head, str) or not isinstance(base, str):
+        return False
+    if item.get("head") != head or item.get("base") != base:
+        return False
+    if item.get("evidence_key") != exact_evidence_key(repo, number, base, head):
+        return False
+    if item.get("format") != FORMAT_VERSION:
+        return False
+    if item.get("semantic") != "passed":
+        return False
+    if item.get("outcome") in REVIEW_GUIDE_TERMINAL_OUTCOMES:
+        return False
+    human_exempt = False
+    if item.get("semantic_source") == "human":
+        if not respect_human_reviews or not human_approval_current(item):
+            return False
+        human_exempt = True
+    elif not guide_evidence_current(item):
+        return False
+    if not human_exempt:
+        if blocking_findings(item.get("findings", [])):
+            return False
+        pending = pending_publication(item)
+        if pending and pending.get("head") == head and blocking_findings(pending["findings"]):
+            return False
+        if unresolved_blocking_findings_for_head(item, head):
+            return False
+    if item.get("verification") not in ("passed", "base_failure"):
+        return False
+    if item.get("verification_policy") != VERIFICATION_POLICY_VERSION:
+        return False
+    return True
+
+
+def pending_publication(item):
+    """Return the findings publication task separately from any semantic verdict."""
+    if not isinstance(item, dict):
+        return None
+    explicit = item.get("pending_findings")
+    if isinstance(explicit, list) and explicit and all(isinstance(finding, dict) for finding in explicit):
+        attempts = item.get("pending_publication_attempts", 0)
+        retry_after = stored_deadline(item.get("pending_publication_retry_after"))
+        if retry_after is None:
+            retry_after = stored_deadline(item.get("retry_after"))
+        if retry_after is None:
+            retry_after = 0
+        return {"findings": list(explicit),
+                "head": item.get("pending_publication_head") or item.get("head"),
+                "base": item.get("pending_publication_base") or item.get("base"),
+                "attempts": attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0 else 0,
+                "retry_after": retry_after}
+    findings = item.get("findings")
+    if (isinstance(findings, list) and findings and not item.get("review_posted")
+            and item.get("semantic") in ("passed", "findings")
+            and all(isinstance(finding, dict) for finding in findings)):
+        attempts = item.get("publication_attempts", 0)
+        retry_after = stored_deadline(item.get("retry_after"))
+        return {"findings": list(findings),
+                "head": item.get("head"), "base": item.get("base"),
+                "attempts": attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts >= 0 else 0,
+                "retry_after": retry_after if retry_after is not None else 0}
+    return None
+
+
+def detach_pending_publication(item):
+    """Move an unpublished finding task out of the verdict fields before invalidation."""
+    pending = pending_publication(item)
+    if not pending:
+        return None
+    item["pending_findings"] = list(pending["findings"])
+    item["pending_publication_head"] = pending["head"]
+    item["pending_publication_base"] = pending["base"]
+    item["pending_publication_attempts"] = pending["attempts"]
+    item["pending_publication_retry_after"] = pending["retry_after"]
+    return pending
+
+
+def pending_finding_publication_due(item):
+    """True when an unpublished real finding has reached its retry time."""
+    pending = pending_publication(item)
+    if not pending:
+        return False
+    retry_after = pending["retry_after"]
+    if not valid_retry_deadline(retry_after):
+        return True
+    return retry_after <= time.time()
+
+
+def has_cached_human_evidence(item):
+    """True when the record carries a cached human review decision."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("semantic_source") == "human" or item.get("human_review") is not None:
+        return True
+    return item.get("outcome") in ("human_changes_requested", "human_commented")
+
+
+def stale_review_guide_evidence(item, respect_human_reviews=True):
+    """True when a semantic pass is not bound to the trusted guide and blocking policy or a human credential."""
+    if not isinstance(item, dict):
+        return False
+    if not respect_human_reviews and has_cached_human_evidence(item):
+        return item.get("outcome") not in HUMAN_DISABLED_PRESERVED_OUTCOMES
+    if item.get("semantic") != "passed":
+        return False
+    if item.get("semantic_source") == "human":
+        return not human_approval_current(item)
+    if item.get("outcome") in REVIEW_GUIDE_TERMINAL_OUTCOMES:
+        return False
+    return not guide_evidence_current(item)
+
+
+def invalidate_stale_review_evidence(item, respect_human_reviews=True):
+    """Clear old watcher semantic pass evidence while keeping gates, pending publication and refusal state."""
+    if not stale_review_guide_evidence(item, respect_human_reviews=respect_human_reviews):
+        return False
+    sync_unresolved_bindings(item)
+    pending = detach_pending_publication(item)
+    sync_unresolved_bindings(item)
+    merge_retry_after = latest_deadline(
+        item.get("merge_retry_after"),
+        item.get("retry_after") if item.get("outcome") == "merge_failed" else None)
+    merge_failure = item.get("merge_failure")
+    if not merge_failure and item.get("outcome") == "merge_failed":
+        merge_failure = item.get("failure")
+    for field in ("semantic", "findings", "review_fingerprint", "review_posted",
+                  "published_findings", "published_fingerprint", "success_posted",
+                  "review_attempts", "publication_attempts", "review_guide_policy",
+                  "blocking_policy", "semantic_credential", "semantic_source", "human_review"):
+        item.pop(field, None)
+    if merge_failure:
+        item["merge_failure"] = merge_failure
+    item["outcome"] = "retry"
+    item["retry_after"] = 0
+    item["retry_reason"] = "semantic_review"
+    item["review_attempts"] = 0
+    item["publication_attempts"] = 0
+    if pending:
+        # The pending publication task, its retry budget and its backoff window
+        # are independent of the invalidated semantic verdict.
+        item["findings"] = list(pending["findings"])
+        item["review_posted"] = False
+        item["publication_attempts"] = pending["attempts"]
+        if valid_retry_deadline(pending["retry_after"]):
+            item["retry_after"] = pending["retry_after"]
+    item.pop("merge_retry_after", None)
+    if merge_retry_after is not None:
+        item["merge_retry_after"] = merge_retry_after
+    normalize_deadline_fields(item)
+    sync_unresolved_bindings(item)
+    return True
 
 
 class MergeVerifyRefusalError(WatchError):
@@ -58,13 +409,227 @@ class MergeVerifyInfraError(WatchError):
 
 
 def blocking_findings(findings):
-    """Only P0 is a semantic merge gate; P1/P2 remain published notes."""
-    return [finding for finding in findings or [] if finding.get("severity") == "P0"]
+    """P0 and P1 are semantic merge gates; P2 remains a published note."""
+    if not isinstance(findings, (list, tuple)):
+        return []
+    return [finding for finding in findings
+            if valid_finding(finding, BLOCKING_SEVERITIES)]
+
+
+def finding_category(finding):
+    """The explicit trusted action category, or None for legacy findings.
+
+    Persisted findings written before categories existed carry no category;
+    callers that route work must treat that absence fail-closed instead of
+    inferring a local ``code`` repair category.
+    """
+    if isinstance(finding, dict):
+        category = finding.get("category")
+        if isinstance(category, str) and category in FINDING_CATEGORIES:
+            return category
+    return None
+
+
+def manual_repair_blocking_findings(findings):
+    """P1 findings that stop for author or maintainer resolution, never auto-repair.
+
+    Only an explicit local ``code`` or ``test`` category may enter bounded
+    automatic repair. Legacy P1 findings without a category fail closed to
+    manual resolution so an architecture, admission or product defect is never
+    repaired by default.
+    """
+    manual = []
+    for finding in blocking_findings(findings):
+        if finding.get("severity") != "P1":
+            continue
+        category = finding_category(finding)
+        if category is None or category in MANUAL_REPAIR_CATEGORIES:
+            manual.append(finding)
+    return manual
+
+
+def published_manual_blocking(item, head=None, evidence_key=None):
+    """True for a published blocking verdict that is parked on manual P1s."""
+    if not isinstance(item, dict):
+        return False
+    if head is not None and item.get("head") != head:
+        return False
+    if evidence_key is not None and item.get("evidence_key") != evidence_key:
+        return False
+    return (item.get("outcome") == "findings"
+            and item.get("semantic") == "findings"
+            and bool(item.get("review_posted"))
+            and bool(manual_repair_blocking_findings(item.get("findings", []))))
 
 
 def finding_anchor(finding):
     """Where a finding points, independent of a reviewer's wording."""
     return (finding.get("path"), finding.get("line"), finding.get("severity"))
+
+
+def merge_finding_lists(first, second):
+    """Preserve order and deduplicate findings by their anchor."""
+    result = []
+    seen = set()
+    items = []
+    for collection in (first, second):
+        if isinstance(collection, (list, tuple)):
+            items.extend(collection)
+    for finding in items:
+        if not valid_finding(finding):
+            continue
+        anchor = finding_anchor(finding)
+        if anchor in seen:
+            continue
+        seen.add(anchor)
+        result.append(finding)
+    return result
+
+
+def _clean_unresolved_by_head(item):
+    """Type-check the head ledger entry by entry; keep only valid blocking findings."""
+    raw = item.get(UNRESOLVED_BY_HEAD_FIELD)
+    if not isinstance(raw, dict):
+        return {}
+    clean = {}
+    for head, entries in raw.items():
+        if not isinstance(head, str) or not head:
+            continue
+        if not isinstance(entries, (list, tuple)):
+            continue
+        kept = [finding for finding in entries
+                if valid_finding(finding, BLOCKING_SEVERITIES)]
+        if kept:
+            clean[head] = merge_finding_lists(kept, [])
+    return clean
+
+
+def _unresolved_by_head(item):
+    return _clean_unresolved_by_head(item)
+
+
+def unresolved_ledger_corrupt(item):
+    """True when the persisted unresolved ledger has entries that cannot be parsed safely."""
+    if not isinstance(item, dict):
+        return False
+    raw = item.get(UNRESOLVED_BY_HEAD_FIELD)
+    if raw is not None:
+        if not isinstance(raw, dict):
+            return True
+        for head, entries in raw.items():
+            if not isinstance(head, str) or not head:
+                return True
+            if not isinstance(entries, (list, tuple)):
+                return True
+            if any(not valid_finding(finding, BLOCKING_SEVERITIES) for finding in entries):
+                return True
+    active = item.get("unresolved_blocking_findings")
+    if active is not None:
+        if not isinstance(active, (list, tuple)):
+            return True
+        if any(not valid_finding(finding, BLOCKING_SEVERITIES) for finding in active):
+            return True
+    return False
+
+
+def sanitize_unresolved_ledger(item):
+    """Drop malformed ledger entries while preserving valid findings and flagging corruption."""
+    if not isinstance(item, dict):
+        return False
+    corrupted = unresolved_ledger_corrupt(item)
+    raw = item.get(UNRESOLVED_BY_HEAD_FIELD)
+    clean = _clean_unresolved_by_head(item)
+    if raw is not None:
+        if clean:
+            item[UNRESOLVED_BY_HEAD_FIELD] = clean
+        else:
+            item[UNRESOLVED_BY_HEAD_FIELD] = {}
+    active = item.get("unresolved_blocking_findings")
+    if "unresolved_blocking_findings" in item and active is not None:
+        if not isinstance(active, (list, tuple)):
+            item.pop("unresolved_blocking_findings", None)
+        else:
+            kept = [finding for finding in active
+                    if valid_finding(finding, BLOCKING_SEVERITIES)]
+            if kept:
+                item["unresolved_blocking_findings"] = merge_finding_lists(kept, [])
+            else:
+                item.pop("unresolved_blocking_findings", None)
+    if corrupted:
+        item[STATE_CORRUPTION_FIELD] = True
+    return corrupted
+
+
+def unresolved_blocking_findings_for_head(item, head=None):
+    """Blocking findings recorded for one exact head, never another head's."""
+    if not isinstance(item, dict):
+        return []
+    target = head if isinstance(head, str) and head else item.get("head")
+    by_head = _unresolved_by_head(item)
+    if isinstance(target, str) and target in by_head:
+        return blocking_findings(by_head[target] or [])
+    if isinstance(target, str) and item.get("head") == target:
+        return blocking_findings(item.get("unresolved_blocking_findings") or [])
+    return []
+
+
+def active_unresolved_blocking(item, head, respect_human_reviews):
+    """Same-head unresolved blocking findings, exempted only by a valid human approval."""
+    if (respect_human_reviews and isinstance(item, dict)
+            and item.get("semantic_source") == "human"
+            and human_approval_current(item)):
+        return []
+    return unresolved_blocking_findings_for_head(item, head)
+
+
+def record_unresolved_blocking(item, head, findings):
+    """Merge blocking findings into the head-bound unresolved record (never deleting)."""
+    if not isinstance(item, dict) or not isinstance(head, str) or not head:
+        return
+    blocking = blocking_findings(findings)
+    if not blocking:
+        return
+    by_head = _unresolved_by_head(item)
+    current_head = item.get("head")
+    active = item.get("unresolved_blocking_findings")
+    if isinstance(active, list) and isinstance(current_head, str) and current_head:
+        by_head[current_head] = merge_finding_lists(by_head.get(current_head) or [], active)
+    by_head[head] = merge_finding_lists(by_head.get(head) or [], blocking)
+    item[UNRESOLVED_BY_HEAD_FIELD] = by_head
+    if current_head == head:
+        item["unresolved_blocking_findings"] = by_head[head]
+
+
+def sync_unresolved_bindings(item):
+    """Record persisted findings/pending P0/P1 per head and align the active view."""
+    if not isinstance(item, dict):
+        return False
+    before_by_head = item.get(UNRESOLVED_BY_HEAD_FIELD)
+    before_active = item.get("unresolved_blocking_findings")
+    before_corruption = item.get(STATE_CORRUPTION_FIELD)
+    sanitize_unresolved_ledger(item)
+    current_head = item.get("head")
+    by_head = _unresolved_by_head(item)
+    active = item.get("unresolved_blocking_findings")
+    if isinstance(active, list) and isinstance(current_head, str) and current_head:
+        by_head[current_head] = merge_finding_lists(by_head.get(current_head) or [], active)
+        item[UNRESOLVED_BY_HEAD_FIELD] = by_head
+    findings = item.get("findings")
+    if (isinstance(findings, list) and isinstance(current_head, str)
+            and item.get("semantic") in ("passed", "findings")):
+        record_unresolved_blocking(item, current_head, findings)
+    pending = pending_publication(item)
+    if pending:
+        record_unresolved_blocking(item, pending.get("head"), pending["findings"])
+    by_head = _unresolved_by_head(item)
+    active = blocking_findings(by_head.get(current_head) or []) if isinstance(current_head, str) else []
+    if active:
+        item["unresolved_blocking_findings"] = active
+    else:
+        item.pop("unresolved_blocking_findings", None)
+    return (before_by_head != item.get(UNRESOLVED_BY_HEAD_FIELD)
+            or before_active != item.get("unresolved_blocking_findings")
+            or before_corruption != item.get(STATE_CORRUPTION_FIELD))
 
 
 def load_config(path):
@@ -131,6 +696,19 @@ def load_config(path):
             "state": raw.get("state", str(Path(path).parent / "state.json"))}
 
 
+def _base_from_evidence_key(evidence_key, repo, number):
+    if not isinstance(evidence_key, str):
+        return None
+    prefix = repo + "#" + str(number) + "@"
+    if not evidence_key.startswith(prefix):
+        return None
+    rest = evidence_key[len(prefix):]
+    if ".." not in rest:
+        return None
+    base, _, _ = rest.partition("..")
+    return base or None
+
+
 class State:
     def __init__(self, path):
         self.path = Path(path)
@@ -152,6 +730,11 @@ class State:
     def get(self, repo, number):
         with self.lock:
             item = self.data["prs"].get(repo + "#" + str(number), {})
+            if isinstance(item, dict):
+                changed = normalize_deadline_fields(item)
+                changed = sync_unresolved_bindings(item) or changed
+                if changed:
+                    atomic_json(self.path, self.data)
             return json.loads(json.dumps(item))
 
     def annotate(self, repo, number, **fields):
@@ -159,7 +742,29 @@ class State:
         key = repo + "#" + str(number)
         with self.lock:
             item = self.data["prs"].setdefault(key, {})
+            if "head" in fields and fields["head"] is not None and fields["head"] != item.get("head"):
+                new_head = fields.pop("head")
+                return self.put(repo, number, new_head, **fields)
+            sync_unresolved_bindings(item)
+            if (("semantic" in fields and fields["semantic"] is None)
+                    or "findings" in fields):
+                detach_pending_publication(item)
+            fields = dict(fields)
+            for field in DEADLINE_FIELDS:
+                if field in fields and fields[field] is not None and stored_deadline(fields[field]) is None:
+                    fallback = stored_deadline(item.get("retry_after")) if field != "retry_after" else None
+                    fields[field] = fallback if valid_retry_deadline(fallback) else 0
+            if "semantic" in fields and fields["semantic"] is None:
+                item.pop("semantic_credential", None)
+                item.pop("review_guide_policy", None)
+                item.pop("blocking_policy", None)
             item.update(fields)
+            if "retry_after" in fields and "merge_retry_after" not in fields:
+                retry_value = fields["retry_after"]
+                if not valid_retry_deadline(retry_value):
+                    item.pop("merge_retry_after", None)
+            normalize_deadline_fields(item)
+            sync_unresolved_bindings(item)
             item["updated_at"] = int(time.time())
             atomic_json(self.path, self.data)
             return dict(item)
@@ -168,17 +773,93 @@ class State:
         key = repo + "#" + str(number)
         with self.lock:
             item = self.data["prs"].setdefault(key, {})
+            fields = dict(fields)
+            for field in DEADLINE_FIELDS:
+                if field in fields and fields[field] is not None and stored_deadline(fields[field]) is None:
+                    fallback = stored_deadline(item.get("retry_after")) if field != "retry_after" else None
+                    fields[field] = fallback if valid_retry_deadline(fallback) else 0
+            normalize_deadline_fields(item)
+            sync_unresolved_bindings(item)
+            old_head = item.get("head")
+            old_key = item.get("evidence_key")
+            prospective_key = fields.get("evidence_key")
+            prospective_key_changed = bool(prospective_key) and old_key != prospective_key
+            if (head != old_head or prospective_key_changed
+                    or ("semantic" in fields and fields["semantic"] is None)
+                    or "findings" in fields):
+                detach_pending_publication(item)
             evidence_key = fields.get("evidence_key")
-            if item.get("head") != head or (evidence_key and item.get("evidence_key") != evidence_key):
+            old_key = item.get("evidence_key")
+            new_base = fields.get("base") or _base_from_evidence_key(evidence_key, repo, number)
+            old_base = item.get("base") or _base_from_evidence_key(old_key, repo, number)
+            same_head = item.get("head") == head
+            first_key_bind = (
+                same_head and not old_key
+                and isinstance(old_base, str) and bool(old_base)
+                and isinstance(new_base, str) and bool(new_base)
+                and old_base == new_base
+            )
+            key_changed = bool(evidence_key) and old_key != evidence_key
+            if not same_head or (key_changed and not first_key_bind):
+                preserved = {}
+                for field in PENDING_PUBLICATION_FIELDS + (UNRESOLVED_BY_HEAD_FIELD,):
+                    if field in item:
+                        preserved[field] = item[field]
+                # Repair rounds are a PR-level budget across successive heads;
+                # rebinding the record to a new head or human verdict must not
+                # silently reset it.
+                if "repair_rounds" in item:
+                    preserved["repair_rounds"] = item["repair_rounds"]
+                if same_head:
+                    # Head-level refusal/backoff follows the PR across a base-only
+                    # advance; verifier pauses are bound to the old head/base and
+                    # are dropped below. Merge counters are per head.
+                    for field in ("merge_attempts", "merge_infra_attempts"):
+                        if field in item:
+                            preserved[field] = item[field]
+                    generic_lock = bool(item.get("blocking")) and not item.get("merge_verify_blocked")
+                    if generic_lock:
+                        for field in ("blocking", "failure", "failure_posted"):
+                            if field in item:
+                                preserved[field] = item[field]
+                    merge_retry_after = item.get("merge_retry_after")
+                    if (merge_retry_after is None and item.get("outcome") == "merge_failed"
+                            and not item.get("merge_verify_blocked") and not item.get("blocking")
+                            and valid_retry_deadline(item.get("retry_after"))):
+                        merge_retry_after = item["retry_after"]
+                    if merge_retry_after is not None:
+                        preserved["merge_retry_after"] = merge_retry_after
+                        preserved["retry_after"] = merge_retry_after
+                        if not generic_lock:
+                            for field in ("failure", "failure_posted"):
+                                if field in item:
+                                    preserved[field] = item[field]
+                    verifier_pause_released = bool(item.get("merge_verify_blocked")) and old_base != new_base
+                    if item.get("merge_failure") is not None and not verifier_pause_released:
+                        preserved["merge_failure"] = item["merge_failure"]
                 item.clear()
                 item["head"] = head
+                item.update(preserved)
             # Omitted fields retain prior evidence; these fields use None as removal.
             for field in ("failure", "repair_exhausted", "published_failure",
-                          "semantic_source", "human_review"):
+                          "semantic_source", "human_review", "semantic", "findings",
+                          "review_fingerprint", "published_findings", "published_fingerprint",
+                          "review_guide_policy", "blocking_policy", "merge_retry_after",
+                          "semantic_credential", "merge_failure",
+                          "unresolved_blocking_findings") + PENDING_PUBLICATION_FIELDS:
                 if field in fields and fields[field] is None:
                     fields.pop(field, None)
                     item.pop(field, None)
             item.update(fields)
+            normalize_deadline_fields(item, coalesce=True)
+            # Strong invariant: no valid semantic result may retain a guide-policy
+            # or blocking-policy marker or credential unless the credential itself
+            # matches the result.
+            if not item.get("semantic") or not guide_evidence_current(item):
+                item.pop("review_guide_policy", None)
+                item.pop("blocking_policy", None)
+                item.pop("semantic_credential", None)
+            sync_unresolved_bindings(item)
             item["updated_at"] = int(time.time())
             atomic_json(self.path, self.data)
             return dict(item)
@@ -265,26 +946,63 @@ class Watcher:
                 lease["active"] = False
             atomic_json(self.state.path, self.state.data)
 
+    def human_reviews_allowed(self, repo):
+        """Whether the configured repository accepts cached exact-head human review evidence."""
+        if repo not in self.repositories:
+            return True
+        return bool(self.repositories[repo].get("respect_human_reviews", False))
+
     def migrate_policy(self, digest, allow_config_migration=False):
         """Apply reviewed policy changes without silently changing repository mappings."""
         if allow_config_migration and not self.allow_config_migration:
             raise WatchError("configuration migration requires the explicit offline command")
         migration = "review-policy-v2:" + digest
+        guide_migration = "review-guide-policy-v%d:%s" % (REVIEW_GUIDE_POLICY_VERSION, digest)
+        blocking_migration = "review-blocking-policy-v%d:%s" % (BLOCKING_POLICY_VERSION, digest)
         policy_fingerprint = fingerprint("repository-policy", 0, "0" * 40, "config", self.config.get("repository_policy", self.config["repositories"]))
         with self.state.lock:
-            if self.state.data.get("policy_migration") == migration and self.state.data.get("repository_policy") == policy_fingerprint:
+            stale_guide = any(
+                stale_review_guide_evidence(item, respect_human_reviews=self.human_reviews_allowed(pr_key.rpartition("#")[0]))
+                for pr_key, item in self.state.data["prs"].items())
+            inherited_human = any(has_inherited_human_source(item)
+                                  for item in self.state.data["prs"].values())
+            invalid_deadlines = any(needs_deadline_normalization(item)
+                                    for item in self.state.data["prs"].values())
+            corrupt_ledgers = any(unresolved_ledger_corrupt(item)
+                                  for item in self.state.data["prs"].values())
+            if (not stale_guide and not inherited_human and not invalid_deadlines
+                    and not corrupt_ledgers
+                    and self.state.data.get("policy_migration") == migration
+                    and self.state.data.get("review_guide_policy_migration") == guide_migration
+                    and self.state.data.get("blocking_policy_migration") == blocking_migration
+                    and self.state.data.get("repository_policy") == policy_fingerprint):
                 return
             policy_changed = self.state.data.get("repository_policy") not in (None, policy_fingerprint)
-            for item in self.state.data["prs"].values():
+            for pr_key, item in self.state.data["prs"].items():
+                sanitize_unresolved_ledger(item)
+                normalize_deadline_fields(item, coalesce=True)
+                clear_inherited_human_source(item)
+                sync_unresolved_bindings(item)
                 # A repository mapping change never reopens terminal work.
                 # In particular, a fork's continuation belongs to its original
                 # PR and must not be created a second time by a migration.
                 if policy_changed and item.get("outcome") not in ("merged", "continuation"):
+                    pending_before_policy = pending_publication(item)
+                    if pending_before_policy:
+                        detach_pending_publication(item)
                     for field in ("semantic", "verification", "verification_policy", "checks", "review_posted", "success_posted",
-                                  "review_fingerprint", "published_fingerprint", "published_findings"):
+                                  "review_fingerprint", "published_fingerprint", "published_findings",
+                                  "review_guide_policy", "blocking_policy", "semantic_credential",
+                                  "findings"):
                         item.pop(field, None)
                     item["outcome"] = "retry"
                     item["retry_after"] = 0
+                    if pending_before_policy:
+                        item["findings"] = list(pending_before_policy["findings"])
+                        item["review_posted"] = False
+                        item["publication_attempts"] = pending_before_policy["attempts"]
+                        if valid_retry_deadline(pending_before_policy["retry_after"]):
+                            item["retry_after"] = pending_before_policy["retry_after"]
                 if item.get("head") and not item.get("base"):
                     evidence_key = item.get("evidence_key", "")
                     if "@" in evidence_key and ".." in evidence_key.split("@", 1)[1]:
@@ -295,44 +1013,74 @@ class Watcher:
                         item.pop("semantic", None)
                         item.pop("verification", None)
                         item.pop("review_posted", None)
+                        item.pop("review_guide_policy", None)
+                        item.pop("blocking_policy", None)
+                        item.pop("semantic_credential", None)
                 if item.get("outcome") in ("merged", "continuation"):
                     continue
-                if item.get("review_policy", 1) >= REVIEW_POLICY_VERSION:
+                if (not item.get("evidence_key") and item.get("head") and item.get("base")
+                        and "#" in pr_key):
+                    repo_name, _, number_text = pr_key.rpartition("#")
+                    if repo_name and number_text.isdigit():
+                        item["evidence_key"] = "%s#%s@%s..%s" % (
+                            repo_name, number_text, item["base"], item["head"])
+                if (item.get("outcome") == "merge_failed" and item.get("failure")
+                        and not item.get("merge_failure")):
+                    item["merge_failure"] = item["failure"]
+                allow_human = self.human_reviews_allowed(pr_key.rpartition("#")[0])
+                needs_old_policy = item.get("review_policy", 1) < REVIEW_POLICY_VERSION
+                needs_guide_policy = (item.get("review_guide_policy", 0) < REVIEW_GUIDE_POLICY_VERSION
+                                      or stale_review_guide_evidence(item, respect_human_reviews=allow_human))
+                needs_blocking_policy = (item.get("semantic") == "passed"
+                                         and item.get("blocking_policy", 0) < BLOCKING_POLICY_VERSION
+                                         and not human_approval_current(item))
+                if not needs_old_policy and not needs_guide_policy and not needs_blocking_policy:
                     continue
-                item["review_policy"] = REVIEW_POLICY_VERSION
-                item["policy_migration"] = migration
-                item.setdefault("success_posted", bool(item.get("review_posted") and item.get("semantic") == "passed"
-                                                       and item.get("format") == FORMAT_VERSION
-                                                       and item.get("outcome") in ("passed", "passed_with_base_failures", "merged")))
-                if item.get("repair_exhausted") and not item.get("failure"):
-                    item["failure"] = "The previous repair budget was exhausted without a recorded diagnostic; the new three-round budget permits one more attempt."
-                if item.get("outcome") == "repair_exhausted" and not item.get("failure_posted"):
-                    item["failure_posted"] = False
-                if item.get("outcome") == "findings":
-                    item["published_findings"] = list(item.get("findings", []))
-                    item["review_posted"] = bool(item.get("review_posted"))
-                if item.get("outcome") == "failed" and item.get("semantic") == "passed":
-                    item["outcome"] = "retry"
-                    item["retry_after"] = 0
-                    item["retry_reason"] = "failed_verification"
-                    item["review_attempts"] = 0
-                    item["repair_attempts"] = 0
-                if item.get("outcome") in ("reviewing", "repairing", "base_updated", "repair_published"):
-                    item["outcome"] = "retry"
-                    item["retry_after"] = 0
-                elif item.get("outcome") == "findings" and blocking_findings(item.get("findings", [])):
-                    item["outcome"] = "retry"
-                    item["retry_after"] = 0
-                elif item.get("outcome") == "findings":
-                    item["semantic"] = "passed"
-                    item["outcome"] = "retry"
-                    item["retry_after"] = 0
-                if item.get("repair_rounds", 0) < REPAIR_LIMIT:
-                    item.pop("repair_exhausted", None)
-                    if item.get("outcome") == "repair_exhausted":
-                        item["outcome"] = "repair_comment_pending"
+                if needs_old_policy:
+                    item["review_policy"] = REVIEW_POLICY_VERSION
+                    item["policy_migration"] = migration
+                    item.setdefault("success_posted", bool(item.get("review_posted") and item.get("semantic") == "passed"
+                                                           and item.get("format") == FORMAT_VERSION
+                                                           and item.get("outcome") in ("passed", "passed_with_base_failures", "merged")))
+                    if item.get("repair_exhausted") and not item.get("failure"):
+                        item["failure"] = "The previous repair budget was exhausted without a recorded diagnostic; the new three-round budget permits one more attempt."
+                    if item.get("outcome") == "repair_exhausted" and not item.get("failure_posted"):
+                        item["failure_posted"] = False
+                    if item.get("outcome") == "findings":
+                        item["published_findings"] = list(item.get("findings", []))
+                        item["review_posted"] = bool(item.get("review_posted"))
+                    if item.get("outcome") == "failed" and item.get("semantic") == "passed":
+                        item["outcome"] = "retry"
                         item["retry_after"] = 0
+                        item["retry_reason"] = "failed_verification"
+                        item["review_attempts"] = 0
+                        item["repair_attempts"] = 0
+                    if item.get("outcome") in ("reviewing", "repairing", "base_updated", "repair_published"):
+                        item["outcome"] = "retry"
+                        item["retry_after"] = 0
+                    elif item.get("outcome") == "findings" and blocking_findings(item.get("findings", [])):
+                        item["outcome"] = "retry"
+                        item["retry_after"] = 0
+                    elif item.get("outcome") == "findings":
+                        item["semantic"] = "passed"
+                        item.pop("review_guide_policy", None)
+                        item.pop("blocking_policy", None)
+                        item.pop("semantic_credential", None)
+                        item.pop("human_review", None)
+                        item.pop("semantic_source", None)
+                        item["outcome"] = "retry"
+                        item["retry_after"] = 0
+                    if item.get("repair_rounds", 0) < REPAIR_LIMIT:
+                        item.pop("repair_exhausted", None)
+                        if item.get("outcome") == "repair_exhausted":
+                            item["outcome"] = "repair_comment_pending"
+                            item["retry_after"] = 0
+                if needs_guide_policy or needs_blocking_policy:
+                    invalidate_stale_review_evidence(item, respect_human_reviews=allow_human)
+                sync_unresolved_bindings(item)
             self.state.data["policy_migration"] = migration
+            self.state.data["review_guide_policy_migration"] = guide_migration
+            self.state.data["blocking_policy_migration"] = blocking_migration
             self.state.data["repository_policy"] = policy_fingerprint
             self.state.data["config_fingerprint"] = digest
             atomic_json(self.state.path, self.state.data)
@@ -376,6 +1124,11 @@ class Watcher:
         evidence_key = repo + "#" + str(number) + "@" + str(old.get("base", "")) + ".." + sha
         if (old.get("head") == sha and old.get("evidence_key") == evidence_key
                 and old.get("retry_after", 0) <= time.time()
+                and old.get("format") == FORMAT_VERSION
+                and stale_review_guide_evidence(old, respect_human_reviews=self.human_reviews_allowed(repo))):
+            return 0
+        if (old.get("head") == sha and old.get("evidence_key") == evidence_key
+                and old.get("retry_after", 0) <= time.time()
                 and old.get("outcome") != "merge_failed"
                 and old.get("format") == FORMAT_VERSION
                 and old.get("verification_policy") != VERIFICATION_POLICY_VERSION
@@ -405,10 +1158,15 @@ class Watcher:
         old = self.state.get(repo, number)
         if old.get("head") != sha or old.get("format") != FORMAT_VERSION:
             return False
+        if stale_review_guide_evidence(old, respect_human_reviews=self.human_reviews_allowed(repo)):
+            return False
         if self.repositories[repo].get("close_stale", False):
             # A settled head is precisely what stale cleanup must keep checking.
             # Preserve only terminal states that already skip that cleanup.
             return old.get("outcome") in ("merged", "continuation")
+        if (old.get("outcome") not in ("merged", "continuation")
+                and pending_finding_publication_due(old)):
+            return False
         merge_blocked = (
             old.get("outcome") == "merge_failed" and old.get("blocking")
             and (not old.get("merge_verify_blocked")
@@ -418,9 +1176,11 @@ class Watcher:
                 or old.get("outcome") in ("merged", "continuation", "repair_published")
                 or merge_blocked
                 or bool(old.get("repair_exhausted") and old.get("failure_posted"))
-                or old.get("outcome") == "findings" and not self.repositories[repo]["merge"]
-                and old.get("semantic") == "findings" and old.get("review_posted")
-                and blocking_findings(old.get("findings", [])))
+                or (old.get("outcome") == "findings" and not self.repositories[repo]["merge"]
+                    and old.get("semantic") == "findings" and old.get("review_posted")
+                    and blocking_findings(old.get("findings", [])))
+                or (published_manual_blocking(old, head=sha)
+                    and not self.human_reviews_allowed(repo)))
 
     def enqueue(self, repo, number, sha, source):
         if repo not in self.repositories or not isinstance(number, int) or number < 1:
@@ -665,6 +1425,46 @@ class Watcher:
         with self.state.lock:
             return dict(self.state.data.get("finding_publications", {}).get(repo + "#" + str(number), {}).get(head) or {})
 
+    def published_p2_count(self, repo, number):
+        """Count non-blocking P2 notes already published for this PR across heads."""
+        with self.state.lock:
+            history = self.state.data.get("finding_publications", {}).get(repo + "#" + str(number), {})
+            count = 0
+            for entry in history.values():
+                if not isinstance(entry, dict):
+                    continue
+                for finding in entry.get("published_findings") or []:
+                    if isinstance(finding, dict) and finding.get("severity") == "P2":
+                        count += 1
+            return count
+
+    def limit_findings_p2(self, repo, number, findings):
+        """Keep every blocking finding; publish at most two P2 notes per PR across heads."""
+        findings = [finding for finding in findings if valid_finding(finding)]
+        if not any(finding.get("severity") == "P2" for finding in findings):
+            return list(findings)
+        remaining_p2 = max(0, MAX_P2_FINDINGS - self.published_p2_count(repo, number))
+        limited = []
+        for finding in findings:
+            if finding.get("severity") != "P2":
+                limited.append(finding)
+            elif remaining_p2 > 0:
+                limited.append(finding)
+                remaining_p2 -= 1
+        return limited
+
+    def filter_findings_for_publication(self, repo, number, head, findings, inline=True):
+        """Drop already published anchors and cap P2 notes while preserving every P0/P1."""
+        findings = [finding for finding in findings if valid_finding(finding)]
+        published_findings = self.head_publication(repo, number, head).get("published_findings") or []
+        if published_findings:
+            published = {finding_anchor(f) for f in published_findings if valid_finding(f)}
+            if inline:
+                findings = [f for f in blocking_findings(findings) if finding_anchor(f) not in published]
+            else:
+                findings = [f for f in findings if finding_anchor(f) not in published]
+        return self.limit_findings_p2(repo, number, findings)
+
     def record_success_publication(self, repo, number, head):
         with self.state.lock:
             item = self.state.data.setdefault("finding_publications", {}).setdefault(repo + "#" + str(number), {})
@@ -675,25 +1475,24 @@ class Watcher:
         head = pr.get("headRefOid") or pr.get("head")
         if not isinstance(head, str) or not pr_watch_common.SHA.fullmatch(head):
             raise WatchError("findings publication requires an exact head")
-        if inline:
-            # A head's findings are published once (#12302). Re-reviews after
-            # main moves word notes differently and find new P1/P2 nits; only a
-            # P0 at a new anchor blocks and is worth another review, alone.
-            published_findings = self.head_publication(repo, number, head).get("published_findings") or []
-            if published_findings:
-                published = {finding_anchor(f) for f in published_findings}
-                findings = [f for f in blocking_findings(findings) if finding_anchor(f) not in published]
-                if not findings:
-                    return
+        # A head's findings are published once (#12302). Re-reviews after main
+        # moves publish only new blocking anchors; grouped recovery also drops
+        # already published anchors for the original head before capping P2.
+        findings = self.filter_findings_for_publication(repo, number, head, findings, inline=inline)
+        if not findings:
+            return []
         blocking = bool(blocking_findings(findings))
+        manual_blocking = bool(manual_repair_blocking_findings(findings))
         if not self.repositories[repo]["merge"]:
-            action = "Review-only mode: no automatic repair or merge will be attempted. P1/P2 findings are notes; only P0 blocks."
+            action = "Review-only mode: no automatic repair or merge will be attempted. P2 findings are notes; P0/P1 findings block."
+        elif manual_blocking:
+            action = "P0/P1 findings block this head; architecture, admission or product P1 findings require author or maintainer resolution and are not automatically repaired. P2 findings are non-blocking notes."
         elif blocking:
-            action = "P0 findings block this head; the watcher will use its bounded repair flow. P1/P2 findings are non-blocking notes."
+            action = "P0/P1 findings block this head; the watcher will use its bounded repair flow. P2 findings are non-blocking notes."
         elif self.dry_run:
-            action = "Dry run: P1/P2 findings are non-blocking notes; no automatic verification publication or merge will be attempted."
+            action = "Dry run: P2 findings are non-blocking notes; no automatic verification publication or merge will be attempted."
         else:
-            action = "P1/P2 findings are non-blocking notes. Verification and exact-head merging continue."
+            action = "P2 findings are non-blocking notes. Verification and exact-head merging continue."
         if not inline:
             body = "Findings from the previous head; this is not a review of the current head.\n\n%s" % action
         else:
@@ -722,6 +1521,7 @@ class Watcher:
         if result.returncode:
             raise WatchError("could not post review findings: " + bounded(result.stderr, 1000))
         self.record_review_publication(repo, number, pr, findings, posted=True)
+        return findings
 
     def comment(self, repo, number, body):
         result = run(["gh", "pr", "comment", str(number), "--repo", repo, "--body", bounded(body, 55000)], timeout=90)
@@ -842,7 +1642,7 @@ class Watcher:
         return False
 
     def repair_findings(self, config, pr, worktree, findings):
-        """Repair P0 findings with the same sandbox, publication and budget as test failures."""
+        """Repair P0/P1 findings with the same sandbox, publication and budget as test failures."""
         repo, number = config["name"], pr["number"]
         old = self.state.get(repo, number)
         evidence_key = old.get("evidence_key")
@@ -857,7 +1657,9 @@ class Watcher:
             return False
         self.state.put(repo, number, pr["headRefOid"], evidence_key=evidence_key,
                        outcome="repairing", failure=reason,
-                       findings=old.get("findings", findings), semantic="findings", base=pr["baseRefOid"])
+                       findings=merge_finding_lists(old.get("findings", []), findings),
+                       semantic="findings",
+                       semantic_source=None, human_review=None, base=pr["baseRefOid"])
         checked(["git", "reset", "--hard", pr["headRefOid"]], cwd=worktree, timeout=90)
         try:
             pr_watch_repair.repair_with_model(repo, pr, str(worktree), reason, self.config["reviewer"])
@@ -896,7 +1698,7 @@ class Watcher:
                            base=published["baseRefOid"], repair_rounds=rounds + 1,
                            outcome="retry", retry_after=0, failure=None, checks=checks)
             self.publication_comment(repo, number, published_head, published_key,
-                                     "The watcher pushed an automated repair for the P0 semantic findings. The new head will receive a fresh semantic review and verification.")
+                                     "The watcher pushed an automated repair for the P0/P1 semantic findings. The new head will receive a fresh semantic review and verification.")
         else:
             self.record_continuation(repo, pr, evidence_key, new_number, checks)
         return False
@@ -1227,7 +2029,118 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
         reviews = pr_watch_human.fetch_reviews(repo, number)
         return pr_watch_human.classify_human_reviews(reviews, head, self.gh_login, pr_author=pr_author)
 
-    def apply_human_review_policy(self, repo, number, pr, evidence_key):
+    def human_review_decision_for_pr(self, repo, number, pr):
+        """Classify human reviews for the PR snapshot's exact head."""
+        head = pr["headRefOid"]
+        author = pr.get("author")
+        pr_author = author.get("login") if isinstance(author, dict) and isinstance(author.get("login"), str) else None
+        return (self.human_review_decision(repo, number, head, pr_author=pr_author)
+                if pr_author else self.human_review_decision(repo, number, head))
+
+    def human_review_exempt(self, item, respect_human_reviews, head=None):
+        """True only while a valid exact-head approved review suppresses publication/blocking."""
+        if not respect_human_reviews or not isinstance(item, dict):
+            return False
+        if not human_approval_current(item):
+            return False
+        if head is not None and item.get("head") != head:
+            return False
+        return True
+
+    def record_human_review_read_failure(self, repo, number, pr, head, evidence_key, error, clear_human=True):
+        """Back off from an unavailable review read without losing pending publication."""
+        current = self.state.get(repo, number)
+        attempts = int(current.get("review_attempts", 0)) + 1
+        delay = min(1800, 30 * (2 ** min(attempts - 1, 6)))
+        retry = time.time() + delay
+        fields = {
+            "evidence_key": current.get("evidence_key") or evidence_key,
+            "outcome": "retry", "retry_reason": "semantic_review",
+            "review_attempts": attempts, "retry_after": retry,
+            "failure": str(error),
+        }
+        if current.get("base"):
+            fields["base"] = current["base"]
+        cached_human = (current.get("semantic_source") == "human"
+                        or current.get("human_review") is not None)
+        if clear_human and cached_human:
+            fields.update({
+                "semantic": None, "findings": [], "semantic_source": None,
+                "human_review": None, "review_fingerprint": None,
+                "review_posted": False, "success_posted": False,
+                "published_findings": [], "published_fingerprint": None,
+            })
+        return self.state.put(repo, number, head, **fields)
+
+    def confirm_human_approval_before_merge(self, repo, number, pr, current):
+        """Reclassify the live exact-head human approval inside the merge lock.
+
+        A withdrawn approval or an unreadable review state fails closed: no
+        merge happens, the human semantic evidence is removed, and pending
+        publication plus same-head P0/P1 blocking resume.
+        """
+        if not self.human_reviews_allowed(repo):
+            return True
+        if not (isinstance(current, dict)
+                and current.get("semantic_source") == "human"
+                and human_approval_current(current)):
+            return True
+        head = pr["headRefOid"]
+        evidence_key = current.get("evidence_key") or exact_evidence_key(
+            repo, number, pr["baseRefOid"], head)
+        try:
+            decision = self.human_review_decision_for_pr(repo, number, pr)
+        except WatchError as error:
+            self.record_human_review_read_failure(
+                repo, number, pr, head, evidence_key, error, clear_human=True)
+            self.log("%s#%s human review recheck failed before merge; merge aborted: %s" % (
+                repo, number, bounded(error, 500)))
+            return False
+        kind = decision.get("decision") if isinstance(decision, dict) else None
+        record = decision.get("review") if isinstance(decision, dict) else None
+        valid_approved = (
+            kind == pr_watch_human.DECISION_APPROVED
+            and isinstance(record, dict)
+            and record.get("state") == pr_watch_human.APPROVED
+            and record.get("commit_id") == head
+            and isinstance(record.get("id"), int) and not isinstance(record.get("id"), bool)
+            and record["id"] >= 1
+            and isinstance(record.get("login"), str) and record["login"].strip()
+        )
+        if valid_approved:
+            cached = current.get("human_review") or {}
+            if cached.get("id") != record.get("id"):
+                self.state.put(repo, number, head, evidence_key=evidence_key,
+                               human_review=record)
+            return True
+        if kind in (pr_watch_human.DECISION_CHANGES_REQUESTED,
+                    pr_watch_human.DECISION_COMMENTED):
+            try:
+                self.apply_human_review_policy(repo, number, pr, evidence_key, decision=decision)
+            except WatchError as error:
+                self.record_human_review_read_failure(
+                    repo, number, pr, head, evidence_key, error, clear_human=True)
+            self.log("%s#%s human review changed before merge; merge aborted" % (repo, number))
+            return False
+        # Withdrawal or an unparseable approved decision clears the human pass.
+        try:
+            self.apply_human_review_policy(
+                repo, number, pr, evidence_key,
+                decision={"decision": pr_watch_human.DECISION_NONE})
+        except WatchError as error:
+            self.record_human_review_read_failure(
+                repo, number, pr, head, evidence_key, error, clear_human=True)
+        updated = self.state.get(repo, number)
+        if updated.get("semantic_source") == "human" or updated.get("human_review") is not None:
+            self.state.put(repo, number, head, evidence_key=evidence_key,
+                           base=pr["baseRefOid"], format=FORMAT_VERSION, outcome="reviewing",
+                           semantic=None, findings=[], semantic_source=None, human_review=None,
+                           review_fingerprint=None, review_posted=False, success_posted=False,
+                           published_findings=[], published_fingerprint=None, retry_reason=None)
+        self.log("%s#%s exact-head human approval is no longer in force; merge aborted" % (repo, number))
+        return False
+
+    def apply_human_review_policy(self, repo, number, pr, evidence_key, decision=None):
         """Apply the opt-in human-review policy before any reviewer call.
 
         Returns True when the head is parked on a human decision (change
@@ -1238,17 +2151,31 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
         """
         head = pr["headRefOid"]
         current = self.state.get(repo, number)
+        current_pending = pending_publication(current)
+        has_explicit_pending = (
+            isinstance(current.get("pending_findings"), list)
+            or bool(current_pending and current_pending.get("head") == head
+                    and guide_evidence_current(current)))
+        manual_block = published_manual_blocking(current, head=head, evidence_key=evidence_key)
+        if (current.get("head") == head and current.get("evidence_key") == evidence_key
+                and current.get("format") == FORMAT_VERSION
+                and has_inherited_human_source(current)):
+            current = self.state.put(repo, number, head, evidence_key=evidence_key,
+                                     base=pr["baseRefOid"], format=FORMAT_VERSION,
+                                     semantic_source=None, human_review=None)
         if (current.get("head") == head and current.get("evidence_key") == evidence_key
                 and current.get("format") == FORMAT_VERSION
                 and current.get("semantic_source") != "human"
-                and current.get("semantic") in ("passed", "findings")):
+                and current.get("semantic") in ("passed", "findings")
+                and not has_explicit_pending
+                and not manual_block):
             # Valid exact-head watcher evidence already exists; never override it.
-            # Human evidence instead tracks later reviews on the same head.
+            # Human evidence instead tracks later reviews on the same head. A
+            # published manual-resolution block is still rechecked so a trusted
+            # exact-head human decision can park or approve it.
             return False
-        author = pr.get("author")
-        pr_author = author.get("login") if isinstance(author, dict) and isinstance(author.get("login"), str) else None
-        decision = (self.human_review_decision(repo, number, head, pr_author=pr_author)
-                    if pr_author else self.human_review_decision(repo, number, head))
+        if decision is None:
+            decision = self.human_review_decision_for_pr(repo, number, pr)
         kind = decision["decision"]
         if kind == pr_watch_human.DECISION_NONE:
             if (current.get("head") == head and current.get("evidence_key") == evidence_key
@@ -1266,10 +2193,13 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
         if kind == pr_watch_human.DECISION_APPROVED:
             # No reviewer call and no watcher review/comment for this head: the
             # human review is the semantic credential; every later gate still runs.
+            # Same-head pending publication and blocking records are kept intact
+            # so revoking approval or disabling the policy restores them.
             self.state.put(repo, number, head, evidence_key=evidence_key,
                            base=pr["baseRefOid"], format=FORMAT_VERSION, outcome="reviewed",
                            semantic="passed", findings=[], semantic_source="human",
                            human_review=record, review_attempts=0, retry_reason=None,
+                           review_fingerprint=None, published_fingerprint=None,
                            review_posted=not self.dry_run, success_posted=not self.dry_run)
             self.log("%s#%s uses human %s review %s on %s; skipping the watcher semantic review" %
                      (repo, number, record["state"], record["id"], head[:9]))
@@ -1306,6 +2236,144 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
         return self.review_executor.submit(
             semantic_review, repo, pr, worktree, self.config["reviewer"]).result()
 
+    def revalidate_review_evidence(self, repo, number, pr, head, evidence_key, old):
+        """Invalidate old-loader watcher semantic passes on every recoverable entry point."""
+        if old.get("head") != head or old.get("format") != FORMAT_VERSION:
+            return old
+        allow_human = self.human_reviews_allowed(repo)
+        if has_inherited_human_source(old):
+            sync = {}
+            if old.get("evidence_key"):
+                sync["evidence_key"] = old["evidence_key"]
+            if old.get("base"):
+                sync["base"] = old["base"]
+            old = self.state.put(repo, number, head, semantic_source=None,
+                                 human_review=None, **sync)
+        if (old.get("outcome") == "merge_failed" and not old.get("blocking")
+                and not old.get("merge_verify_blocked")):
+            retry_after = old.get("retry_after")
+            merge_retry_after = old.get("merge_retry_after")
+            retry_value = latest_deadline(retry_after, merge_retry_after)
+            if retry_value is not None and (
+                    merge_retry_after != retry_value or retry_after != retry_value):
+                sync = {"retry_after": retry_value, "merge_retry_after": retry_value}
+                if old.get("evidence_key"):
+                    sync["evidence_key"] = old["evidence_key"]
+                if old.get("base"):
+                    sync["base"] = old["base"]
+                old = self.state.put(repo, number, head, **sync)
+        stored_key = old.get("evidence_key")
+        if stored_key:
+            if stored_key != evidence_key:
+                return old
+        else:
+            if old.get("base") not in (None, pr["baseRefOid"]):
+                return old
+            if old.get("base") == pr["baseRefOid"]:
+                # First bind of a legacy record on the same head/base keeps its pause locks.
+                old = self.state.put(repo, number, head, evidence_key=evidence_key,
+                                     base=pr["baseRefOid"], format=FORMAT_VERSION)
+        if not stale_review_guide_evidence(old, respect_human_reviews=allow_human):
+            return old
+        pending = pending_publication(old)
+        merge_retry_after = latest_deadline(
+            old.get("merge_retry_after"),
+            old.get("retry_after") if old.get("outcome") == "merge_failed" else None)
+        merge_failure = old.get("merge_failure")
+        if not merge_failure and old.get("outcome") == "merge_failed":
+            merge_failure = old.get("failure")
+        fields = {
+            "evidence_key": evidence_key, "base": pr["baseRefOid"],
+            "format": FORMAT_VERSION, "outcome": "retry", "retry_after": 0,
+            "retry_reason": "semantic_review", "semantic": None, "findings": None,
+            "review_fingerprint": None, "review_posted": False, "published_findings": None,
+            "published_fingerprint": None, "success_posted": False, "review_attempts": 0,
+            "publication_attempts": 0, "review_guide_policy": None, "blocking_policy": None,
+            "semantic_credential": None, "semantic_source": None, "human_review": None,
+            "merge_failure": merge_failure, "merge_retry_after": merge_retry_after,
+        }
+        if pending:
+            pending_retry = pending["retry_after"] if valid_retry_deadline(pending["retry_after"]) else 0
+            fields.update({
+                "retry_after": pending_retry,
+                "findings": list(pending["findings"]),
+                "publication_attempts": pending["attempts"],
+                "pending_findings": list(pending["findings"]),
+                "pending_publication_head": pending["head"],
+                "pending_publication_base": pending["base"],
+                "pending_publication_attempts": pending["attempts"],
+                "pending_publication_retry_after": pending["retry_after"],
+            })
+        return self.state.put(repo, number, head, **fields)
+
+    def merge_refusal_locked(self, record, pr):
+        """A prior merge refusal or verifier/infra pause keeps its original unlock rule."""
+        if not isinstance(record, dict):
+            return False
+        if record.get("head") not in (None, pr["headRefOid"]):
+            return False
+        if record.get("merge_verify_blocked"):
+            return record.get("base") == pr["baseRefOid"]
+        if record.get("blocking"):
+            return True
+        return False
+
+    def merge_retry_locked(self, record, pr):
+        """A prior merge refusal/infrastructure pause or head-level backoff still locks."""
+        if self.merge_refusal_locked(record, pr):
+            return True
+        if not isinstance(record, dict) or record.get("head") not in (None, pr["headRefOid"]):
+            return False
+        merge_retry_after = record.get("merge_retry_after")
+        if (merge_retry_after is None and record.get("outcome") == "merge_failed"
+                and not record.get("merge_verify_blocked") and not record.get("blocking")):
+            merge_retry_after = record.get("retry_after")
+        return valid_retry_deadline(merge_retry_after) and merge_retry_after > time.time()
+
+    def retain_success_publication_failure(self, repo, number, head, evidence_key, old, error):
+        """Keep completed evidence while backing off from a failed success review publication."""
+        retry = time.time() + 60
+        fields = {"evidence_key": evidence_key,
+                  "outcome": old.get("outcome", "passed"),
+                  "retry_after": retry, "success_posted": False,
+                  "failure": str(error)}
+        if old.get("outcome") == "merge_failed":
+            prior = old.get("merge_retry_after")
+            if valid_retry_deadline(prior) and prior > retry:
+                retry = prior
+            fields["retry_after"] = retry
+            fields["merge_retry_after"] = retry
+        return self.state.put(repo, number, head, **fields)
+
+    def record_merge_retry_failure(self, repo, number, head, evidence_key, error):
+        """Record a recoverable diagnostic when a direct merge retry is refused."""
+        attempts = int(self.state.get(repo, number).get("review_attempts", 0)) + 1
+        delay = min(1800, 30 * (2 ** min(attempts - 1, 6)))
+        retry = time.time() + delay
+        return self.state.put(repo, number, head, evidence_key=evidence_key,
+                              outcome="merge_failed", review_attempts=attempts,
+                              retry_after=retry, merge_retry_after=retry,
+                              failure=str(error), merge_failure=str(error))
+
+    def pause_merge_locked(self, repo, number, head, evidence_key, current, pr):
+        """Persist an explicit paused merge_failed record after revalidation review."""
+        fields = {"evidence_key": evidence_key, "base": pr["baseRefOid"],
+                  "format": FORMAT_VERSION, "outcome": "merge_failed",
+                  "blocking": bool(current.get("blocking"))}
+        merge_retry_after = current.get("merge_retry_after")
+        if valid_retry_deadline(merge_retry_after) and merge_retry_after > time.time():
+            fields["retry_after"] = merge_retry_after
+        if current.get("merge_verify_blocked"):
+            fields["merge_verify_blocked"] = True
+        merge_failure = current.get("merge_failure")
+        if not merge_failure and (current.get("blocking") or current.get("merge_verify_blocked")
+                                  or "retry_after" in fields):
+            merge_failure = current.get("failure")
+        if merge_failure:
+            fields["merge_failure"] = merge_failure
+            fields["failure"] = merge_failure
+        return self.state.put(repo, number, head, **fields)
+
     def process(self, repo, number):
         config = self.repositories[repo]
         key = (repo, number)
@@ -1319,24 +2387,36 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             return
         head = pr["headRefOid"]
         old = self.state.get(repo, number)
+        if isinstance(old, dict) and old.get(STATE_CORRUPTION_FIELD):
+            self.log("%s#%s persisted unresolved-blocking data is malformed; pausing this PR without review or merge" % (repo, number))
+            return False
         # A continuation covers the fork head even as the base branch advances.
         if old.get("outcome") == "continuation" and old.get("head") == head:
             return
         evidence_key = repo + "#" + str(number) + "@" + pr["baseRefOid"] + ".." + head
+        old = self.revalidate_review_evidence(repo, number, pr, head, evidence_key, old)
+        allow_human = self.human_reviews_allowed(repo)
         if old.get("head") == head and old.get("format") == FORMAT_VERSION and not config.get("close_stale", False):
-            if old.get("retry_after", 0) > time.time() \
-                    and old.get("verification_policy") == VERIFICATION_POLICY_VERSION:
+            if (valid_retry_deadline(old.get("retry_after"))
+                    and old["retry_after"] > time.time()
+                    and old.get("verification_policy") == VERIFICATION_POLICY_VERSION):
                 return
             if old.get("outcome") in ("merged", "repair_published"):
                 return
             if old.get("repair_exhausted") and old.get("failure_posted"):
                 return
-            if old.get("outcome") == "merge_failed" and old.get("blocking"):
+            if old.get("outcome") == "merge_failed" and old.get("blocking") \
+                    and not (old.get("findings") and not old.get("review_posted")):
                 if not old.get("merge_verify_blocked") or old.get("base") == pr["baseRefOid"]:
                     return
             if old.get("outcome") == "findings" and old.get("semantic") == "findings" \
                     and old.get("review_posted") and not config["merge"] \
                     and blocking_findings(old.get("findings", [])):
+                return
+            if old.get("outcome") == "findings" and old.get("semantic") == "findings" \
+                    and old.get("review_posted") \
+                    and manual_repair_blocking_findings(old.get("findings", [])) \
+                    and not self.human_reviews_allowed(repo):
                 return
         if old.get("outcome") in ("stale_closed", "stale_close_pending"):
             # Closing or an interrupted close invalidates the old approval.
@@ -1359,21 +2439,231 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             self.log("%s#%s stale-PR cleanup failed; no merge was attempted: %s" % (
                 repo, number, bounded(error, 500)))
             return
+        latest = self.state.get(repo, number)
+        pending_now = pending_publication(latest)
+        if (pending_now and pending_now.get("head") == head
+                and latest.get("head") not in (None, head)):
+            # Returning to the pending head (A -> B -> A): rebind atomically to
+            # the real head, discard the other head's evidence and restore this
+            # head's unresolved blocking record while keeping its pending task.
+            latest = self.state.put(
+                repo, number, head, base=pr["baseRefOid"], evidence_key=evidence_key,
+                format=FORMAT_VERSION, outcome="retry", retry_reason="semantic_review",
+                retry_after=0, verification=None, verification_policy=None, checks=[],
+                base_failures=None, repair_rounds=int(latest.get("repair_rounds", 0)))
+        human_checked = False
+        if config.get("respect_human_reviews"):
+            if pending_publication(self.state.get(repo, number)):
+                human_checked = True
+                try:
+                    if self.apply_human_review_policy(repo, number, pr, evidence_key):
+                        return False
+                except WatchError as error:
+                    # Pending work must survive an unavailable human read with
+                    # a bounded semantic/human retry backoff, never an escape.
+                    self.record_human_review_read_failure(
+                        repo, number, pr, head, evidence_key, error, clear_human=True)
+                    self.log("%s#%s human review read failed while findings are pending; backing off: %s" % (
+                        repo, number, bounded(error, 500)))
+                    return False
+                old = self.state.get(repo, number)
+        latest = self.state.get(repo, number)
+        pending = pending_publication(latest)
+        if pending and pending.get("head") == head and config.get("respect_human_reviews") and human_approval_current(latest):
+            # A valid exact-head human approval exempts this head; keep its
+            # same-head pending findings and blocking records for later.
+            pending = None
+        pending_head = None
+        pending_same_head = False
+        pending_old_failed = False
+        if pending:
+            if self.dry_run:
+                return False
+            pending_head = pending.get("head") or latest.get("head") or head
+            pending_same_head = pending_head == head
+            pending_retry = pending["retry_after"]
+            if valid_retry_deadline(pending_retry) and pending_retry > time.time():
+                if pending_same_head:
+                    return False
+                # An older head's grouped publication has its own retry window
+                # and must not hold the current head's review or merge.
+                pending = None
+        if pending:
+            inline = (pending_same_head and pending.get("base") == pr["baseRefOid"])
+            pending_pr = pr if inline else {
+                "head": pending_head, "headRefOid": pending_head,
+                "base": pending.get("base") or latest.get("base") or pr["baseRefOid"],
+            }
+            legacy_pending = (latest.get("findings") == list(pending["findings"])
+                              and not latest.get("review_posted")
+                              and latest.get("semantic") in ("passed", "findings"))
+            planned_findings = self.filter_findings_for_publication(
+                repo, number, pending_head, pending["findings"], inline=inline)
+            posted_result = []
+            if planned_findings:
+                try:
+                    if inline:
+                        posted_result = self.comment_findings(repo, number, pending_pr, planned_findings)
+                    else:
+                        posted_result = self.comment_findings(repo, number, pending_pr, planned_findings, inline=False)
+                except WatchError as error:
+                    attempts = int(pending["attempts"]) + 1
+                    retry = time.time() + min(1800, 60 * (2 ** min(attempts - 1, 5)))
+                    if not pending_same_head:
+                        # Old-head grouped delivery is independent from the
+                        # current head: update only its pending retry record,
+                        # never the current head's outcome/deadlines.
+                        self.state.put(
+                            repo, number, latest.get("head") or head,
+                            pending_findings=list(pending["findings"]),
+                            pending_publication_head=pending.get("head"),
+                            pending_publication_base=pending.get("base"),
+                            pending_publication_attempts=attempts,
+                            pending_publication_retry_after=retry)
+                        self.log("%s#%s older-head grouped findings publication failed; keeping its independent retry: %s" % (
+                            repo, number, bounded(error, 500)))
+                        pending_old_failed = True
+                    else:
+                        merge_failure = latest.get("merge_failure")
+                        if not merge_failure and (latest.get("blocking") or latest.get("merge_verify_blocked")
+                                                  or latest.get("merge_retry_after") is not None):
+                            merge_failure = latest.get("failure")
+                        if latest.get("semantic") in ("passed", "findings"):
+                            outcome = latest.get("outcome") if latest.get("outcome") in ("merge_failed", "reviewed") else "reviewed"
+                        else:
+                            outcome = "retry"
+                        fields = {
+                            "evidence_key": latest.get("evidence_key") or evidence_key,
+                            "outcome": outcome, "review_posted": False,
+                            "publication_attempts": attempts,
+                            "retry_after": retry, "failure": str(error), "merge_failure": merge_failure,
+                            "pending_findings": list(pending["findings"]),
+                            "pending_publication_head": pending.get("head"),
+                            "pending_publication_base": pending.get("base"),
+                            "pending_publication_attempts": attempts,
+                            "pending_publication_retry_after": retry,
+                        }
+                        if latest.get("base"):
+                            fields["base"] = latest["base"]
+                        if outcome == "retry":
+                            fields["retry_reason"] = latest.get("retry_reason") or "semantic_review"
+                        self.state.put(repo, number, latest.get("head") or head, **fields)
+                        self.log("%s#%s findings publication failed; preserving the completed review: %s" % (
+                            repo, number, bounded(error, 500)))
+                        return False
+            if pending_old_failed:
+                old = self.state.get(repo, number)
+            else:
+                posted_findings = posted_result if isinstance(posted_result, list) else planned_findings
+                if not inline and posted_findings:
+                    self.record_review_publication(repo, number, pending_pr, posted_findings, posted=True)
+                clear_pending = {field: None for field in PENDING_PUBLICATION_FIELDS}
+                existing_carried = unresolved_blocking_findings_for_head(latest, head)
+                pending_carried = blocking_findings(pending["findings"]) if pending_same_head else []
+                carried = merge_finding_lists(existing_carried, pending_carried)
+                state_published = posted_findings or (latest.get("published_findings") or [])
+                if not pending_same_head:
+                    latest = self.state.put(repo, number, latest.get("head") or head,
+                                            evidence_key=latest.get("evidence_key"),
+                                            **clear_pending)
+                    old = latest
+                elif carried and not legacy_pending:
+                    current_findings = latest.get("findings") if isinstance(latest.get("findings"), list) else []
+                    combined = merge_finding_lists(current_findings, carried)
+                    fields = {
+                        "evidence_key": latest.get("evidence_key") or evidence_key,
+                        "outcome": "retry", "retry_reason": "semantic_review", "retry_after": 0,
+                        "semantic": None, "findings": combined,
+                        "review_fingerprint": None, "semantic_credential": None,
+                        "review_guide_policy": None, "blocking_policy": None,
+                        "semantic_source": None, "human_review": None,
+                        "review_posted": True, "published_findings": state_published,
+                        "published_fingerprint": latest.get("review_fingerprint"),
+                        "review_attempts": 0, "publication_attempts": 0,
+                        "unresolved_blocking_findings": carried,
+                    }
+                    fields.update(clear_pending)
+                    latest = self.state.put(repo, number, latest.get("head") or head, **fields)
+                    old = latest
+                else:
+                    if not legacy_pending:
+                        clear_pending["publication_attempts"] = 0
+                    if carried:
+                        clear_pending["unresolved_blocking_findings"] = carried
+                    latest = self.state.put(
+                        repo, number, latest.get("head") or head,
+                        evidence_key=latest.get("evidence_key") or evidence_key,
+                        review_posted=True, published_findings=state_published,
+                        published_fingerprint=latest.get("review_fingerprint"),
+                        **clear_pending)
+                    old = latest
+                    if (latest.get("outcome") == "reviewed"
+                            and merge_evidence_ready(latest, repo, number, pr, respect_human_reviews=allow_human)
+                            and self.merge_retry_locked(latest, pr)):
+                        self.pause_merge_locked(repo, number, head, evidence_key, latest, pr)
+                        return False
+        latest = self.state.get(repo, number)
+        if (latest.get("outcome") == "merge_failed"
+                and latest.get("head") == head and latest.get("format") == FORMAT_VERSION
+                and latest.get("semantic") == "passed"
+                and (latest.get("semantic_source") != "human" or not config.get("respect_human_reviews"))
+                and not stale_review_guide_evidence(latest, respect_human_reviews=allow_human)
+                and not (latest.get("findings") and not latest.get("review_posted"))
+                and self.merge_retry_locked(latest, pr)):
+            return
         evidence_key = repo + "#" + str(number) + "@" + pr["baseRefOid"] + ".." + head
-        if old.get("evidence_key") != evidence_key:
+        if not pending_old_failed and old.get("evidence_key") != evidence_key:
             previous = old
             history = self.state.data.get("finding_publications", {}).get(repo + "#" + str(number), {}).get(previous.get("head"), {})
-            published_anchors = {finding_anchor(f) for f in history.get("published_findings") or []}
-            unpublished = (previous.get("head") and previous.get("findings")
-                           and not all(finding_anchor(f) in published_anchors for f in previous["findings"])
+            published_anchors = {finding_anchor(f) for f in history.get("published_findings") or [] if valid_finding(f)}
+            previous_findings = [f for f in previous.get("findings") or [] if valid_finding(f)]
+            human_exempt_previous = self.human_review_exempt(
+                previous, config.get("respect_human_reviews"), head)
+            unpublished = (not human_exempt_previous and previous.get("head") and previous_findings
+                           and not all(finding_anchor(f) in published_anchors for f in previous_findings)
                            and not (previous.get("review_posted") and
-                                   previous.get("published_findings", previous["findings"]) == previous["findings"]))
+                                   previous.get("published_findings", previous_findings) == previous_findings))
             if unpublished and not self.dry_run:
+                retry_after = previous.get("retry_after", 0)
+                if valid_retry_deadline(retry_after) and retry_after > time.time():
+                    return False
                 # A changed head invalidates line anchors, not the usefulness
                 # of the complete old review. Publish it once as grouped text,
                 # then review the new head independently.
-                self.comment_findings(repo, number, previous, previous["findings"], inline=False)
-                self.record_review_publication(repo, number, previous, previous["findings"], posted=True)
+                planned_findings = self.filter_findings_for_publication(
+                    repo, number, previous.get("head") or head, previous_findings, inline=False)
+                posted_result = []
+                if planned_findings:
+                    try:
+                        posted_result = self.comment_findings(repo, number, previous, planned_findings, inline=False)
+                    except WatchError as error:
+                        attempts = int(previous.get("publication_attempts", 0)) + 1
+                        retry = time.time() + min(1800, 60 * (2 ** min(attempts - 1, 5)))
+                        fields = {"outcome": previous.get("outcome", "reviewed"),
+                                  "review_posted": False,
+                                  "publication_attempts": attempts,
+                                  "retry_after": retry, "failure": str(error)}
+                        if previous.get("evidence_key"):
+                            fields["evidence_key"] = previous["evidence_key"]
+                        if previous.get("base"):
+                            fields["base"] = previous["base"]
+                        if previous.get("outcome") == "merge_failed":
+                            fields["merge_retry_after"] = retry
+                        if previous_findings:
+                            fields.update({
+                                "pending_findings": list(previous_findings),
+                                "pending_publication_head": previous.get("head") or head,
+                                "pending_publication_base": previous.get("base") or pr["baseRefOid"],
+                                "pending_publication_attempts": attempts,
+                                "pending_publication_retry_after": retry,
+                            })
+                        self.state.put(repo, number, previous.get("head") or head, **fields)
+                        self.log("%s#%s grouped findings publication failed; preserving the previous review: %s" % (
+                            repo, number, bounded(error, 500)))
+                        return False
+                posted_findings = posted_result if isinstance(posted_result, list) else planned_findings
+                if posted_findings:
+                    self.record_review_publication(repo, number, previous, posted_findings, posted=True)
             old = {"repair_rounds": int(previous.get("repair_rounds", 0))}
         if (old.get("head") == head and old.get("format") == FORMAT_VERSION
                 and old.get("retry_reason") not in ("semantic_review", "verification_repair", "semantic_repair", "base_update")
@@ -1392,9 +2682,12 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                                  repair_attempts=0, review_attempts=0,
                                  semantic=old.get("semantic"), findings=old.get("findings", []),
                                  review_fingerprint=old.get("review_fingerprint"),
+                                 semantic_credential=old.get("semantic_credential"),
                                  review_posted=old.get("review_posted", False),
                                  base=pr["baseRefOid"], format=FORMAT_VERSION)
-        if old.get("head") == head and old.get("evidence_key") == evidence_key and old.get("retry_after", 0) > time.time():
+        if (old.get("head") == head and old.get("evidence_key") == evidence_key
+                and valid_retry_deadline(old.get("retry_after"))
+                and old["retry_after"] > time.time()):
             return
         if old.get("head") == head and old.get("evidence_key") == evidence_key \
                 and old.get("retry_reason") in ("semantic_review", "verification_repair", "semantic_repair", "base_update") \
@@ -1449,6 +2742,7 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                 old = self.state.put(repo, number, head, evidence_key=evidence_key,
                                      outcome="retry", retry_after=0, failure=None,
                                      repair_comment_posted=True)
+            old = self.revalidate_review_evidence(repo, number, pr, head, evidence_key, old)
         if old.get("outcome") in ("repair_published", "base_updated") \
                 and old.get("head") == head and old.get("evidence_key") == evidence_key:
             return
@@ -1475,13 +2769,15 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             return
         if (old.get("head") == head and old.get("evidence_key") == evidence_key
                 and old.get("format") == FORMAT_VERSION and old.get("outcome") == "reviewed"
-                and old.get("semantic") in ("findings", "passed") and old.get("findings")):
+                and old.get("semantic") in ("findings", "passed") and old.get("findings")
+                and not self.human_review_exempt(old, config.get("respect_human_reviews"), head)):
             if self.dry_run:
                 return False
             if not old.get("review_posted"):
-                self.comment_findings(repo, number, pr, old["findings"])
+                posted = self.comment_findings(repo, number, pr, old["findings"])
+                published = posted if isinstance(posted, list) else old["findings"]
                 old = self.state.put(repo, number, head, evidence_key=evidence_key,
-                                     review_posted=True, published_findings=old["findings"],
+                                     review_posted=True, published_findings=published,
                                      published_fingerprint=old.get("review_fingerprint"))
             if not config["merge"] and old.get("semantic") == "findings":
                 old = self.state.put(repo, number, head, evidence_key=evidence_key,
@@ -1537,7 +2833,12 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                     and old.get("format") == FORMAT_VERSION and old.get("semantic") == "passed" \
                     and not blocking_findings(old.get("findings", [])) \
                     and old.get("verification") in ("passed", "base_failure") and old.get("success_posted") and config["merge"]:
-                if old.get("merge_attempts", 0) > 0 and old.get("retry_after", 0) > time.time():
+                if (old.get("merge_attempts", 0) > 0 and valid_retry_deadline(old.get("retry_after"))
+                        and old["retry_after"] > time.time()):
+                    return
+                if self.merge_retry_locked(old, pr):
+                    self.pause_merge_locked(repo, number, head, evidence_key, old, pr)
+                    self.log("%s#%s previous merge refusal or pause still locks this base" % (repo, number))
                     return
                 with self.merging(repo):
                     current_pr = pr_snapshot(repo, number)
@@ -1546,6 +2847,9 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                         return
                     if config.get("require_issue_link", True) and not linked_issue(current_pr["body"], repo):
                         raise WatchError("PR has no linked issue; not merged")
+                    if not self.confirm_human_approval_before_merge(
+                            repo, number, current_pr, self.state.get(repo, number)):
+                        return
                     self.finish_merge(config, current_pr, old)
                 return
             if old.get("outcome") in ("passed", "passed_with_base_failures", "passed_with_findings") \
@@ -1554,11 +2858,17 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                     and old.get("verification") in ("passed", "base_failure") and not old.get("success_posted") and config["merge"]:
                 if old.get("findings") and not old.get("review_posted"):
                     published = old.get("published_findings", [])
+                    posted = None
                     if published != old["findings"]:
-                        self.comment_findings(repo, number, pr, old["findings"])
+                        posted = self.comment_findings(repo, number, pr, old["findings"])
+                    published = posted if isinstance(posted, list) else old["findings"]
                     old = self.state.put(repo, number, head, evidence_key=evidence_key,
-                                         review_posted=True, published_findings=old["findings"],
+                                         review_posted=True, published_findings=published,
                                          published_fingerprint=old.get("review_fingerprint"))
+                if self.merge_retry_locked(old, pr):
+                    self.pause_merge_locked(repo, number, head, evidence_key, old, pr)
+                    self.log("%s#%s previous merge refusal or pause still locks this base" % (repo, number))
+                    return
                 with self.merging(repo):
                     current_pr = pr_snapshot(repo, number)
                     if current_pr["headRefOid"] != head or current_pr["baseRefOid"] != pr["baseRefOid"] \
@@ -1566,12 +2876,13 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                         return
                     if config.get("require_issue_link", True) and not linked_issue(current_pr["body"], repo):
                         raise WatchError("PR has no linked issue; not merged")
+                    if not self.confirm_human_approval_before_merge(
+                            repo, number, current_pr, self.state.get(repo, number)):
+                        return
                     try:
                         self.success_review(repo, number, current_pr, old.get("checks", []), old.get("base_failures"))
                     except WatchError as error:
-                        self.state.put(repo, number, head, evidence_key=evidence_key,
-                                       outcome=old.get("outcome", "passed"), retry_after=time.time() + 60,
-                                       success_posted=False, failure=str(error))
+                        self.retain_success_publication_failure(repo, number, head, evidence_key, old, error)
                         return False
                     current = self.state.put(repo, number, head, evidence_key=evidence_key,
                                              review_posted=True, success_posted=True)
@@ -1677,23 +2988,48 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             return
         phase = "merge"
         if old.get("head") == head and old.get("outcome") == "merge_failed" \
-                and old.get("semantic_source") != "human":
-            if old.get("retry_after", 0) > time.time():
+                and old.get("semantic_source") != "human" \
+                and merge_evidence_ready(old, repo, number, pr, respect_human_reviews=allow_human):
+            if valid_retry_deadline(old.get("retry_after")) and old["retry_after"] > time.time():
                 return
             if old.get("blocking"):
                 return
+            if self.merge_retry_locked(old, pr):
+                self.pause_merge_locked(repo, number, head, evidence_key, old, pr)
+                return
             self.phase(key, "retrying exact-head merge")
-            with self.merging(repo):
-                current = pr_snapshot(repo, number)
-                if not self.mergeable(current) or current["headRefOid"] != head or current["baseRefOid"] != pr["baseRefOid"]:
-                    return
-                self.finish_merge(config, current, old)
+            try:
+                with self.merging(repo):
+                    current = pr_snapshot(repo, number)
+                    if not self.mergeable(current) or current["headRefOid"] != head or current["baseRefOid"] != pr["baseRefOid"]:
+                        return
+                    if config.get("require_issue_link", True) and not linked_issue(current["body"], repo):
+                        raise WatchError("PR has no linked issue; not merged")
+                    if not self.confirm_human_approval_before_merge(
+                            repo, number, current, self.state.get(repo, number)):
+                        return
+                    if not old.get("success_posted") and not self.dry_run:
+                        try:
+                            self.success_review(repo, number, current, old.get("checks", []),
+                                                old.get("base_failures"))
+                        except WatchError as error:
+                            self.retain_success_publication_failure(
+                                repo, number, head, old.get("evidence_key") or evidence_key, old, error)
+                            return False
+                        old = self.state.put(repo, number, head,
+                                             evidence_key=old.get("evidence_key"),
+                                             review_posted=True, success_posted=True)
+                    self.finish_merge(config, current, old)
+            except WatchError as error:
+                self.record_merge_retry_failure(
+                    repo, number, head, old.get("evidence_key") or evidence_key, error)
+                self.log("%s#%s merge retry failed: %s" % (repo, number, bounded(error, 700)))
             return
         worktree = None
         phase = "preparing"
         evidence_key = repo + "#" + str(number) + "@" + pr["baseRefOid"] + ".." + head
         try:
-            if config.get("respect_human_reviews"):
+            if config.get("respect_human_reviews") and not human_checked:
                 # A real user's review on this exact head can replace the
                 # watcher's semantic review. Failures use the semantic-gate
                 # retry path below; no worktree is needed for parked heads.
@@ -1701,7 +3037,14 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                 self.phase(key, "checking human review state")
                 if self.apply_human_review_policy(repo, number, pr, evidence_key):
                     return False
+                old = self.state.get(repo, number)
                 phase = "preparing"
+            parked = self.state.get(repo, number)
+            if published_manual_blocking(parked, head=head, evidence_key=evidence_key):
+                # The published manual-resolution block is parked for the
+                # author or maintainer; a same-head poll must not create a
+                # throwaway checkout merely to rediscover the same findings.
+                return False
             self.phase(key, "preparing isolated checkout")
             worktree = self.worktree(repo, number, pr)
             phase = "semantic"
@@ -1712,6 +3055,7 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                                          base=pr["baseRefOid"], format=FORMAT_VERSION, outcome="reviewing",
                                          verification_policy=VERIFICATION_POLICY_VERSION,
                                          review_policy=REVIEW_POLICY_VERSION,
+                                         blocking_policy=BLOCKING_POLICY_VERSION,
                                          repair_rounds=rounds)
             if current.get("semantic") != "passed" and current.get("semantic") != "findings" or current.get("retry_reason") in ("semantic_review", "base_update"):
                 self.phase(key, "independent semantic review")
@@ -1740,34 +3084,52 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                             repo, number, bounded(error, 500)))
                 if findings is None:
                     raise WatchError(current.get("failure") or "semantic review exhausted its attempts without a valid answer")
+                findings = merge_finding_lists(
+                    findings, active_unresolved_blocking(current, head, allow_human))
                 blocking = blocking_findings(findings)
                 semantic = "findings" if blocking else "passed"
-                review_fingerprint = fingerprint(repo, number, head, "semantic", findings)
+                review_fingerprint = semantic_review_fingerprint(repo, number, head, findings)
                 published = current.get("published_findings", [])
-                published_fingerprint = (fingerprint(repo, number, head, "semantic", published)
+                published_fingerprint = (semantic_review_fingerprint(repo, number, head, published)
                                          if published and current.get("review_posted")
                                          else current.get("review_fingerprint") if current.get("review_posted") else None)
+                credential = semantic_credential(head, pr["baseRefOid"], semantic,
+                                                 findings, review_fingerprint)
                 current = self.state.put(repo, number, head, evidence_key=evidence_key,
                                          semantic=semantic, findings=findings,
                                          review_fingerprint=review_fingerprint,
+                                         semantic_credential=credential,
+                                         review_guide_policy=REVIEW_GUIDE_POLICY_VERSION,
+                                         blocking_policy=BLOCKING_POLICY_VERSION,
+                                         semantic_source=None, human_review=None,
                                          outcome="reviewed",
                                          review_attempts=0,
                                          publication_attempts=0,
                                          retry_reason=None,
                                          review_posted=bool(current.get("review_posted") and
                                                             published_fingerprint == review_fingerprint))
-            findings = current.get("findings", [])
+            findings = merge_finding_lists(
+                current.get("findings", []),
+                active_unresolved_blocking(current, head, allow_human))
             if not current.get("review_posted") and findings:
                 phase = "publication"
                 self.phase(key, "posting actionable findings")
+                posted = None
                 if not self.dry_run:
-                    self.comment_findings(repo, number, pr, findings)
+                    posted = self.comment_findings(repo, number, pr, findings)
+                published = posted if isinstance(posted, list) else findings
                 phase = "semantic"
                 current = self.state.put(repo, number, head, evidence_key=evidence_key,
                                          review_posted=not self.dry_run,
-                                         published_findings=findings if not self.dry_run else current.get("published_findings", []),
+                                         published_findings=published if not self.dry_run else current.get("published_findings", []),
                                          published_fingerprint=current.get("review_fingerprint"))
             if blocking_findings(findings):
+                manual_blocking = manual_repair_blocking_findings(findings)
+                if manual_blocking:
+                    current = self.state.put(repo, number, head, evidence_key=evidence_key,
+                                             outcome="findings")
+                    self.log("%s#%s has architecture, admission or product P1 findings; automatic repair and merge are disabled for author or maintainer resolution" % (repo, number))
+                    return False
                 if self.dry_run or not config["merge"]:
                     current = self.state.put(repo, number, head, evidence_key=evidence_key,
                                              outcome="findings")
@@ -1804,6 +3166,10 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                                              verification_policy=VERIFICATION_POLICY_VERSION)
             if current.get("verification") == "base_failure":
                 self.phase(key, "continuing after a clean-main failure")
+            if self.merge_retry_locked(current, pr):
+                self.pause_merge_locked(repo, number, head, evidence_key, current, pr)
+                self.log("%s#%s previous merge refusal or pause still locks this base" % (repo, number))
+                return False
             with self.merging(repo):
                 phase = "merge"
                 self.phase(key, "rechecking exact head")
@@ -1814,6 +3180,9 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
                     return
                 if config.get("require_issue_link", True) and not linked_issue(current_pr["body"], repo):
                     raise WatchError("PR has no linked issue; not merged")
+                if not self.confirm_human_approval_before_merge(
+                        repo, number, current_pr, self.state.get(repo, number)):
+                    return
                 if not current.get("success_posted"):
                     self.phase(key, "posting successful review")
                     if not self.dry_run:
@@ -1878,14 +3247,29 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             if phase == "publication":
                 # A completed semantic verdict stays valid. Only its GitHub
                 # publication failed; never consume the reviewer retry budget
-                # or postpone the already-required P0 repair.
+                # or postpone the already-required P0/P1 repair. Persist the
+                # explicit independent pending task atomically with the failure.
                 latest = self.state.get(repo, number)
+                pending = pending_publication(latest)
                 attempts = int(latest.get("publication_attempts", 0)) + 1
-                self.state.put(repo, number, head, evidence_key=evidence_key,
-                               outcome="reviewed", review_posted=False,
-                               publication_attempts=attempts,
-                               retry_after=time.time() + min(1800, 60 * (2 ** min(attempts - 1, 5))),
-                               failure=str(error))
+                retry = time.time() + min(1800, 60 * (2 ** min(attempts - 1, 5)))
+                fields = {
+                    "outcome": "reviewed", "review_posted": False,
+                    "publication_attempts": attempts, "retry_after": retry,
+                    "failure": str(error),
+                }
+                pending_findings = (pending["findings"] if pending
+                                    else latest.get("findings") if isinstance(latest.get("findings"), list)
+                                    else [])
+                if pending_findings:
+                    fields.update({
+                        "pending_findings": list(pending_findings),
+                        "pending_publication_head": (pending.get("head") if pending else head),
+                        "pending_publication_base": (pending.get("base") if pending else pr["baseRefOid"]),
+                        "pending_publication_attempts": attempts,
+                        "pending_publication_retry_after": retry,
+                    })
+                self.state.put(repo, number, head, evidence_key=evidence_key, **fields)
                 self.log("%s#%s findings publication failed; preserving the completed review: %s" % (
                     repo, number, bounded(error, 500)))
                 return False
@@ -1929,13 +3313,17 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
 
     def finish_merge(self, config, pr, current):
         repo, number, head = config["name"], pr["number"], pr["headRefOid"]
+        if self.merge_refusal_locked(current, pr):
+            self.log("%s#%s previous merge refusal or pause still locks this base" % (repo, number))
+            return
         try:
             merged = self.merge(config, pr)
             outcome = "merged" if merged else "passed"
             self.state.put(repo, number, head, evidence_key=current.get("evidence_key"),
                            base=pr["baseRefOid"], outcome=outcome, merged=merged,
                            blocking=False, merge_verify_blocked=False,
-                           merge_infra_attempts=0, failure=None)
+                           merge_infra_attempts=0, failure=None, merge_failure=None,
+                           merge_retry_after=None)
             self.clear_merge_infra_attempts(repo, number, head)
             if not self.dry_run:
                 self.notify(config, number, head, outcome)
@@ -1962,13 +3350,16 @@ query($owner: String!, $name: String!, $number: Int!, $pageSize: Int!,
             merge_verify_blocked = is_verify_refusal or infra_exhausted
             backoff_step = max(prev_merge_attempts, infra_attempts - 1) if is_verify_infra else prev_merge_attempts
             retry = 0 if blocking else time.time() + min(900, 60 * (2 ** min(backoff_step, 4)))
+            merge_retry_after = retry if valid_retry_deadline(retry) else None
             self.state.put(repo, number, head, evidence_key=current.get("evidence_key"),
                            base=pr["baseRefOid"],
                            outcome="merge_failed", blocking=blocking,
                            merge_verify_blocked=merge_verify_blocked,
                            merge_attempts=prev_merge_attempts + 1,
                            merge_infra_attempts=infra_attempts,
-                           retry_after=retry, failure=str(error))
+                           retry_after=retry, failure=str(error),
+                           merge_failure=str(error),
+                           merge_retry_after=merge_retry_after)
             self.log("%s#%s merge blocked: %s" % (repo, number, bounded(error, 700)))
             if is_verify_refusal and not self.dry_run:
                 if not self.head_publication(repo, number, head).get("merge_verify_notice_posted"):

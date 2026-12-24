@@ -23,6 +23,22 @@ type hubAPI struct {
 	http       *http.Client
 }
 
+// newHubAPI builds the Hub client the extension was initialized with.
+func newHubAPI(url, token string, scopes []string) *hubAPI {
+	return &hubAPI{
+		url:    url,
+		token:  token,
+		scopes: scopes,
+		http: &http.Client{
+			Timeout: 20 * time.Second,
+			// Never follow a redirect: the hub token is attached to every request, and Go keeps the
+			// Authorization header when the redirect stays on the same host but moves to another port.
+			// A 3xx answer is reported as a non-2xx error by post instead.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+}
+
 func (h *hubAPI) can(scope string) bool {
 	return h != nil && h.url != "" && h.token != "" && slices.Contains(h.scopes, scope)
 }

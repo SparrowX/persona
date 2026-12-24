@@ -1,0 +1,188 @@
+{
+  "string": [
+    {
+      "name": "native_templates_title",
+      "value": "Templates"
+    },
+    {
+      "name": "native_template_default_title",
+      "value": "Default"
+    },
+    {
+      "name": "native_template_default_detail",
+      "value": "Persona as it comes. Restores every native Agent console choice."
+    },
+    {
+      "name": "native_template_builtin_section",
+      "value": "Built-in"
+    },
+    {
+      "name": "native_template_in_use",
+      "value": "In use"
+    },
+    {
+      "name": "native_template_input_placeholder",
+      "value": "Link or JSON"
+    },
+    {
+      "name": "native_template_preview_action",
+      "value": "Preview"
+    },
+    {
+      "name": "native_template_apply_action",
+      "value": "Apply"
+    },
+    {
+      "name": "native_template_footer_hint",
+      "value": "A template changes this device only after you preview and apply it. External conversations are included in Agents, not a separate tab."
+    },
+    {
+      "name": "native_template_import_review_notice",
+      "value": "This template came from an import. Review every change before applying it."
+    },
+    {
+      "name": "native_template_status_will_change",
+      "value": "Will change"
+    },
+    {
+      "name": "native_template_status_not_applied",
+      "value": "Not applied"
+    },
+    {
+      "name": "native_template_already_set_one",
+      "value": "1 item is already set."
+    },
+    {
+      "name": "native_template_already_set_other",
+      "value": "{count} items are already set."
+    },
+    {
+      "name": "native_template_no_changes",
+      "value": "This template changes nothing here."
+    },
+    {
+      "name": "native_template_applied_toast",
+      "value": "Template applied"
+    },
+    {
+      "name": "native_template_apply_unsupported",
+      "value": "This device can apply the Agent console template with plain main chat, active Agents and short Settings. Use Default to restore Persona."
+    },
+    {
+      "name": "native_template_item_console",
+      "value": "Agent console"
+    },
+    {
+      "name": "native_template_state_on",
+      "value": "On"
+    },
+    {
+      "name": "native_template_state_off",
+      "value": "Off"
+    },
+    {
+      "name": "native_template_note_console",
+      "value": "Main chat, Agents and Settings. Running and external conversations are together in Agents."
+    },
+    {
+      "name": "native_template_value_everything",
+      "value": "Everything"
+    },
+    {
+      "name": "native_template_value_plain_chat",
+      "value": "Questions, replies and work needing you"
+    },
+    {
+      "name": "native_template_value_active_agents",
+      "value": "Running agents by computer"
+    },
+    {
+      "name": "native_template_value_every_category",
+      "value": "Every category"
+    },
+    {
+      "name": "native_template_value_short_settings",
+      "value": "Common categories and More settings"
+    },
+    {
+      "name": "native_template_item_hub_navigation",
+      "value": "Hub navigation"
+    },
+    {
+      "name": "native_template_note_hub_navigation",
+      "value": "HarmonyOS does not apply the hub sidebar arrangement. The three native tabs are applied instead."
+    },
+    {
+      "name": "native_template_item_extensions",
+      "value": "Extensions"
+    },
+    {
+      "name": "native_template_note_extensions",
+      "value": "Apply extension changes from web or Settings › Integrations on this device."
+    },
+    {
+      "name": "native_template_item_assistant_settings",
+      "value": "Assistant settings"
+    },
+    {
+      "name": "native_template_note_assistant_settings",
+      "value": "Server settings are not changed by this HarmonyOS preview."
+    },
+    {
+      "name": "native_template_err_empty",
+      "value": "Paste a template link or its JSON."
+    },
+    {
+      "name": "native_template_err_too_large",
+      "value": "The template is too large."
+    },
+    {
+      "name": "native_template_err_invalid_json",
+      "value": "The template is not valid JSON."
+    },
+    {
+      "name": "native_template_err_unreadable_link",
+      "value": "The link does not contain a readable template."
+    },
+    {
+      "name": "native_template_err_not_object",
+      "value": "A template must be a JSON object."
+    },
+    {
+      "name": "native_template_err_version",
+      "value": "This template version is not supported."
+    },
+    {
+      "name": "native_template_err_id",
+      "value": "The template id must use lowercase letters, digits and dashes."
+    },
+    {
+      "name": "native_template_err_name",
+      "value": "The template needs a name."
+    },
+    {
+      "name": "native_template_err_unknown_part",
+      "value": "Unknown template part: {part}"
+    },
+    {
+      "name": "native_template_err_browser",
+      "value": "Invalid browser setting: {part}"
+    },
+    {
+      "name": "agent_console_running",
+      "value": "Running"
+    },
+    {
+      "name": "agent_console_external",
+      "value": "External"
+    },
+    {
+      "name": "agent_console_more_settings",
+      "value": "More Settings"
+    },
+    {
+      "name": "agent_console_common_settings",
+      "value": "Common"
+    }
+  ]
+}

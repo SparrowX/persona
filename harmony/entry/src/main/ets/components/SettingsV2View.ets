@@ -47,6 +47,9 @@ import { dictationPreference, DictationPreference } from '../platform/DictationP
 import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { phoneTextSize, PhoneTextSizePreference } from '../platform/PhoneTextSizePreference';
+import { nativeTemplateStore, NativeTemplateStore } from '../platform/NativeTemplateStore';
+import { partitionShortSettingsCategories, type ShortSettingsProjection } from '../core/NativeTemplates';
+import { ShortSettingsMoreToggleRow } from './PhoneAgentSettingsPage';
 import { ChecklistSettingsRow, OnboardingChecklist, saveOnboardingPersistence } from './OnboardingChecklist';
 import { SavedPromptsSheet } from './SavedPromptsSheet';
 import {
@@ -215,6 +218,7 @@ function entryIcon(id: string): Resource {
     case 'phone_look_color':
     case 'phone_look_style':
     case 'phone_look_scheme':
+    case 'phone_agent_templates':
       return Symbols.appearance;
     case 'phone_language_options': return $r('sys.symbol.textformat');
     case 'translation': return $r('sys.symbol.translate');
@@ -300,6 +304,7 @@ function entryArtwork(id: string): Resource | undefined {
 
 function entryLabel(id: string, labelResolver: (page: string) => string): string {
   if (id === 'phone_agent_options') return tr('settings_agent_options_title');
+  if (id === 'phone_agent_templates') return tr('native_templates_title');
   if (id === 'phone_language_options') return tr('phone_settings_language_dictation');
   if (id === 'models') return tr('phone_settings_models');
   if (id === 'assistant') return tr('phone_settings_profile');
@@ -396,6 +401,9 @@ function entrySubtitle(
   }
   if (id === 'phone_language_options') {
     return currentLanguageSummary(model);
+  }
+  if (id === 'phone_agent_templates') {
+    return nativeTemplateStore.enabled ? (nativeTemplateStore.templateName || tr('native_template_item_console')) : '';
   }
   if (id === 'translation') {
     if (!translationStore.prefsLoaded) return '';
@@ -843,6 +851,8 @@ export struct SettingsV2Home {
   @Local private textSize: PhoneTextSizePreference = phoneTextSize;
   @Local private meeting: MeetingPreferences = new MeetingPreferences();
   @Local private v2Store: SettingsV2StateStore = settingsV2StateStore;
+  @Local private templateStore: NativeTemplateStore = nativeTemplateStore;
+  @Local private moreSettingsExpanded: boolean = false;
   @Local private query: string = '';
   @Local private modifiedOnly: boolean = false;
   @Local private pressedCatId: string = '';
@@ -954,6 +964,10 @@ export struct SettingsV2Home {
 
   @Computed get sections(): SettingsV2GroupSection[] {
     return settingsV2Sections(this.visibilityContext, this.modifiedOnly, this.modifiedCategories);
+  }
+
+  @Computed get shortSettingsProjection(): ShortSettingsProjection<SettingsV2CategoryMeta> {
+    return partitionShortSettingsCategories<SettingsV2CategoryMeta>(this.sections);
   }
 
   @Computed get searchResults(): SettingsV2SearchResults {
@@ -1637,6 +1651,67 @@ export struct SettingsV2Home {
                 color: PhoneStyle.cardBorder(this.env.dark),
                 radius: PhoneStyle.cardRadius
               })
+            }
+          } else if (this.templateStore.shortSettings && !this.modifiedOnly) {
+            ListItem() {
+              Column() {
+                PersonaSectionLabel({ text: tr('agent_console_common_settings') })
+                Column() {
+                  ForEach(this.shortSettingsProjection.commonCategories, (cat: SettingsV2CategoryMeta, ix: number) => {
+                    this.categoryRow(cat, ix === this.shortSettingsProjection.commonCategories.length - 1)
+                  }, (cat: SettingsV2CategoryMeta) => 'short_common:' + cat.id + ':' +
+                    String(this.shortSettingsProjection.commonCategories.length) + ':' +
+                    String(this.modifiedCategories.has(cat.id)) + ':' +
+                    (cat.isHubRow ? this.hubBadge().label : ''))
+                }
+                .width('100%')
+                .clip(true)
+                .backgroundColor(Colors.card(this.elevated))
+                .borderRadius(PhoneStyle.cardRadius)
+                .border({
+                  width: PhoneStyle.surfaceEdgeWidth(0.5),
+                  color: PhoneStyle.cardBorder(this.env.dark),
+                  radius: PhoneStyle.cardRadius
+                })
+                .shadow(PhoneStyle.cardElevation(this.env.dark))
+              }
+              .width('100%')
+            }
+            .id('settings_v2.short.common')
+
+            if (this.shortSettingsProjection.moreCategories.length > 0) {
+              ListItem() {
+                Column({ space: Tokens.spaceS }) {
+                  ShortSettingsMoreToggleRow({
+                    expanded: this.moreSettingsExpanded,
+                    elevated: this.elevated,
+                    count: this.shortSettingsProjection.moreCategories.length,
+                    onToggle: () => { this.moreSettingsExpanded = !this.moreSettingsExpanded; }
+                  })
+                  if (this.moreSettingsExpanded) {
+                    Column() {
+                      ForEach(this.shortSettingsProjection.moreCategories, (cat: SettingsV2CategoryMeta, ix: number) => {
+                        this.categoryRow(cat, ix === this.shortSettingsProjection.moreCategories.length - 1)
+                      }, (cat: SettingsV2CategoryMeta) => 'short_more:' + cat.id + ':' +
+                        String(this.shortSettingsProjection.moreCategories.length) + ':' +
+                        String(this.modifiedCategories.has(cat.id)) + ':' +
+                        (cat.isHubRow ? this.hubBadge().label : ''))
+                    }
+                    .width('100%')
+                    .clip(true)
+                    .backgroundColor(Colors.card(this.elevated))
+                    .borderRadius(PhoneStyle.cardRadius)
+                    .border({
+                      width: PhoneStyle.surfaceEdgeWidth(0.5),
+                      color: PhoneStyle.cardBorder(this.env.dark),
+                      radius: PhoneStyle.cardRadius
+                    })
+                    .shadow(PhoneStyle.cardElevation(this.env.dark))
+                  }
+                }
+                .width('100%')
+              }
+              .id('settings_v2.short.more')
             }
           } else {
             ForEach(this.sections, (section: SettingsV2GroupSection) => {

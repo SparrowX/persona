@@ -581,16 +581,20 @@ def normalize(msg, extract_key):
         sender_type = "bot"
     else:
         sender_type = ""
-    return {
+    out = {
         "id": msg_id, "chat": str(msg.get("chat_id") or ""),
         "chat_kind": "dm" if chat_type == 1 else "group",
         "position": position, "sender": str(msg.get("from_id") or ""), "sender_type": sender_type,
         "type": name, "text": text, "at": at or time.time(), "root": root,
         "parent": parent, "topic_id": topic_id, "in_topic": in_topic,
         "at_me": bool(msg.get("at_me")), "at_all": at_all,
-        "recalled": bool(msg.get("is_removed")),
+        "recalled": bool(msg.get("is_removed") or msg.get("recalled")),
+        "deleted": bool(msg.get("is_deleted") or msg.get("deleted") or msg.get("is_no_trace_removed")),
         "media": media, "mentions": mentions, "markdown": markdown or "",
     }
+    if chat_type not in (1, 2, 3):
+        out["chat_kind_unknown"] = True
+    return out
 
 
 def own_chat_ok(info, me):
@@ -1261,6 +1265,7 @@ class RealBackend:
             "chat_id": str(v.get("chatId") or v.get("channelId") or chat),
             "chat_type": chat_type, "scope": scope, "anchor": anchor,
             "at_me": at_me, "at_all": at_all, "is_removed": bool(v.get("isRemoved")),
+            "is_deleted": bool(v.get("isDeleted") or v.get("isNoTraceRemoved")),
             "root_id": root_id, "parent_id": v.get("parentId") or "",
             "position": v.get("position") or pos_fallback,
             "create_time": created, "content": summary, "content_data": data,
@@ -2239,13 +2244,13 @@ class SendPreparationError(ValueError):
 
 def _validate_forward_id(value, name):
     if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]*", value):
-        raise ValueError("%s must be a non-empty numeric string" % name)
+        raise SendPreparationError("%s must be a non-empty numeric string" % name)
     return value
 
 
 def _validate_forward_cid(value):
     if not isinstance(value, str) or not value or len(value) > 256 or any(ord(char) < 32 for char in value):
-        raise ValueError("cid must be a non-empty single-line string")
+        raise SendPreparationError("cid must be a non-empty single-line string")
     return value
 
 
@@ -2308,6 +2313,14 @@ def _chat_info(info):
         "last_position": int(info.get("lastMessagePosition") or 0),
         "mute": mute_state(info),
     }
+    raw_type = info.get("type")
+    if (type(raw_type) is int and raw_type == 1) or raw_type == "P2P":
+        out["kind"] = "dm"
+    elif (type(raw_type) is int and raw_type in (2, 3)) or raw_type in ("GROUP", "TOPIC_GROUP"):
+        out["kind"] = "group"
+    open_chat_id = str(info.get("openChatId") or "").strip()
+    if re.fullmatch(r"oc_[A-Za-z0-9_-]{1,253}", open_chat_id):
+        out["open_chat_id"] = open_chat_id
     members = _member_count(info)
     if members:
         out["members"] = members

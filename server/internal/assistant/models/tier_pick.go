@@ -63,6 +63,7 @@ type TierFacts struct {
 	legacyLaunch                     bool
 	effectiveDefault                 bool // unnamed launch with collaboration roles enabled
 	runtimeOverride, channelOverride string
+	excludeLauncher, excludeModel    string
 	launchRejected                   map[int]error
 }
 
@@ -95,6 +96,8 @@ type TierPick struct {
 	// quotaClass is the tier's quota class; excludeFamilies the start's (TierFacts.ExcludeFamilies).
 	quotaClass      string
 	excludeFamilies []string
+	excludeLauncher string
+	excludeModel    string
 	// auto names, by position, the candidates quota routing added for this pick from unlimited pools (the pool's id):
 	// they are not the tier's own and are never saved. shadowAuto are the ones it would add, in shadow mode.
 	auto       map[int]string
@@ -126,6 +129,8 @@ type TierCandidateCheck struct {
 	QuotaReset       time.Time `json:"-"`
 	// familyExcluded: passed over for its model family (TierFacts.ExcludeFamilies); never a fallback.
 	familyExcluded bool
+	// candidateExcluded: passed over for matching an explicitly excluded (launcher, model) pair; never a fallback.
+	candidateExcluded bool
 	// target is the launcher as the computer reported it, with the identity its quota is kept under (its quota
 	// scope, source and whether it is the assistant's own): quota routing reads the candidate's usage accounts by it,
 	// as the earlier headroom does.
@@ -242,6 +247,7 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 	pick := TierPick{Profile: p.ID, Active: active, Name: name, description: t.Description, Policy: t.Policy(),
 		Balanced: t.Balanced && t.Policy() == CandidatePolicyPace, Of: len(list), Reason: TierReasonOnly,
 		launchRejected: facts.launchRejected, quotaClass: t.QuotaClassFor(name), excludeFamilies: facts.ExcludeFamilies,
+		excludeLauncher: strings.TrimSpace(facts.excludeLauncher), excludeModel: strings.TrimSpace(facts.excludeModel),
 		workload: guardrailWorkload(ctx, facts)}
 	if !rolesEnabled && facts.Launcher != "" && facts.Launcher != list[0].Launcher {
 		pick.Candidate, pick.Bypass = -1, true
@@ -304,7 +310,7 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 		return unlisted
 	})
 	if !s.keepTierCandidate(ctx, p, avail, facts.Keep, &pick, list) &&
-		(len(t.List()) > 1 || len(facts.launchRejected) > 0 || len(pick.auto) > 0 || len(pick.excludeFamilies) > 0 || catalogChoice) {
+		(len(t.List()) > 1 || len(facts.launchRejected) > 0 || len(pick.auto) > 0 || len(pick.excludeFamilies) > 0 || pick.excludeLauncher != "" || catalogChoice) {
 		usable := s.chooseTierCandidate(ctx, avail, &pick, list, -1)
 		if !usable && (allTierModelsRejected(pick.Checks) || pick.Candidate < 0) {
 			return TierPick{}, s.tierCandidatesRejected(ctx, name, pick.Checks)
@@ -446,6 +452,9 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 			check.Reason = "no Agent starts on " + c.Launcher
 		} else if i == exclude {
 			check.Reason = "the previous Agent's candidate, switched away from"
+		} else if pick.excludeLauncher != "" && s.sameFailoverCandidate(ctx, machine, c.Launcher, c.Model, pick.excludeLauncher, pick.excludeModel) {
+			check.candidateExcluded = true
+			check.Reason = "the failed Turn-1 candidate, switched away from"
 		} else {
 			var status launcherAvailabilityResult
 			if model, unlisted := s.unlistedTierCandidate(ctx, machine, c); unlisted {
@@ -477,12 +486,15 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 				check.Available = false
 				check.Reason = i18n.T(s.host.Lang(ctx), "assistant-start.candidate_launcher_missing", i18n.Args{"launcher": i18n.Verbatim(c.Launcher)})
 			}
-			if family := CandidateFamily(check.agent, list[i].Model); check.Available && family != "" && slices.Contains(pick.excludeFamilies, family) {
-				check.Available, check.familyExcluded = false, true
-				check.Reason = i18n.T(s.host.Lang(ctx), "assistant-start.candidate_family_excluded",
-					i18n.Args{"candidate": i18n.Verbatim(cmp.Or(list[i].Model, list[i].Launcher)), "family": i18n.Verbatim(family)})
+			if family := CandidateFamily(check.agent, cmp.Or(list[i].Model, s.cachedLauncherDefaultModel(ctx, machine, c.Launcher))); familyExcluded(family, pick.excludeFamilies) {
+				check.familyExcluded = true
+				if check.Available {
+					check.Available = false
+					check.Reason = i18n.T(s.host.Lang(ctx), "assistant-start.candidate_family_excluded",
+						i18n.Args{"candidate": i18n.Verbatim(cmp.Or(list[i].Model, list[i].Launcher)), "family": i18n.Verbatim(family)})
+				}
 			}
-			if !check.ModelRejected && !check.familyExcluded {
+			if !check.ModelRejected && !check.familyExcluded && !check.candidateExcluded {
 				reading := s.guardrailFor(ctx, pick.snaps, machine, c.Launcher, list[i].Model, pick.workload, avail.now)
 				check.guardrailLevel = reading.level
 				if reading.blocked() {
@@ -512,8 +524,8 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 		// with no other candidate left the caller refuses the start, or waits for one that recovers.
 		excluded := false
 		for i, check := range pick.Checks {
-			excluded = excluded || check.familyExcluded
-			if pick.Candidate < 0 && pick.matchesExecution(i) && !check.ModelRejected && !check.familyExcluded && pick.auto[i] == "" {
+			excluded = excluded || check.familyExcluded || check.candidateExcluded
+			if pick.Candidate < 0 && pick.matchesExecution(i) && !check.ModelRejected && !check.familyExcluded && !check.candidateExcluded && pick.auto[i] == "" {
 				pick.Candidate = i
 			}
 		}
@@ -570,7 +582,7 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 			if first < 0 {
 				reason = TierReasonFirst
 				for i, check := range pick.Checks {
-					if pick.auto[i] == "" && pick.matchesExecution(i) && !check.ModelRejected && !check.familyExcluded {
+					if pick.auto[i] == "" && pick.matchesExecution(i) && !check.ModelRejected && !check.familyExcluded && !check.candidateExcluded {
 						first = i
 						break
 					}
@@ -709,6 +721,12 @@ func (p TierPick) Dispatch() *TaskDispatch {
 			d.Args = map[string]any{}
 		}
 		d.Args["delegation_mode"] = assistantwire.DelegationModeAlways
+	}
+	if style, ok := assistantwire.CanonicalBriefingStyle(p.Tier.BriefingStyle); ok && style != "" {
+		if d.Args == nil {
+			d.Args = map[string]any{}
+		}
+		d.Args["briefing_style"] = style
 	}
 	if p.Reason == TierReasonUnavailable || p.Reason == DispatchQuota {
 		var passed []string

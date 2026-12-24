@@ -44,6 +44,7 @@ type (
 	MeasurementTrust    = okrwire.MeasurementTrust
 	TargetStatus        = okrwire.TargetStatus
 	BudgetStatus        = okrwire.BudgetStatus
+	BudgetAnomalyState  = okrwire.BudgetAnomalyState
 	ChangeSignificance  = okrwire.ChangeSignificance
 	AttributionStatus   = okrwire.AttributionStatus
 	Reconciliation      = okrwire.Reconciliation
@@ -53,6 +54,32 @@ type (
 	NoiseReport         = okrwire.NoiseReport
 	IsolatedGroup       = okrwire.IsolatedGroup
 	Result              = okrwire.Result
+
+	ProposalID              = okrwire.ProposalID
+	GuidanceState           = okrwire.GuidanceState
+	ProposalKind            = okrwire.ProposalKind
+	ProposalStatus          = okrwire.ProposalStatus
+	DecisionAction          = okrwire.DecisionAction
+	RolloverAction          = okrwire.RolloverAction
+	GuidanceReason          = okrwire.GuidanceReason
+	GuidanceProblem         = okrwire.GuidanceProblem
+	Proposal                = okrwire.Proposal
+	ProposalRequest         = okrwire.ProposalRequest
+	ProposalResult          = okrwire.ProposalResult
+	DecisionRequest         = okrwire.DecisionRequest
+	DecisionResult          = okrwire.DecisionResult
+	DecisionReceipt         = okrwire.DecisionReceipt
+	GuidanceRecord          = okrwire.GuidanceRecord
+	MuteState               = okrwire.MuteState
+	ProposalEvidenceReceipt = okrwire.ProposalEvidenceReceipt
+	Readiness               = okrwire.Readiness
+	ReadinessGap            = okrwire.ReadinessGap
+	MetricReview            = okrwire.MetricReview
+	CycleReview             = okrwire.CycleReview
+	Summary                 = okrwire.Summary
+	GuidanceStatus          = okrwire.GuidanceStatus
+	RolloverRequest         = okrwire.RolloverRequest
+	RolloverResult          = okrwire.RolloverResult
 )
 
 const (
@@ -102,6 +129,12 @@ const (
 	BudgetWithin        = okrwire.BudgetWithin
 	BudgetExceeded      = okrwire.BudgetExceeded
 
+	BudgetAnomalyNotConfigured      = okrwire.BudgetAnomalyNotConfigured
+	BudgetAnomalyUnknown            = okrwire.BudgetAnomalyUnknown
+	BudgetAnomalyNone               = okrwire.BudgetAnomalyNone
+	BudgetAnomalyPendingRetest      = okrwire.BudgetAnomalyPendingRetest
+	BudgetAnomalyPersistentExceeded = okrwire.BudgetAnomalyPersistentExceeded
+
 	SignificanceObserving       = okrwire.SignificanceObserving
 	SignificanceNormalJitter    = okrwire.SignificanceNormalJitter
 	SignificancePendingRetest   = okrwire.SignificancePendingRetest
@@ -121,6 +154,53 @@ const (
 	BreakpointDefinitionMigration     = okrwire.BreakpointDefinitionMigration
 	BreakpointBranchReferenceConflict = okrwire.BreakpointBranchReferenceConflict
 	BreakpointRatioSnapshotMissing    = okrwire.BreakpointRatioSnapshotMissing
+
+	GuidanceSilentObserving = okrwire.GuidanceSilentObserving
+	GuidanceDraftReady      = okrwire.GuidanceDraftReady
+	GuidanceProposed        = okrwire.GuidanceProposed
+	GuidanceTracking        = okrwire.GuidanceTracking
+	GuidanceSnoozed         = okrwire.GuidanceSnoozed
+	GuidanceMuted           = okrwire.GuidanceMuted
+
+	ProposalInitialDraft = okrwire.ProposalInitialDraft
+	ProposalCalibration  = okrwire.ProposalCalibration
+	ProposalNextCycle    = okrwire.ProposalNextCycle
+
+	ProposalDraft             = okrwire.ProposalDraft
+	ProposalProposed          = okrwire.ProposalProposed
+	ProposalAdjustmentRequest = okrwire.ProposalAdjustmentRequest
+	ProposalAccepted          = okrwire.ProposalAccepted
+	ProposalSnoozed           = okrwire.ProposalSnoozed
+	ProposalWithdrawn         = okrwire.ProposalWithdrawn
+
+	DecisionAccept = okrwire.DecisionAccept
+	DecisionAdjust = okrwire.DecisionAdjust
+	DecisionSnooze = okrwire.DecisionSnooze
+	DecisionMute   = okrwire.DecisionMute
+	DecisionUnmute = okrwire.DecisionUnmute
+
+	RolloverArchiveAndStartNext = okrwire.RolloverArchiveAndStartNext
+	RolloverArchiveOnly         = okrwire.RolloverArchiveOnly
+	RolloverKeepObserving       = okrwire.RolloverKeepObserving
+
+	ReasonInvalidRequest      = okrwire.ReasonInvalidRequest
+	ReasonUnavailable         = okrwire.ReasonUnavailable
+	ReasonDirectionNotFound   = okrwire.ReasonDirectionNotFound
+	ReasonDirectionEnded      = okrwire.ReasonDirectionEnded
+	ReasonMuted               = okrwire.ReasonMuted
+	ReasonCooldown            = okrwire.ReasonCooldown
+	ReasonDuplicateEvidence   = okrwire.ReasonDuplicateEvidence
+	ReasonNoNewEvidence       = okrwire.ReasonNoNewEvidence
+	ReasonProposalStale       = okrwire.ReasonProposalStale
+	ReasonProposalExpired     = okrwire.ReasonProposalExpired
+	ReasonProposalNotActive   = okrwire.ReasonProposalNotActive
+	ReasonBaselineChanged     = okrwire.ReasonBaselineChanged
+	ReasonCycleChanged        = okrwire.ReasonCycleChanged
+	ReasonNextCycleRequired   = okrwire.ReasonNextCycleRequired
+	ReasonIdempotencyConflict = okrwire.ReasonIdempotencyConflict
+
+	ReadinessNoDelivery = okrwire.ReadinessNoDelivery
+	ReadinessNoBaseline = okrwire.ReadinessNoBaseline
 )
 
 func sameNumber(a, b float64) bool {

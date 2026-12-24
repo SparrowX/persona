@@ -4,6 +4,7 @@ import { BASE, stripBase } from "../../lib/base";
 import { safeWebURL } from "../../lib/format";
 import { hubLinkTarget } from "../../lib/link-more";
 import { navigate, parse, routePath, type Route } from "../../lib/router";
+import type { WebUIPlacementEntryID } from "../../lib/ui-placements-registry";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 
@@ -116,6 +117,11 @@ function evidenceLink(raw: string | undefined, todoId: string, suppliedLabel?: s
   };
 }
 
+/** Whether EvidenceLink would draw a target; lets callers preserve their recorded-text fallback for self/unsafe links. */
+export function canRenderEvidenceLink(link: string | undefined, todoId: string): boolean {
+  return evidenceLink(link, todoId) !== undefined;
+}
+
 export function EvidenceLink({ link, label, todoId, verification = false, chip }: { link?: string; label?: string; todoId: string; verification?: boolean; /** A capsule, as a decision card's meta line draws it (#23243), in the fill that stands out from what it sits on. */ chip?: "field" | "surface" }) {
   const evidence = evidenceLink(link, todoId, label);
   if (!evidence || (verification && evidence.route?.name === "session")) return null;
@@ -151,6 +157,7 @@ export function EvidenceLink({ link, label, todoId, verification = false, chip }
 /** Optional structured evidence, compatible with hubs that still send only `link`. */
 export function EvidenceLinks({ ask, todoId, verification = false, chip }: {
   ask: Pick<TodoDecisionAsk, "link" | "links">; todoId: string; verification?: boolean; chip?: "field" | "surface";
+  placementId?: WebUIPlacementEntryID;
 }) {
   const links = ask.links;
   if (!Array.isArray(links) || links.length === 0) {

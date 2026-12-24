@@ -1993,6 +1993,52 @@ export function TypeSelect({ types, value, onChange }) {
         self.assertFalse(self.page_diff(before, after))
         self.assertTrue(self.page_diff(before, {**after, path: after[path].replace("<ExtraButton />", "<><ExtraButton /><ExtraButton /></>")}))
 
+    def test_extraction_preserves_only_the_original_mount_when_callers_grow(self):
+        host = CHAT + "Panel.tsx"
+        other = CHAT + "Other.tsx"
+        third = CHAT + "Third.tsx"
+        child = CHAT + "Extra.tsx"
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+
+        def diff(old_sources, new_sources):
+            def read(paths, sources):
+                return {path: sources[path] if path in sources else (ROOT / path).read_text(encoding="utf-8")
+                        for path in paths if path in sources or (ROOT / path).is_file()}
+            old, _ = guard.page_entries(old_sources, self.parse, owners, catalog,
+                                        read=lambda paths: read(paths, old_sources))
+            new, _ = guard.page_entries(new_sources, self.parse, owners, catalog,
+                                        read=lambda paths: read(paths, new_sources), previous=old_sources)
+            return "\n".join(guard.violations(old, new))
+
+        before = {
+            host: 'import { Extra } from "./Extra"; export const Panel = () => <Extra />',
+            child: 'export const Extra = () => <button onClick={launch} />',
+        }
+        added = {
+            **before,
+            other: 'import { Extra } from "./Extra"; export const Other = () => <Extra />',
+        }
+        failures = diff(before, added)
+        self.assertIn(other, failures)
+        self.assertNotIn(child + ":", failures)
+        self.assertNotIn(host + ":", failures)
+
+        changed = {**added, child: added[child].replace("launch", "exportAll")}
+        self.assertIn(child, diff(before, changed))
+
+        gated = {host: 'import { Extra } from "./Extra"; export const Panel = () => ready && <Extra />',
+                 child: before[child]}
+        widened = {**added, host: 'import { Extra } from "./Extra"; export const Panel = () => <Extra />'}
+        self.assertIn(host, diff(gated, widened))
+
+        duplicate_base = {**added}
+        duplicate_head = {
+            **duplicate_base,
+            third: 'import { Extra } from "./Extra"; export const Third = () => <Extra />',
+        }
+        self.assertIn(third, diff(duplicate_base, duplicate_head))
+
     def test_extract_from_a_registered_toolbar_without_changing_its_target(self):
         path = "web/src/views/inbox/InboxBar.tsx"
         button = '<IconButton icon="dots" onClick={menu.open} />'

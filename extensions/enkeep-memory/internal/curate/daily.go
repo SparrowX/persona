@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/memguard"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/model"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/norm"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/pressure"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/prompts"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/schema"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/speaker"
@@ -105,7 +106,9 @@ func admitSmallDay(decisions []triage.Decision, units []Unit, cfg triage.Config)
 // A pass that is not a dry run keeps its progress in the day's own checkpoint (daily_checkpoint.go) and writes
 // state.json once, at the commit: a pass stopped before it resumes from the checkpoint with no repeated model call,
 // and a pass stopped after it only runs the stance pass that is left. A cancel (a shutdown) returns
-// context.Canceled after the checkpoint's last records, never a failure that would count against the day.
+// context.Canceled after the checkpoint's last records, never a failure that would count against the day. A pass
+// suspended on host pressure stops the same way, releases its transaction and the run lock, and returns
+// pressure.ErrSuspended: the day is run again once the pressure has come down.
 func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry bool, priorRefusalRetries int) (*store.Run, error) {
 	if !dry {
 		c.lockRun()
@@ -126,6 +129,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		run *store.Run
 		err error
 	)
+	parent := ctx // ctx below is also ended by the pass's own suspension
+	if !dry {
+		var done func()
+		ctx, done = c.governDaily(ctx, day)
+		defer done()
+	}
 	// The pass's model usage is kept whole, so a pass stopped before its commit still notes the calls it paid for.
 	usage := &bufferedUsage{keepAll: !dry}
 	if cp.hasCompleted(DailyStageS5) {
@@ -137,9 +146,14 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		// A call that failed because the pass was stopped is the stop, not a failure of the day.
 		err = ctx.Err()
 	}
+	// Suspended with something left: the pass before its commit, or only the stance pass after it.
+	suspended := pressure.Suspended(ctx) && parent.Err() == nil && (err != nil || cp != nil && !cp.hasCompleted(DailyStageS6))
+	if suspended {
+		err = fmt.Errorf("daily %s: %w", day, pressure.ErrSuspended)
+	}
 	var pause *dailyPause
 	paused := errors.As(err, &pause) || errors.Is(err, ErrBackgroundPaused)
-	if !dry && c.St != nil && (pause != nil || c.St.TxnPoisoned()) && ctx.Err() == nil {
+	if !dry && c.St != nil && (pause != nil || c.St.TxnPoisoned()) && parent.Err() == nil {
 		// Stopped before the commit, the process going on: the state is read again from the disk (nothing of the
 		// pass was written), the calls it paid for are noted, and a pause leaves only its marker.
 		c.St.Lock()
@@ -178,14 +192,17 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 	}
 	if cp != nil {
 		switch {
-		case ctx.Err() != nil:
-			cp.stop(true, ctx.Err().Error())
-		case paused:
+		case parent.Err() != nil:
+			cp.stop(true, parent.Err().Error())
+		case suspended, paused:
 			// A pause keeps the checkpoint: the next pass replays what was asked and goes on from there.
 			cp.stop(true, err.Error())
 		case err != nil:
 			cp.stop(false, err.Error())
 		}
+	}
+	if suspended {
+		memguard.Reclaim("daily") // what the pass held is garbage now, and the host is short of room
 	}
 	return run, err
 }
@@ -195,6 +212,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	live := c.Live
 	if dry {
 		live = nil // a trial on the curator's copy is not the curator's run
+		ctx = withDryRunContext(ctx)
 	}
 	live.begin("daily", day, c.now())
 	defer live.end()
@@ -390,7 +408,18 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		m = metered
 	}
 	// 0. Who is who (3.2): the intersection list counts the day's dealings, the attribution checks sample it.
+	if cp != nil {
+		// The ledger cache write may have been staged in the transaction that never committed; the S1 snapshot
+		// is the resume path's copy and prevents another full project fan-out.
+		c.adoptResumeKBProjects(cp.stage1().KBProjects)
+	}
 	known := c.knownEntities(ioCtx)
+	if err := ctx.Err(); err != nil {
+		return nil, err // stopped during the entity reads; the checkpoint keeps the first read's frame
+	}
+	if cp != nil {
+		cp.writeStage1(false, func(s1 *dailyStage1) { s1.KBProjects = c.kbProjectsCacheSnapshot() })
+	}
 	if !dry {
 		c.observeContacts(ioCtx, day, units)
 		c.checkSpeakers(day, units)
@@ -458,10 +487,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			}
 			if !admittedUnit && (d.Action == triage.Drop || (!modelDown && (d.Action != triage.DigestOnly || m != nil))) {
 				if recID := recordingIDOfUnit(u); recID != "" {
-					skipCur := formatRecordingSkipCursor("triage", u.EntryUpdated)
-					if skipCur == "" {
-						skipCur = firstNonEmpty(strings.TrimSpace(u.CurrRev), strings.TrimSpace(u.Meta.SourceRev))
-					}
+					skipCur := formatRecordingNonContentCursor("triage", u.EntryUpdated)
 					recResolutions = append(recResolutions, recordingDirtyResolution{
 						id:         recID,
 						reason:     "triage_skipped",
@@ -583,6 +609,10 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	unitsDone := 0
 	for ui, d := range admitted {
 		if err := ctx.Err(); err != nil {
+			closePrefetch()
+			return nil, err
+		}
+		if err := yieldStep(ioCtx); err != nil {
 			closePrefetch()
 			return nil, err
 		}
@@ -818,11 +848,14 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		}
 		// Consolidation takes the store's lock per batch (the weekly pass's way): the lock is free while the model
 		// judges, and the replies go to the checkpoint.
+		if err := yieldPoint(ioCtx); err != nil {
+			return nil, err
+		}
 		cp.begin(DailyStageS3)
 		usage.Flush(c.St)
 		c.St.Unlock()
 		stLocked = false
-		cerr := c.consolidateExec(ctx, cp.model(cm), day, run, histTouched, true, false)
+		cerr := c.consolidateExec(ctx, cp.model(cm), day, run, histTouched, true, true)
 		c.St.Lock()
 		stLocked = true
 		if cerr != nil {
@@ -857,6 +890,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	}
 	c.expire()
 	c.markCommitments(day, run)
+	if err := yieldPoint(ioCtx); err != nil {
+		return nil, err
+	}
 	// Signals and exits keep the store's lock between their touches of the state; their calls to the hub and the
 	// model (and the signals' fan-outs) run with it released (store_io.go).
 	if err := c.afterDailyCheckpointed(withStoreIO(ctx, sio), lockFree(m), day, run, dry, cp); err != nil { // signals and the ledger, then the exits (curate/exits.go)
@@ -875,6 +911,11 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		return nil, err
 	}
 	if !dry {
+		// The last safe point before the writes: nothing between here and the commit waits on the host.
+		if err := yieldPoint(ioCtx); err != nil {
+			return nil, err
+		}
+		noteYields(ctx, run)
 		// Commit deterministic non-admitted recording resolutions (cursor advancement + DirtyRecordings cleanup)
 		// and preserve any concurrent kb.changed marks that arrived during this pass.
 		c.applyRecordingDirtyResolutionsLocked(recResolutions, dirtySnap, run)
@@ -1284,30 +1325,38 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 		}
 	}
 	if c.Src != nil {
-		for _, kind := range []string{"people", "projects"} {
-			es, err := c.src(ctx).List(ctx, kind)
-			if err != nil {
-				continue
-			}
+		// People are listed once; project metadata comes from the shared incremental cache, whose entries
+		// carry the aliases this table needs. A cold cache still resolves missing or changed projects with
+		// bounded concurrency, while a warm cache and a resumed pass issue no per-project Gets.
+		if ctx.Err() != nil {
+			return k
+		}
+		if es, err := c.src(ctx).List(ctx, "people"); err == nil {
 			for _, e := range es {
-				if kind == "people" {
-					k.people[e.ID] = e.Name
-				} else {
-					k.projects[e.ID] = e.Name
+				if ctx.Err() != nil {
+					return k
 				}
-				index(e.Name, kind+"/"+e.ID)
+				k.people[e.ID] = e.Name
+				index(e.Name, "people/"+e.ID)
 			}
 		}
-		// Aliases: every project's (a few dozen reads), and the people's the speaker resolution already read (members of
-		// the units seen, the intersection list among them): never a read for each of ten thousand people.
-		for _, id := range sortedKeys(k.projects) {
-			names := []string{k.projects[id]}
-			if d, err := c.src(ctx).Get(ctx, "projects", id); err == nil {
-				for _, a := range kbsrc.DecodeMeta(d).Aliases {
-					if !graphGeneric(a) {
-						index(a, "projects/"+id)
-						names = append(names, a)
-					}
+		if ctx.Err() != nil {
+			return k
+		}
+		for i, p := range c.kbProjects(ctx) {
+			if i%32 == 0 && ctx.Err() != nil {
+				return k
+			}
+			if p.ID == "" {
+				continue
+			}
+			k.projects[p.ID] = p.Name
+			index(p.Name, "projects/"+p.ID)
+			names := []string{p.Name}
+			for _, a := range p.Aliases {
+				if !graphGeneric(a) {
+					index(a, "projects/"+p.ID)
+					names = append(names, a)
 				}
 			}
 			for _, n := range names {
@@ -1328,7 +1377,7 @@ func (c *Curator) fetchKnownEntities(ctx context.Context, k7, k7group bool, cont
 		}
 	}
 	w.mu.Unlock()
-	if c.Src != nil {
+	if c.Src != nil && ctx.Err() == nil {
 		k.weak = c.speakerOwner(ctx).Weak
 	}
 	return k

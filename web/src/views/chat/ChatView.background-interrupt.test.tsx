@@ -761,4 +761,57 @@ describe("STOP_SETTLE_MS and in-flight interrupt sequence isolation (P2)", () =>
     expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount);
     await act(async () => { vi.advanceTimersByTime(6_000); });
   });
+
+  it("keeps the foreground Stop while a tool call is unresolved even when background_working is set (#40410)", async () => {
+    const interrupts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/interrupt")) {
+        interrupts.push(url);
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    }));
+
+    setSession({
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Assistant",
+      cwd: "/code",
+      assistant: true,
+      status: "working",
+      state: "working",
+      state_since: "2026-12-24T07:40:52Z",
+      background_working: true,
+      background: [shellTask],
+      capabilities: { send: true, interrupt: true },
+    } as Session);
+
+    // The last segment streams an interim sentence and then a long Bash call whose result has not arrived yet.
+    transcript.items = [
+      { id: "u1#0", seq: 1, role: "user", kind: "text", text: "Trace the lineage", ts: "2026-12-24T07:39:48Z" },
+      { id: "a1#0", seq: 2, role: "assistant", kind: "text", text: "能查血缘。先看宽表的返回结构。", ts: "2026-12-24T07:40:28Z" },
+      { id: "a1#1", seq: 3, role: "assistant", kind: "tool_use", tool_use_id: "call-long-bash", tool_name: "Bash",
+        tool_input: { command: "python3 crawl.py" }, ts: "2026-12-24T07:40:52Z" },
+    ] as Item[];
+
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    // The turn is still foreground work: the composer Stop stays and Esc interrupts, instead of the finished-row action bar.
+    expect(stopBtn()).not.toBeNull();
+    pressEscape();
+    await flush();
+    expect(interrupts).toEqual(["/api/v1/sessions/hub/c1/interrupt"]);
+
+    // Once the tool result lands, the same hub flag folds the turn as background-only and Stop disappears.
+    transcript.items = [
+      ...transcript.items,
+      { id: "u2#0", seq: 4, role: "user", kind: "tool_result", tool_use_id: "call-long-bash",
+        content: "Exit code 1\nDone", ts: "2026-12-24T07:43:43Z" } as Item,
+    ];
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(stopBtn()).toBeNull();
+  });
 });

@@ -237,5 +237,7 @@
   "cursor_default_permission_mode_title": "权限设置",
   "cursor_default_permission_mode_label": "默认权限模式",
   "cursor_default_permission_mode_hint": "新建 Cursor 会话且未单独指定权限模式时生效；已存在的会话恢复时会保留原模式。",
-  "cursor_default_permission_mode_saved": "已保存 Cursor 默认权限模式"
+  "cursor_default_permission_mode_saved": "已保存 Cursor 默认权限模式",
+  "more_settings": "更多设置",
+  "more_settings_hint_other": "还有 {count} 个分类"
 }

@@ -73,6 +73,28 @@ export type RequestHomeRef = Pick<
   "machine_id" | "session_id" | "folded_under" | "folded_under_machine_id" | "folded_as" | "folded_side"
 >;
 
+/** Unambiguous map key for a session tuple: keeps machine and session boundaries even when either contains `/`. */
+export const sessionKey = (mid: string, sid: string) => JSON.stringify([mid, sid]);
+
+/** Row/focus key for a session: the ordinary `prefix:machine/session` spelling stays, while an id containing `/`
+ *  switches to the tuple key so two distinct workers never share a row key. */
+export const sessionRowKey = (mid: string, sid: string, prefix = "s:") =>
+  `${prefix}${mid.includes("/") || sid.includes("/") ? sessionKey(mid, sid) : `${mid}/${sid}`}`;
+
+/** Parses a `sessionRowKey` back into `[machine_id, session_id]` for ordinary and slash-containing ids alike. */
+export function parseSessionRowKey(key: string, prefix = "s:"): [string, string] | undefined {
+  if (!key.startsWith(prefix)) return;
+  const raw = key.slice(prefix.length);
+  if (raw[0] === "[") {
+    try {
+      const p = JSON.parse(raw);
+      if (typeof p?.[0] === "string" && typeof p[1] === "string") return [p[0], p[1]];
+    } catch { /* fall through */ }
+  }
+  const i = raw.indexOf("/");
+  return i < 0 ? undefined : [raw.slice(0, i), raw.slice(i + 1)];
+}
+
 /** The machine of the session a request is counted under: its parent's machine for a cross-machine folded child, else its own. */
 export function requestHomeMachine(ix: RequestHomeRef): string {
   const under = foldsUnder(ix);
@@ -84,6 +106,9 @@ export function requestHomeMachine(ix: RequestHomeRef): string {
 export function requestHome(ix: Pick<Interaction, "session_id" | "folded_under" | "folded_as" | "folded_side">): string {
   return foldsUnder(ix) || ix.session_id;
 }
+
+/** Unambiguous key for the session a request's card belongs to (its folded parent when it has one). */
+export const homeSessionKey = (ix: RequestHomeRef) => sessionKey(requestHomeMachine(ix), requestHome(ix));
 
 /** How many of a session's folded children are working. */
 export function runningChildren(s: Session): number {

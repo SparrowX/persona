@@ -1,6 +1,7 @@
 package recordingwire
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"time"
@@ -104,6 +105,176 @@ type Live struct {
 	Highlights    []LiveHighlight `json:"highlights,omitempty"`
 	HighlightsAt  time.Time       `json:"highlights_at,omitzero"`
 	HighlightsRev int64           `json:"highlights_rev,omitempty"`
+	// Explainer holds per-meeting real-time auto-explainer overrides (owner-private).
+	Explainer    *ExplainerConfig `json:"explainer,omitempty"`
+	ExplainerRev int64            `json:"explainer_rev,omitempty"`
+	// Explanations are owner-private concept explanations generated asynchronously during the meeting.
+	Explanations       []LiveExplanation `json:"explanations,omitempty"`
+	ExplanationsRev    int64             `json:"explanations_rev,omitempty"`
+	ExplanationsCursor int               `json:"explanations_cursor,omitempty"`
+	ExplanationsAt     time.Time         `json:"explanations_at,omitzero"`
+	// PrivateAsks are owner-private questions asked during the meeting (direct model or main_chat record).
+	PrivateAsks    []PrivateAsk `json:"private_asks,omitempty"`
+	PrivateAsksRev int64        `json:"private_asks_rev,omitempty"`
+}
+
+// ExplainerToggle is a closed tri-state override (unset, off, on) serialized as JSON true/false when set.
+type ExplainerToggle uint8
+
+const (
+	ExplainerToggleUnset ExplainerToggle = iota
+	ExplainerToggleOff
+	ExplainerToggleOn
+)
+
+// ExplainerToggleOf encodes a concrete boolean as a set ExplainerToggle.
+func ExplainerToggleOf(v bool) ExplainerToggle {
+	if v {
+		return ExplainerToggleOn
+	}
+	return ExplainerToggleOff
+}
+
+// Valid reports whether t is a defined ExplainerToggle state.
+func (t ExplainerToggle) Valid() bool { return t <= ExplainerToggleOn }
+
+// IsZero reports whether the override is unset (used by json omitzero).
+func (t ExplainerToggle) IsZero() bool { return t == ExplainerToggleUnset }
+
+// Set reports whether an explicit override was stored.
+func (t ExplainerToggle) Set() bool { return t != ExplainerToggleUnset }
+
+// Bool reports whether the override is explicitly enabled.
+func (t ExplainerToggle) Bool() bool { return t == ExplainerToggleOn }
+
+// MarshalJSON encodes set overrides as JSON true/false and unset as null.
+func (t ExplainerToggle) MarshalJSON() ([]byte, error) {
+	switch t {
+	case ExplainerToggleOn:
+		return []byte("true"), nil
+	case ExplainerToggleOff:
+		return []byte("false"), nil
+	case ExplainerToggleUnset:
+		return []byte("null"), nil
+	default:
+		return nil, fmt.Errorf("invalid ExplainerToggle %d", t)
+	}
+}
+
+// UnmarshalJSON decodes JSON true/false/null into the closed tri-state override.
+func (t *ExplainerToggle) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	switch {
+	case bytes.Equal(trimmed, []byte("true")):
+		*t = ExplainerToggleOn
+		return nil
+	case bytes.Equal(trimmed, []byte("false")):
+		*t = ExplainerToggleOff
+		return nil
+	case bytes.Equal(trimmed, []byte("null")):
+		*t = ExplainerToggleUnset
+		return nil
+	default:
+		return fmt.Errorf("invalid explainer toggle %q", string(trimmed))
+	}
+}
+
+// ExplainerConfig holds optional per-meeting overrides for the real-time auto-explainer.
+type ExplainerConfig struct {
+	Enabled    ExplainerToggle `json:"enabled,omitzero"`
+	Context    string          `json:"context,omitempty"`
+	ContextSet bool            `json:"context_set,omitempty"`
+	UpdatedAt  time.Time       `json:"updated_at,omitzero"`
+}
+
+// ExplanationID identifies one auto-explained concept card on a recording's live document.
+type ExplanationID string
+
+// PrivateAskID identifies one owner-private question recorded on a recording's live document.
+type PrivateAskID string
+
+// PrivateAskMessageID identifies a main-chat client message associated with a private question.
+type PrivateAskMessageID string
+
+// PrivateAskMode is the closed channel enum for one private question record.
+type PrivateAskMode string
+
+const (
+	PrivateAskModeDirect   PrivateAskMode = "direct"
+	PrivateAskModeMainChat PrivateAskMode = "main_chat"
+	PrivateAskModeUnknown  PrivateAskMode = "unknown"
+)
+
+// Valid reports whether m is a known PrivateAskMode.
+func (m PrivateAskMode) Valid() bool {
+	return m == PrivateAskModeDirect || m == PrivateAskModeMainChat
+}
+
+// PrivateAskState is the closed lifecycle state of one private question.
+type PrivateAskState string
+
+const (
+	PrivateAskStatePending  PrivateAskState = "pending"
+	PrivateAskStateAnswered PrivateAskState = "answered"
+	PrivateAskStateFailed   PrivateAskState = "failed"
+	PrivateAskStateUnknown  PrivateAskState = "unknown"
+)
+
+// Valid reports whether s is a known PrivateAskState.
+func (s PrivateAskState) Valid() bool {
+	return s == PrivateAskStatePending || s == PrivateAskStateAnswered || s == PrivateAskStateFailed
+}
+
+// PrivateAskFailure is the closed failure code recorded when a private question fails.
+type PrivateAskFailure string
+
+const (
+	PrivateAskFailureNone             PrivateAskFailure = ""
+	PrivateAskFailureModelTimeout     PrivateAskFailure = "model_timeout"
+	PrivateAskFailureModelUnavailable PrivateAskFailure = "model_unavailable"
+	PrivateAskFailureModelError       PrivateAskFailure = "model_error"
+	PrivateAskFailureInterrupted      PrivateAskFailure = "interrupted"
+	PrivateAskFailureUnknown          PrivateAskFailure = "unknown"
+)
+
+// Valid reports whether f is a known PrivateAskFailure code.
+func (f PrivateAskFailure) Valid() bool {
+	switch f {
+	case PrivateAskFailureNone, PrivateAskFailureModelTimeout, PrivateAskFailureModelUnavailable,
+		PrivateAskFailureModelError, PrivateAskFailureInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+// LiveExplanation is one auto-explained concept or difficult term spotted in the live transcript.
+type LiveExplanation struct {
+	ID          ExplanationID `json:"id"`
+	Term        string        `json:"term"`
+	NormKey     string        `json:"norm_key,omitempty"`
+	At          float64       `json:"at"`
+	Clock       string        `json:"clock,omitempty"`
+	Explanation string        `json:"explanation"`
+	CreatedAt   time.Time     `json:"created_at,omitzero"`
+}
+
+// PrivateAsk is one owner-private question asked during a meeting (never shared with the meeting room).
+type PrivateAsk struct {
+	ID               PrivateAskID        `json:"id"`
+	Question         string              `json:"question"`
+	Mode             PrivateAskMode      `json:"mode"`
+	State            PrivateAskState     `json:"state"`
+	Answer           string              `json:"answer,omitempty"`
+	Error            PrivateAskFailure   `json:"error,omitempty"`
+	Model            string              `json:"model,omitempty"`
+	Conversation     *SessionRef         `json:"conversation,omitempty"`
+	ClientMsgID      PrivateAskMessageID `json:"client_msg_id,omitempty"`
+	RefExplanationID ExplanationID       `json:"ref_explanation_id,omitempty"`
+	RefTerm          string              `json:"ref_term,omitempty"`
+	RefAt            *float64            `json:"ref_at,omitempty"`
+	AskedAt          time.Time           `json:"asked_at,omitzero"`
+	AnsweredAt       time.Time           `json:"answered_at,omitzero"`
 }
 
 // LiveTopic is one topic of the meeting: its title, its state, the seconds from the start when it began (nil: not

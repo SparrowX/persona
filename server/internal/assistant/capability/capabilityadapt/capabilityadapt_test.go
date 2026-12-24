@@ -53,6 +53,7 @@ func TestRuleReadsTheCardAsCapabilityDecides(t *testing.T) {
 		{"workspace", "permission", "Edit", false, "defer", ""},
 		{"workspace", "permission", "Bash", true, "allow", ""},
 		{"workspace", "plan", "ExitPlanMode", false, "defer", ""},
+		{"full", "plan", "ExitPlanMode", false, "allow", ""},
 		{"full", "permission", "WebFetch", false, "allow", ""},
 		{"", "permission", "WebFetch", false, "defer", ""},
 	} {

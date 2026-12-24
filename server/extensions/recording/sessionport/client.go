@@ -466,12 +466,18 @@ type policySessionRef struct {
 }
 
 type policySnapshot struct {
-	Main               *policySessionRef        `json:"main,omitempty"`
-	Guard              policyGuardSnapshot      `json:"guard"`
-	DebugSpeakerImport bool                     `json:"debug_speaker_import"`
-	RoomReadPolicy     bool                     `json:"room_read_policy"`
-	Glossary           []string                 `json:"glossary"`
-	DayStaging         policyDayStagingSnapshot `json:"day_staging"`
+	Main                   *policySessionRef        `json:"main,omitempty"`
+	Guard                  policyGuardSnapshot      `json:"guard"`
+	DebugSpeakerImport     bool                     `json:"debug_speaker_import"`
+	RoomReadPolicy         bool                     `json:"room_read_policy"`
+	Glossary               []string                 `json:"glossary"`
+	DayStaging             policyDayStagingSnapshot `json:"day_staging"`
+	LiveExplainerSupported bool                     `json:"live_explainer_supported,omitempty"`
+	LiveExplainerEnabled   bool                     `json:"live_explainer_enabled"`
+	LiveExplainerContext   string                   `json:"live_explainer_context,omitempty"`
+	PrivateAskSupported    bool                     `json:"private_ask_supported,omitempty"`
+	PrivateAskEnabled      bool                     `json:"private_ask_enabled,omitempty"`
+	PrivateAskMode         string                   `json:"private_ask_mode,omitempty"`
 }
 
 // PolicySnapshot is the typed read of the owner policy the recording rules

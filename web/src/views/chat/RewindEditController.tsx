@@ -5,7 +5,7 @@ import { t } from "../../i18n";
 import { useStore } from "../../lib/store";
 import { errorText } from "../../lib/api";
 import { normalizeBranchFeed, projectBranchView, selectBranchVersion, slicePrefix, type BranchSelection } from "../../lib/branch-view";
-import { COMPOSER_INPUT } from "../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "../../lib/dock-focus";
 import { EDIT_SEND_SETTLE_MS } from "../../lib/edit-last-key";
 import type { FeedItem } from "../../lib/feed";
 import { uuid } from "../../lib/format";
@@ -356,7 +356,7 @@ export default function RewindEditController({
     if (!cur || cur.submitting) return;
     setActiveEditState(null);
     if (cur.returnFocusToComposer && fine) {
-      requestAnimationFrame(() => composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT)?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => focusComposerInput(composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT), { preventScroll: true }));
     }
   }, [fine, composerBox]);
 
@@ -563,6 +563,8 @@ export default function RewindEditController({
     if (checkpointRewind) setCheckpointItems(draftKey, liveItems);
   }, [checkpointRewind, draftKey, liveItems]);
 
+  // The bottom read-only composer is the single normal-state hint and return entry (#40309).
+  // HistoryBranchBanner renders nothing in the normal read-only state; it only shows loading/error/partial notices.
   const snapshot = useMemo<RewindEditSnapshot>(() => ({
     key: draftKey,
     items: visibleItems,

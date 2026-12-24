@@ -377,6 +377,8 @@ type TaskSummary struct {
 	// start_error. Present only when start_error is present; absent from older managers, whose clients must retain the
 	// legacy detail fallback.
 	FailedStartSuperseded FailedStartSuperseded `json:"failed_start_superseded,omitzero"`
+	// Server close blocker; absent when completion is allowed or the task is closed.
+	CloseGuard *TodoCloseGuard `json:"close_guard,omitempty"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of
@@ -448,6 +450,9 @@ type TaskWritten struct {
 	Priority CoreTaskPriority `json:"priority,omitempty"`
 	// Whether the task is muted from supervision and digest nudges; always present.
 	Quiet bool `json:"quiet"`
+	// Monotonic server-owned state revision advanced on every committed edit or lifecycle transition (#39867). Omitted
+	// when zero or from older managers; pass as expected_version on PATCH or cancel for optimistic concurrency control.
+	StateRevision int64 `json:"state_revision,omitempty"`
 	// The bound external run, when one exists.
 	ExternalRun *TaskExternalRun `json:"external_run,omitempty"`
 }

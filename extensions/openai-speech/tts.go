@@ -24,9 +24,7 @@ type ttsRequestBody struct {
 // despite response_format="pcm", the WAV header is stripped transparently and its rate
 // is forwarded.
 func synthesize(ctx context.Context, client *http.Client, endpoint, key, model, voice, text string, speed *float64, defaultRate int, onPCM func(rate int, pcm []byte) error) error {
-	if client == nil {
-		client = &http.Client{}
-	}
+	client = guardRedirects(client)
 	payload, err := json.Marshal(ttsRequestBody{
 		Model:          model,
 		Input:          text,

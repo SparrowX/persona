@@ -1241,6 +1241,40 @@ A meeting Persona is not in still gets its live view. Since #8731 a meeting star
 - `409 meeting_ended` once the room is `ended`, right after the `409 not_attending` check: ask in the follow-up.
 - `Ask` gains `via` (`room` or `material`; absent on #2981 meetings, which are `material`, and while the ask waits for a `starting` room), `heard` (`[{start, end, text}]`, heard asks in a room meeting), `question_source` `spoken`, and `error` `no_answer` and `room_unavailable`.
 
+#### Default candidate writer and legacy rollback
+
+When `assistant.recording_writer` is absent or its `mode` is empty, the Manager selects the standalone recording standard extension (`candidate`), and the bundled recording extension is enabled by default. An explicit `legacy` selection keeps the previous recording module as the single writer. One Manager's knowledge-base directory has exactly one writable owner at a time. Do not start both writers against the same directory or change the saved setting by hand.
+
+Before changing the writer, update the Hub and the Manager to versions that understand the same recording routes and private host ports. In a rolling-upgrade window, a newer Hub keeps using the native recording route for an older Manager that publishes no candidate API report, and an older Hub does not relay a route absent from its own route table. Writer-switch operations require the current Manager; mixed-version read compatibility is not permission to run both writers.
+
+**Roll back to the legacy writer.** Use this when a candidate-mode installation must return to the previous writer on the same knowledge base:
+
+1. Confirm there is no active phone capture, meeting-bot join, commit/confirmation boundary, or unresolved outbound delivery. Drain the candidate and save the explicit legacy selection:
+
+   ```sh
+   personad extension drain --manager <manager-id> --id recording \
+     --recording-writer legacy --timeout 30s
+   ```
+
+   The command refuses the switch unless the candidate reports a drained, supported, non-committing state with zero active captures, open feeds, in-flight writes and deliveries, and unless the current writer lease and knowledge-base directory identity match. On success it asks the supervised Manager to restart and reports `recording_writer=legacy previous=candidate restart_required=true`; the old process remains frozen until then.
+
+2. Let the supervised restart finish. Run `personad extension list` and verify that the recording candidate is stopped or held off by the legacy selection, then record and read back a short test meeting. Check existing recordings, transcripts, speaker turns, artifacts, audio ranges, tombstones and pending minutes/follow-up state. A rollback does not rewrite candidate-written files into an older layout; the legacy writer resumes from their current revisions.
+
+3. Restart the Manager once more and repeat the read check to verify that the explicit `legacy` setting survives a normal restart.
+
+**Return to the candidate writer.** From an explicit legacy selection, apply the same quiescence and directory checks and run:
+
+   ```sh
+   personad extension drain --manager <manager-id> --id recording \
+     --recording-writer candidate --timeout 30s
+   ```
+
+The success output reports `recording_writer=candidate previous=legacy restart_required=true`. If the recording extension was explicitly disabled in the registry, enable it before returning; the writer switch does not override that owner choice. After the supervised restart, verify with `personad extension list` that the recording extension is running, then check a short meeting's entry, live lines, audio position confirmation, transcription, shared artifacts and all seven room tools. Repeated uploads or live positions must not create duplicate segments or room messages. Keep the candidate under observation for the planned meeting and reconnect/rollback drills.
+
+If either switch is refused because work is active or its outcome is unknown, leave the current writer running, finish or stop the meeting and resolve the reported delivery/commit state, then retry. Do not delete the drain receipt, edit `assistant.recording_writer`, remove the directory identity, or kill the Manager to force the switch. A failed candidate start closes recording writes rather than silently starting a second writer in the same process.
+
+The automated default-selection and zero-legacy-construction checks are in `server/internal/modules/all/recording_cutover_replay_test.go` (`TestRecordingCutoverDefaultWriterIsCandidate`); the real-process no-fallback and explicit-legacy round-trip evidence is in `recording_c5d_roundtrip_test.go`. Independent-directory differential replay and same-directory continuation are in `recording_cutover_replay_test.go`; the entry, idempotent confirmation and final-transcription comparison benchmarks live in `server/internal/modules/all/recording_cutover_bench_test.go`. With an isolated `PERSONA_TEST_DATABASE_URL`, the continuation test also owns and migrates a disposable PostgreSQL database for the durable writer selection.
+
 #### Just me
 
 `POST /api/v1/recordings/{id}/just-me` sends the owner's private question to the main chat, with the meeting as context.

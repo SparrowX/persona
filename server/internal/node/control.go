@@ -129,7 +129,10 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			return nil, nodekit.ErrVisitorSecret
 		}
 		execution.PlanThen = ""
-		if kind == "claude" {
+		if kind == "codex" {
+			mode, execution.Visitor = proto.ModePlan, true
+			ctx = withNewID(ctx, newID)
+		} else if kind == "claude" {
 			mode = proto.ModeDefault
 		}
 	}
@@ -397,6 +400,12 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		if resume != "" {
 			// Every engine alike: pi comes back through its runtime (pi.go), agy through its companion (agystopped.go).
 			return nil, refusal("work_agent_resume", i18n.T(i18n.From(ctx), "rpc-errors.work_agent_resume"), nil)
+		}
+		if visitor && work == piAgent {
+			if prompt != "" {
+				return nil, nodekit.ErrVisitorMismatch
+			}
+			ctx = nodekit.WithVisitor(ctx)
 		}
 		s, err := n.startWorkAgentWithConfig(withAgyModelSource(ctx, execution.Source), launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName, "", execution.Orchestrator)
 		if err = n.noteUnisolatedVisitorStart(before, visitor, s, err, work); err != nil {

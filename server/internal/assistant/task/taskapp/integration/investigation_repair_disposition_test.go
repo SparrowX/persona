@@ -25,16 +25,41 @@ func newDispositionTestStore() *dispositionTestStore {
 	return &dispositionTestStore{larkGrantStore: newLarkGrantStore()}
 }
 
+type dispositionReviewTxReads struct{ s *dispositionTestStore }
+
+func (r dispositionReviewTxReads) TodoRowForReview(_ context.Context, todoID string) (db.TodoRow, bool, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	row, ok := r.s.todos[todoID]
+	return row, ok, nil
+}
+
+func (r dispositionReviewTxReads) TodoSupervisionForReview(_ context.Context, todoID string) (db.TodoSupervisionRow, bool, error) {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	sup, ok := r.s.sups[todoID]
+	return sup, ok, nil
+}
+
+func (r dispositionReviewTxReads) TodoDecisionsForReview(_ context.Context, todoID string) ([]db.TodoDecisionRow, error) {
+	return r.s.ListTodoDecisions(context.Background(), todoID, false)
+}
+
 func (s *dispositionTestStore) ReviewTodo(
-	_ context.Context,
+	ctx context.Context,
 	id, reason string,
 	accepted bool,
 	at time.Time,
 	review *db.TodoSupervisionRow,
 	notice *db.FeedRow,
-	_ db.TodoReviewGuard,
+	expected db.TodoReviewGuard,
 	guard func() error,
 ) (*db.TodoRow, bool, error) {
+	if expected.CheckTx != nil {
+		if err := expected.CheckTx(ctx, dispositionReviewTxReads{s}); err != nil {
+			return nil, false, err
+		}
+	}
 	if guard != nil {
 		if err := guard(); err != nil {
 			return nil, false, err
@@ -90,7 +115,7 @@ func newDispositionFixture(t *testing.T) *dispositionFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s := assistant.New(assistant.Options{
+	s := newService(assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return store },
 		Logf:  func(string, ...any) {},

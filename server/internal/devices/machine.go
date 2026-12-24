@@ -156,6 +156,9 @@ type Machine struct {
 	// deployIdleSkip: set while an automatic update of a node that cannot hand over waits for its machine to be idle
 	// (deploy.go waitAutoDeployIdle); a manual Redeploy closes it, and the run goes on at once.
 	deployIdleSkip chan struct{}
+	// startsOut counts the calls that start or bring back a session (putsAgentUp) the node has yet to answer: no row of
+	// its list says one is under way. startsBegun counts every one there was (deploy_idle.go stdioRestartHolders).
+	startsOut, startsBegun atomic.Int64
 	// deployNotice: the last target a failed automatic update was told to the owner for (deploy_notice.go), under its
 	// own lock: deciding reads and writes the Store.
 	deployNotice deployNoticeState
@@ -167,6 +170,7 @@ type Machine struct {
 	deployRetry                time.Duration // how long a node update waits before asking a busy node again (tests: shorter)
 	deployIdleCheckTimeout     time.Duration // per-probe sessions.list timeout while waiting for idle (deploy_idle.go; tests: shorter)
 	deployIdleLogEvery         time.Duration // how often at most the wait for idle logs a change of what holds it (deploy_idle.go)
+	deployIdleLogRepeat        time.Duration // how often the wait for idle is logged again while what holds it stays the same
 	reconnectGrace             time.Duration // shown as it was this long after its node disconnected (warm.go; tests: shorter)
 	reloadUntil                time.Time     // a resident announced exec; never extends display/reconnect grace
 	storeWait                  time.Duration // how long a node event waits on the store (nodeStoreWait; tests: shorter)
@@ -271,7 +275,7 @@ type Machine struct {
 
 func newMachine(d *Devices, cfg MachineConfig) *Machine {
 	m := &Machine{cfg: cfg, d: d, watched: map[string]bool{}, lastSeq: map[string]int{}, kick: make(chan struct{}, 1),
-		timings: defaultTailcatTimings, deployRetry: 2 * time.Second, deployIdleLogEvery: deployIdleLogEvery, reconnectGrace: reconnectGrace,
+		timings: defaultTailcatTimings, deployRetry: 2 * time.Second, deployIdleLogEvery: deployIdleLogEvery, deployIdleLogRepeat: deployIdleLogRepeat, reconnectGrace: reconnectGrace,
 		linkUp: make(chan struct{}, 1), first: make(chan struct{}), attWake: make(chan struct{}, 1), storeWait: nodeStoreWait}
 	if d != nil {
 		if floor := d.metrics.activeEpochOf(cfg.ID); floor > 0 {
@@ -710,9 +714,12 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	if p != nil && devicewire.IsSessionStart(method) && !nodeHas(info, nodeproto.StartIdempotency) && proto.KeyOfStart(params) != "" {
 		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: i18n.T(i18n.From(ctx), "assistant-tasks.start_replay_requires_update")}
 	}
-	if !nodeHas(info, nodeproto.VisitorIsolation) && proto.ParamsHasVisitor(params) {
+	if !nodeHas(info, nodeproto.VisitorCodex) && proto.VisitorCodexRequest(params) {
+		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: "This computer's Persona needs an update to run visitor sessions.", Data: json.RawMessage(`{"capability":"visitor_codex_v1"}`)}
+	}
+	if missing := proto.MissingVisitorCapability(info, params); missing != "" {
 		// An older node does not recognize the visitor mark and would run the session with the owner's local tools and memory.
-		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: "This computer's Persona needs an update to run visitor sessions.", Data: json.RawMessage(`{"capability":"visitor_isolation_v1"}`)}
+		return &rpc.Error{Code: proto.CodeNodeOutdated, Message: "This computer's Persona needs an update to run visitor sessions.", Data: json.RawMessage(`{"capability":"` + missing + `"}`)}
 	}
 	if info.Version != "" && info.EngineHosts == nil && devicewire.IsSessionStart(method) && proto.StartHost(params) != "" {
 		// An older node ignores host and would start in its engine instead (#2576): refused, nothing started.
@@ -1663,7 +1670,7 @@ func (m *Machine) passOn(ctx context.Context, method string, params json.RawMess
 // others wrote into the computer's Agent sessions (assistantwire.MethodOwnerLines, #22405). A node sends it only to a
 // manager that asked for it; should one come all the same, it stops here.
 func managerOnly(method string) bool {
-	return method == assistantwire.MethodOwnerLines || method == assistantwire.NodeGoalWait || method == assistantwire.NodeTerminalReclaim
+	return method == assistantwire.NodeVisitorBind || method == assistantwire.MethodOwnerLines || method == assistantwire.NodeGoalWait || method == assistantwire.NodeTerminalReclaim
 }
 
 // machinePending: a question, plan or permission from this machine is waiting on the phone.

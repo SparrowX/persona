@@ -39,6 +39,20 @@ class Expired(Exception):
     pass
 
 
+class HTTPReactionError(Exception):
+    def __init__(self, status_code=None, status=None, code=None, response=None):
+        super().__init__("reaction request failed")
+        self.status_code = status_code
+        self.status = status
+        self.code = code
+        self.response = response
+
+
+class ReactionResponse:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
 class Backend:
     Expired = Expired
 
@@ -153,6 +167,7 @@ class Hub:
         self.saved = None
         self.deleted = False
         self.events = []
+        self.logs = []
 
     def call(self, method, params):
         if method.endswith("load"):
@@ -168,7 +183,7 @@ class Hub:
         self.events.append((event, params))
 
     def log(self, line):
-        pass
+        self.logs.append(line)
 
 
 def message(msg_id, chat, position, sender="u_a", text="你好", kind="dm", at_me=False, msg_type="TEXT", at=None, root="", parent="", media=None, in_topic=False):
@@ -210,6 +225,18 @@ class ConnectorTest(unittest.TestCase):
         self.assertEqual(self.backend.chat_info_calls, [])
         self.c.on_message(message("m2", "c1", 2, sender=ME, text="好"))
         self.assertEqual(self.thing("c1")["done"], "replied")
+
+    def test_group_agent_context_includes_verified_open_chat_id(self):
+        self.sign_in()
+        self.backend.chats["g1"] = {
+            "name": "项目群", "members": 3, "open_chat_id": "oc_group_123",
+        }
+        request = message("m1", "g1", 1, sender=ME, kind="group", text="/agent check")
+        self.c.on_message(request)
+        self.backend.chat_info_calls.clear()
+        context = self.c._agent_context(request)
+        self.assertIn("chat_id=g1 chat_kind=group open_chat_id=oc_group_123", context)
+        self.assertEqual(self.backend.chat_info_calls, ["g1"])
 
     def test_message_emotions_read_only_known_chat_rows_and_match_legacy_text(self):
         def lookup(ids):
@@ -416,6 +443,129 @@ class ConnectorTest(unittest.TestCase):
         self.backend.reaction_error = None
         self.backend.owner_reacted["m1"] = ["OK"]
         self.assertEqual(self.thing("c1")["owner_response"]["on"], "m1")
+
+    def test_recoverable_reaction_failures_back_off_with_a_cap(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        self.backend.reaction_error = HTTPReactionError(status_code=503)
+        start = time.time()
+        for offset in (0, 30, 90, 210, 510):
+            with mock.patch("larkx_persona.connector.time.time", return_value=start + offset):
+                self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 5)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 809):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 5)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 810):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 6)
+        self.assertIn("status=503 category=recoverable error=HTTPReactionError retry_in=30s", self.hub.logs[0])
+        self.assertIn("retry_in=300s suppressed=3", self.hub.logs[1])
+
+    def test_429_and_network_reaction_failures_are_recoverable(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status=429)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 29):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertIn("status=429 category=recoverable", self.hub.logs[0])
+        # A timeout or subclassed connection error without HTTP status also backs off as recoverable.
+        self.backend.reaction_error = TimeoutError("timed out")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 59):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=unknown category=recoverable error=TimeoutError retry_in=30s", self.hub.logs[-1])
+
+    def test_auth_reaction_failures_pause_until_login_changes(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(code=401)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1799):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.c.logout({})
+        self.backend.reaction_error = HTTPReactionError(response=ReactionResponse(403))
+        self.sign_in()
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=401 category=auth", self.hub.logs[0])
+        self.assertIn("retry_in=1800s", self.hub.logs[0])
+        self.assertIn("status=403 category=auth", self.hub.logs[1])
+        # Refreshing credentials clears the cooldown without requiring a full logout/login cycle.
+        self.c._save_credentials({"token": "refreshed"})
+        self.backend.reaction_error = Expired("session expired")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 2):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
+        self.assertIn("status=unknown category=auth error=Expired retry_in=1800s", self.hub.logs[-1])
+
+    def test_non_recoverable_client_errors_pause_until_cooldown_expires(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status_code=404)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1799):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertIn("status=404 category=non-recoverable", self.hub.logs[0])
+        self.assertIn("retry_in=1800s", self.hub.logs[0])
+        self.backend.reaction_error = HTTPReactionError(status_code=400)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 1800):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertIn("status=400 category=non-recoverable", self.hub.logs[1])
+
+    def test_reaction_failure_logs_are_merged_and_success_reports_recovery(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = HTTPReactionError(status=502)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.hub.logs), 1)
+        self.backend.reaction_error = None
+        self.backend.owner_reacted["m1"] = ["OK"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 90):
+            thing = self.thing("c1")
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
+        self.assertEqual(thing["owner_response"]["on"], "m1")
+        self.assertIn("recovered", self.hub.logs[-1])
+        self.assertIn("suppressed=1", self.hub.logs[-1])
+        self.assertIsNone(self.c._reaction_failure)
+
+    def test_reaction_error_status_falls_back_to_unknown_and_backs_off_when_repeated(self):
+        self.sign_in()
+        self.c.on_message(message("m1", "c1", 1))
+        start = time.time()
+        self.backend.reaction_error = RuntimeError("gateway")
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        self.assertIn("status=unknown category=unknown error=RuntimeError", self.hub.logs[0])
+        # Second consecutive unknown error happens immediately (legacy compatibility) and then triggers backoff.
+        with mock.patch("larkx_persona.connector.time.time", return_value=start):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertEqual(len(self.hub.logs), 1)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 29):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        with mock.patch("larkx_persona.connector.time.time", return_value=start + 30):
+            self.c.inbox_collect({})
+        self.assertEqual(len(self.backend.reaction_lookups), 3)
 
     def test_reaction_reads_are_bounded_per_poll(self):
         self.sign_in()
@@ -1275,8 +1425,139 @@ class ConnectorTest(unittest.TestCase):
         tools = {t["name"]: t for t in self.c.tools_list({})["tools"]}
         self.assertIn("id", tools["larkx_messages"]["description"])
         self.assertIn("reply_to", tools["larkx_messages"]["description"])
+        self.assertIn("my_reactions", tools["larkx_messages"]["description"])
+        self.assertIn("larkx_message_emotions", tools["larkx_messages"]["description"])
+        self.assertIn("my_reactions", tools["larkx_context"]["description"])
+        self.assertIn("No participant identities", tools["larkx_message_emotions"]["description"])
         actions = {a["name"]: a for a in self.c.actions_list({})["tools"]}
         self.assertIn("larkx_messages", actions["larkx_send"]["input_schema"]["properties"]["reply_to"]["description"])
+        instructions_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assistant", "instructions.md")
+        with open(instructions_path, encoding="utf-8") as fh:
+            instructions = fh.read()
+        self.assertIn("my_reactions", instructions)
+        self.assertIn("larkx_message_emotions", instructions)
+
+    def test_larkx_messages_shows_owner_reactions_and_reuses_fresh_cache(self):
+        self.sign_in()
+        self.backend.chats["c1"] = {"name": "小明", "last_position": 0}
+        now = time.time()
+        self.c.on_message(message("m1", "c1", 1, text="收到请回复", at=now - 30))
+        self.c.on_message(message("m2", "c1", 2, text="补充说明", root="m1", parent="m1", at=now - 20))
+        self.c.on_message(message("m3", "c1", 3, text="好的", at=now - 10))
+        self.c.on_message(message("m4", "c1", 4, msg_type="SYSTEM", text="加入了会话", at=now - 5))
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.backend.owner_reacted["m2"] = ["OK", "THUMBSUP", "OK"]
+
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            lines = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0].startswith("[id=m1 my_reactions=OK] 小明（"))
+        self.assertTrue(lines[1].startswith("[id=m2 root=m1 my_reactions=OK,THUMBSUP] 小明（"))
+        self.assertTrue(lines[2].startswith("[id=m3] 小明（"))
+        self.assertNotIn("my_reactions=", lines[2])
+        self.assertTrue(lines[3].startswith("[id=m4] 系统（"))
+        self.assertNotIn("my_reactions=", lines[3])
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertEqual(set(self.backend.reaction_lookups[0]), {"m1", "m2", "m3"})
+
+        # A second read within the freshness TTL hits the SQLite cache with no extra network lookup.
+        with mock.patch("larkx_persona.connector.time.time", return_value=now + 30):
+            cached_lines = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(cached_lines, lines)
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+
+        # Once stale, online refresh picks up added and removed reactions.
+        self.backend.owner_reacted["m1"] = []
+        self.backend.owner_reacted["m3"] = ["DONE"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=now + 1000):
+            refreshed = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertTrue(refreshed[0].startswith("[id=m1] 小明（"))
+        self.assertNotIn("my_reactions=", refreshed[0])
+        self.assertTrue(refreshed[2].startswith("[id=m3 my_reactions=DONE] 小明（"))
+
+    def test_larkx_messages_degrades_gracefully_offline_and_on_reaction_lookup_errors(self):
+        now = time.time()
+        self.c.on_message(message("m1", "c1", 1, text="先确认一下", at=now - 60))
+        self.c.on_message(message("m2", "c1", 2, text="还有一条", at=now - 30))
+        self.c.store.set_owner_reactions("m1", ["OK"], now - 300)
+
+        # Signed out: reads local SQLite cache without calling the backend.
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            offline = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(self.backend.reaction_lookups, [])
+        self.assertTrue(offline[0].startswith("[id=m1 my_reactions=OK] "))
+        self.assertTrue(offline[1].startswith("[id=m2] "))
+        self.assertNotIn("my_reactions=", offline[1])
+
+        # Signed in with upstream failure: degrades to cached reactions and honors shared backoff.
+        self.sign_in()
+        self.backend.reaction_error = HTTPReactionError(status_code=503)
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            degraded = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertTrue(degraded[0].startswith("[id=m1 my_reactions=OK] "))
+        self.assertTrue(degraded[1].startswith("[id=m2] "))
+
+        # Immediate retry stays inside backoff window with no second network call.
+        with mock.patch("larkx_persona.connector.time.time", return_value=now + 10):
+            during_backoff = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertTrue(during_backoff[0].startswith("[id=m1 my_reactions=OK] "))
+
+        # Once backoff elapses and upstream recovers, the new reaction appears.
+        self.backend.reaction_error = None
+        self.backend.owner_reacted["m1"] = ["OK"]
+        self.backend.owner_reacted["m2"] = ["THUMBSUP"]
+        with mock.patch("larkx_persona.connector.time.time", return_value=now + 30):
+            recovered = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1"}})["text"].splitlines()
+        self.assertEqual(len(self.backend.reaction_lookups), 2)
+        self.assertTrue(recovered[1].startswith("[id=m2 my_reactions=THUMBSUP] "))
+
+    def test_larkx_messages_caps_reaction_refresh_and_hides_other_participants(self):
+        self.sign_in()
+        now = time.time()
+        for i in range(1, 26):
+            self.c.on_message(message("m%02d" % i, "c1", i, text="msg %d" % i, at=now - 100 + i))
+        self.backend.owner_reacted["m25"] = ["OK", "bad key]", "u_other:THUMBSUP"]
+
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            text = self.c.tools_call({"name": "larkx_messages", "args": {"chat": "c1", "limit": 50}})["text"]
+        self.assertEqual(len(self.backend.reaction_lookups), 1)
+        self.assertEqual(len(self.backend.reaction_lookups[0]), 20)
+        # Prioritizes the newest 20 messages within the per-call cap.
+        self.assertIn("m25", self.backend.reaction_lookups[0])
+        self.assertNotIn("m01", self.backend.reaction_lookups[0])
+        # Only valid owner reaction keys appear; unsafe tokens and participant IDs never leak.
+        last_line = text.splitlines()[-1]
+        self.assertTrue(last_line.startswith("[id=m25 my_reactions=OK] "))
+        self.assertNotIn("bad key", last_line)
+        self.assertNotIn("u_other", last_line)
+        self.assertNotIn("u_a", last_line)
+        self.assertNotIn(ME, last_line)
+
+    def test_larkx_context_shows_owner_reactions_consistently(self):
+        self.sign_in()
+        now = time.time()
+        self.c.on_message(message("m1", "c1", 1, text="前文", at=now - 30))
+        self.c.on_message(message("m2", "c1", 2, text="请确认方案", at=now - 20))
+        self.c.on_message(message("m3", "c1", 3, text="后续", at=now - 10))
+        self.c.on_message(message("t1", "c1", 0, text="话题回复", root="m2", parent="m2", in_topic=True, at=now - 5))
+        self.backend.owner_reacted["m2"] = ["OK"]
+        self.backend.owner_reacted["t1"] = ["DONE"]
+
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            ctx = self.c.tools_call({"name": "larkx_context", "args": {"chat": "c1", "message_id": "m2", "before": 1, "after": 1}})["text"].splitlines()
+        self.assertEqual(len(ctx), 3)
+        self.assertTrue(ctx[0].startswith("    [id=m1] "))
+        self.assertNotIn("my_reactions=", ctx[0])
+        self.assertTrue(ctx[1].startswith(">>> [id=m2 my_reactions=OK] "))
+        self.assertTrue(ctx[2].startswith("    [id=m3] "))
+
+        with mock.patch("larkx_persona.connector.time.time", return_value=now):
+            topic_ctx = self.c.tools_call({"name": "larkx_context", "args": {"chat": "c1", "message_id": "t1"}})["text"].splitlines()
+        self.assertTrue(any(line.startswith(">>> [id=t1 root=m2 my_reactions=DONE] ") for line in topic_ctx))
+        self.assertTrue(any(line.startswith("    [id=m2 my_reactions=OK] ") for line in topic_ctx))
 
     def test_a_dm_to_a_person_opens_their_chat(self):
         self.sign_in()

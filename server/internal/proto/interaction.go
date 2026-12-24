@@ -1,6 +1,8 @@
 package proto
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -202,7 +204,8 @@ const (
 
 // ApprovalMessagePreview is the human-readable content of one outward message a permission card asks to send.
 // Every field is optional; a nil preview means the call could not be parsed unambiguously and the card keeps its
-// ordinary detail rendering. It never carries or changes a gate decision.
+// ordinary detail rendering. The node's gate decides nothing by it. The manager does: with the setting
+// assistant.outbound_user_confirm off, a send whose whole text is here may go out with no card.
 type ApprovalMessagePreview struct {
 	TargetName string                    `json:"target_name,omitempty"` // resolved chat/group/DM name when available
 	TargetID   ApprovalMessageTargetID   `json:"target_id,omitempty"`
@@ -221,6 +224,111 @@ type GatedCommandSummary struct {
 	Interpreters []string         `json:"interpreters,omitempty"`
 	LineCount    int              `json:"line_count"`
 	LocalFiles   bool             `json:"local_files,omitempty"`
+}
+
+// CardTitles says whose the titles of an Interaction are. The zero CardTitles does not know, and a title nobody knows the source
+// of may be any to-do's.
+type CardTitles struct {
+	// Own: SessionTitle is the session's own, or names nothing.
+	Own bool `json:"own,omitempty"`
+	// SessionTodo is the to-do whose title SessionTitle is: a session without one is given its to-do's.
+	SessionTodo wireids.TodoID `json:"session_todo,omitempty"`
+	// TaskTodo is the to-do whose title TaskTitle is.
+	TaskTodo wireids.TodoID `json:"task_todo,omitempty"`
+}
+
+// WithOwnTitle is ix with title for its session's: the session's own, or one that names nothing.
+func (ix Interaction) WithOwnTitle(title string) Interaction {
+	ix.SessionTitle, ix.Titles.Own, ix.Titles.SessionTodo = title, true, ""
+	return ix
+}
+
+// Stored is ix as it is kept in storage to be asked again: without a title it was lent. Read back, that would pass for its
+// session's own, and it is lent the title of then.
+func (ix Interaction) Stored() Interaction {
+	if ix.Titles.SessionTodo != "" {
+		return ix.WithOwnTitle("")
+	}
+	return ix
+}
+
+// WithTodoTitle is ix with title for its session's, which is the title of to-do todo ("" one not known).
+func (ix Interaction) WithTodoTitle(title string, todo wireids.TodoID) Interaction {
+	ix.SessionTitle, ix.Titles.Own, ix.Titles.SessionTodo = title, false, cmp.Or(todo, "unknown")
+	return ix
+}
+
+// InputTodos are the to-dos the card's tool input names by id, in no order.
+func (ix Interaction) InputTodos() (ids []wireids.TodoID) {
+	ix.editInput(func(id string) string { ids = append(ids, wireids.TodoID(id)); return id })
+	return ids
+}
+
+// WithInputTodos is ix with an empty string in its tool input for each to-do named does not name, and whether something was left
+// out. The manager words what it asks about a to-do with the to-do's title: such a card then goes without its summary, and without
+// the title it may give the to-do. ix's own input is not changed.
+func (ix Interaction) WithInputTodos(named func(id wireids.TodoID) bool) (_ Interaction, changed bool) {
+	names := false
+	input := ix.editInput(func(id string) string {
+		if names = true; named(wireids.TodoID(id)) {
+			return id
+		}
+		changed = true
+		return ""
+	})
+	const watch = "park_watch" // to have a command watched for a to-do, which an older card does not name
+	about := ix.ToolName == watch || strings.HasPrefix(ix.ToolName, "todo_") || strings.HasPrefix(ix.ToolName, "task_")
+	changed = changed || ix.ToolName == watch && !names && ix.Summary != ""
+	if !changed {
+		return ix, false
+	}
+	if ix.ToolInput = input; about {
+		ix.Summary = ""
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(input, &fields) == nil && fields["title"] != nil {
+			fields["title"] = json.RawMessage(`""`)
+			ix.ToolInput, _ = json.Marshal(fields)
+		}
+	}
+	return ix, true
+}
+
+// editInput is the card's tool input with edit's answer in the place of each id of a to-do.
+func (ix Interaction) editInput(edit func(id string) string) json.RawMessage {
+	if !bytes.Contains(ix.ToolInput, []byte(`"todo_`)) { // how an id begins
+		return ix.ToolInput
+	}
+	var input any
+	d := json.NewDecoder(bytes.NewReader(ix.ToolInput))
+	d.UseNumber()
+	if d.Decode(&input) != nil {
+		return ix.ToolInput
+	}
+	edited, err := json.Marshal(editTodoIDs("", input, edit))
+	if err != nil {
+		return ix.ToolInput
+	}
+	return edited
+}
+
+// editTodoIDs is v, the value of field key, with each to-do's id in it edited: what todo_id, id, ids and todo_ids say when it reads
+// like one. Another system may have a todo_id of its own.
+func editTodoIDs(key string, v any, edit func(id string) string) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k := range v {
+			v[k] = editTodoIDs(k, v[k], edit)
+		}
+	case []any:
+		for i := range v {
+			v[i] = editTodoIDs(key, v[i], edit)
+		}
+	case string:
+		if strings.HasPrefix(v, "todo_") && slices.Contains([]string{"todo_id", "id", "ids", "todo_ids"}, key) {
+			return edit(v)
+		}
+	}
+	return v
 }
 
 type Interaction struct {
@@ -254,6 +362,8 @@ type Interaction struct {
 	SessionID    string `json:"session_id"`
 	SessionTitle string `json:"session_title,omitempty"`
 	TaskTitle    string `json:"task_title,omitempty"` // the task its agent works for (docs/assistant/unified-entry.md), set when sent to clients
+	// Titles says whose the two titles are, for the manager; it goes to the hub beside the card and to no client.
+	Titles CardTitles `json:"-"`
 	// TodoID is the manager-owned binding of this interaction's creation to a todo. It never follows a later
 	// session reassignment; empty on legacy interactions, whose answers cannot be attributed to a todo.
 	TodoID    wireids.TodoID `json:"todo_id,omitempty"`
@@ -286,8 +396,8 @@ type Interaction struct {
 	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
 	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
 	// MessagePreview is the outgoing message of a single recognized send/reply call, set by the node gate so the
-	// card can show the target, mentions and full body up front. It is display-only and grants nothing; runtime-
-	// supplied values are discarded.
+	// card can show the target, mentions and full body up front. It decides nothing in the node's gate, but the manager
+	// may let the send go with no card because of it (see ApprovalMessagePreview). Runtime-supplied values are discarded.
 	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
 	// LoopPathsVerified confirms the executing node checked fixed loop operands.
 	LoopPathsVerified bool `json:"loop_paths_verified,omitempty"`
@@ -297,6 +407,10 @@ type Interaction struct {
 	// ReadPathsVerified is set only by the executing node when every path a Bash
 	// inspection names stays in its workspace once links resolve. Older nodes leave it false.
 	ReadPathsVerified bool `json:"read_paths_verified,omitempty"`
+	// ExternalReadVerified is the executing node's proof that a native read-only dispatch
+	// contains a configured external command and every segment is read-only on this exact input.
+	// Older nodes and untrusted runtime-originated cards leave it false.
+	ExternalReadVerified bool `json:"external_read_verified,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.

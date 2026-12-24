@@ -538,6 +538,11 @@ struct AssistantActionBarTests {
         serverSuperseded.title = "Rebuild search index"
         serverSuperseded.startError = "computer offline"
 
+        var scalarSuperseded = todo("f-scalar", at: 15)
+        scalarSuperseded.title = "Refresh project index"
+        scalarSuperseded.startError = "computer offline"
+        scalarSuperseded.failedStartSuperseded = true
+
         let views: [String: TodoSummary] = [
             "f-server": TodoSummary(
                 phase: .done,
@@ -551,7 +556,7 @@ struct AssistantActionBarTests {
         let result = AssistantEntries.split(
             conversation: "main",
             main: "main",
-            todos: [failedSameWork, activeReplacement, failedSibling, serverSuperseded],
+            todos: [failedSameWork, activeReplacement, failedSibling, serverSuperseded, scalarSuperseded],
             sessions: [session("w1", "working", todo: "a-same")],
             interactions: [],
             plans: [:],
@@ -566,6 +571,7 @@ struct AssistantActionBarTests {
         #expect(result.finished.isEmpty)
         #expect(!result.starting.contains("f-same"))
         #expect(!result.starting.contains("f-server"))
+        #expect(!result.starting.contains("f-scalar"))
 
         // Covered/skipped plan tasks are never reported as startInFlight or failed.
         let coveredTask = PlanTask(
@@ -583,5 +589,141 @@ struct AssistantActionBarTests {
         skippedTodo.planID = "plan-skip"
         #expect(!AssistantEntries.startInFlight(skippedTodo, plans: [skippedPlan.id: skippedPlan]))
         #expect(AssistantEntries.status(skippedTodo, lookup: nil, plans: [skippedPlan.id: skippedPlan]) == .notStarted)
+    }
+
+    @Test func directionTrayAttributionMatchesEffectiveAndExplicitDirection() {
+        let needsUser: TodoItem = decode([
+            "id": "t-needs",
+            "title": "Approve rollout",
+            "origin": "main",
+            "effective_direction_id": "dir-1",
+            "created_at": iso(20),
+            "updated_at": iso(5),
+            "supervision": ["supervisor": "main", "state": "needs_user"],
+            "ask": ["outcome": "decide", "verdict": "Choose rollout option", "asked_at": iso(5)],
+        ])
+        let userCheck: TodoItem = decode([
+            "id": "t-verify",
+            "title": "Verify release",
+            "origin": "other-chat",
+            "effective_direction_id": "dir-1",
+            "created_at": iso(25),
+            "updated_at": iso(3),
+            "supervision": ["supervisor": "main", "state": "user_check"],
+            "ask": ["verdict": "Please verify", "asked_at": iso(3)],
+        ])
+        let explicitDir: TodoItem = decode([
+            "id": "t-explicit",
+            "title": "Explicit direction work",
+            "origin": "main",
+            "direction_id": "dir-2",
+            "created_at": iso(15),
+            "updated_at": iso(2),
+            "agents": [["machine_id": "mac", "session_id": "w1", "linked_at": iso(15)]],
+        ])
+
+        #expect(AssistantEntries.belongsToConversation(needsUser, conversation: "dir-1"))
+        #expect(AssistantEntries.belongsToConversation(userCheck, conversation: "dir-1"))
+        #expect(!AssistantEntries.belongsToConversation(needsUser, conversation: "dir-2"))
+        #expect(AssistantEntries.belongsToConversation(explicitDir, conversation: "dir-2"))
+        #expect(!AssistantEntries.belongsToConversation(explicitDir, conversation: ""))
+
+        let dir1 = split([needsUser, userCheck, explicitDir], [session("w1", "working", todo: "t-explicit")], conversation: "dir-1")
+        #expect(ids(dir1.needsYou) == ["task:t-needs"])
+        #expect(ids(dir1.verify) == ["task:t-verify"])
+        #expect(dir1.running.isEmpty)
+
+        let dir2 = split([needsUser, userCheck, explicitDir], [session("w1", "working", todo: "t-explicit")], conversation: "dir-2")
+        #expect(dir2.needsYou.isEmpty)
+        #expect(dir2.verify.isEmpty)
+        #expect(ids(dir2.running) == ["task:t-explicit"])
+    }
+
+    @Test func tasksOfConversationMatchesDirectionAndSupervisorWithoutWideningMain() {
+        let byOrigin: TodoItem = decode([
+            "id": "t-origin",
+            "title": "Origin task",
+            "origin": "dir-1",
+            "created_at": iso(40),
+            "updated_at": iso(40),
+        ])
+        let bySupervisor: TodoItem = decode([
+            "id": "t-sup",
+            "title": "Supervised task",
+            "origin": "other",
+            "supervision": ["supervisor": "dir-1", "state": "accepted"],
+            "created_at": iso(30),
+            "updated_at": iso(30),
+        ])
+        let byEffectiveDir: TodoItem = decode([
+            "id": "t-eff",
+            "title": "Effective direction task",
+            "origin": "main",
+            "effective_direction_id": "dir-1",
+            "created_at": iso(20),
+            "updated_at": iso(20),
+        ])
+        let byExplicitDir: TodoItem = decode([
+            "id": "t-exp",
+            "title": "Explicit direction task",
+            "origin": "other",
+            "direction_id": "dir-1",
+            "created_at": iso(10),
+            "updated_at": iso(10),
+        ])
+        let otherDir: TodoItem = decode([
+            "id": "t-other",
+            "title": "Other direction task",
+            "origin": "dir-2",
+            "effective_direction_id": "dir-2",
+            "created_at": iso(5),
+            "updated_at": iso(5),
+        ])
+        let todoStore = TodoStore(
+            cachedTodos: [byOrigin, bySupervisor, byEffectiveDir, byExplicitDir, otherDir],
+            cacheWriter: nil,
+            hubListChanged: {}
+        )
+        let store = TasksStore(todoStore: todoStore, toast: { _ in })
+
+        // Newest first, covering origin, supervisor, effective_direction_id, and direction_id.
+        #expect(store.tasks(of: "dir-1").map(\.id) == ["t-exp", "t-eff", "t-sup", "t-origin"])
+        // Main keeps everyTodo = false: unrelated tasks in dir-2 do not leak into main.
+        #expect(store.tasks(of: "main").map(\.id) == ["t-eff"])
+        #expect(store.tasks(of: "").isEmpty)
+
+        // QuestionDock.cards includes direction/supervisor tasks' answerable cards, filters supervisor-held cards,
+        // and keeps ID deduplication intact.
+        let ownCard = DockCard(interaction: ask("ix-shared", session: "dir-1", at: 4))
+        let ownHeld = DockCard(interaction: card("ix-own-held", "permission", session: "dir-1", delegating: true))
+        let effAsk = ask("ix-eff", session: "w-eff", at: 3)
+        let supHeld = card("ix-sup-held", "permission", session: "w-sup", delegating: true)
+        let dupAsk = ask("ix-shared", session: "w-exp", at: 2)
+        let otherAsk = ask("ix-other", session: "w-other", at: 1)
+        let byTodo: [String: [Interaction]] = [
+            "t-eff": [effAsk],
+            "t-sup": [supHeld],
+            "t-exp": [dupAsk],
+            "t-other": [otherAsk],
+        ]
+
+        let dirCards = QuestionDock.cards(
+            own: [ownCard, ownHeld],
+            conversation: "dir-1",
+            store: store,
+            interactionsOf: { byTodo[$0.id] ?? [] }
+        )
+        #expect(dirCards.map(\.id) == ["ix-shared", "ix-eff"])
+        #expect(dirCards.first?.task == false)
+        #expect(dirCards.last?.from == "Effective direction task")
+        #expect(dirCards.last?.task == true)
+
+        let mainCards = QuestionDock.cards(
+            own: [],
+            conversation: "main",
+            store: store,
+            interactionsOf: { byTodo[$0.id] ?? [] }
+        )
+        #expect(mainCards.map(\.id) == ["ix-eff"])
     }
 }

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { assistantEntries, hasOwnWait, taskAwaitsDecision, type AssistantEntries } from "../../lib/assistant-entries";
 import { isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
+import { sessionKey as pairKey } from "../../lib/child-sessions";
 import { suppressedStepRollups, treeDeliveryChecks, treeTaskAgentRequest } from "../../lib/conversation-subtask-status";
 import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting, waitingAsks } from "../../lib/direct-waiting";
 import { directionCounts } from "../../lib/direction-names";
-import { agentRef, leaderDirections, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "../../lib/direction-tree";
+import { leaderDirections, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "../../lib/direction-tree";
 import { loadFeed, retainFeedConversation, useFeed, type FeedItem } from "../../lib/feed";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { taskSessionLookup, useStore } from "../../lib/store";
@@ -21,6 +22,9 @@ const EMPTY_CARDS: TaskCardMetadata[] = [];
 const EMPTY_ASKS: Interaction[] = [];
 const EMPTY_ENTRIES: AssistantEntries = { needsYou: [], verify: [], running: [], runningRoots: new Map(), shelved: [], parked: [], review: [], finished: [] };
 
+/** Collision-safe identity for a worker tuple; keeps the filter contract below unchanged. */
+const agentRef = (a: { machine_id: string; session_id: string }) => pairKey(a.machine_id, a.session_id);
+
 /** The main conversation's own waiting list, shared by its sidebar row and the in-chat tray. */
 export function useMainWaiting(main?: Session) {
   const conversation = main?.session_id ?? "";
@@ -33,6 +37,7 @@ export function useMainWaiting(main?: Session) {
   const sessionRows = useStore((s) => s.features.includes("sessions_list") ? s.sessionSummaries : Object.values(s.sessions).flat());
   const sessions = useStore((s) => s.sessions);
   const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const agentSummaries = useStore((s) => s.agentSummaries);
   const taskRows = useStore((s) => s.taskRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
@@ -51,8 +56,8 @@ export function useMainWaiting(main?: Session) {
     void loadFeed(conversation);
     return release;
   }, [conversation, manager]);
-  const lookup = useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, taskRows }), interactions, answered),
-    [sessions, sessionSummaries, taskRows, interactions, answered]);
+  const lookup = useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, agentSummaries, taskRows }), interactions, answered),
+    [sessions, sessionSummaries, agentSummaries, taskRows, interactions, answered]);
   const entries = useMemo(() => conversation ? assistantEntries({
     conversation, conversationMachine: main?.machine_id, main: mainId, backgroundSupervisor, manager, todos, sessions: answeredSessions(sessionRows, interactions, answered),
     interactions, plans, feed, cards: metadata, deferred, lookup, restored, now: Date.now(),
@@ -116,14 +121,14 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   const counts = directionCounts(node);
   const homeIds = new Set(conversations.map((home) => home.id));
   const directAsks = projectDirectWaiting(waiting, ownAsks).ownAsks;
-  const directAgents = new Set(directAsks.map(agentRef));
+  const directAgents = new Set(directAsks.map((ask) => pairKey(ask.machine_id, ask.session_id)));
   const ownAgentTasks = new Set<string>();
   const waitingTaskIds = new Set<string>();
   for (const row of waiting) {
     if (row.kind === "task") waitingTaskIds.add(row.todo.id);
     if (row.kind !== "task" && row.kind !== "agent") continue;
     const asks = row.asks.filter(directUserInteraction);
-    for (const ask of asks) directAgents.add(agentRef(ask));
+    for (const ask of asks) directAgents.add(pairKey(ask.machine_id, ask.session_id));
     const taskId = row.kind === "task" ? row.todo.id : row.session.todo?.id;
     if (asks.length && taskId) ownAgentTasks.add(taskId);
   }
@@ -155,7 +160,7 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   }
   const mainTasks = new Map(tasks.map((task) => [task.id, task]));
   const todoIds = new Set(mainTasks.keys());
-  const agentIds = new Set(tasks.flatMap(taskAgents).map(agentRef));
+  const agentIds = new Set(tasks.flatMap(taskAgents).map((agent) => pairKey(agent.machine_id, agent.session_id)));
   // An older snapshot may have only a scalar; its anonymous requests can be the same ones as the tree's.
   if (!(waiting.length || directAsks.length)) {
     return { ...counts, needs_you: Math.max(treeCount, count) };
@@ -164,8 +169,8 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   // The main tray gathers requests from across Assistant. Sidebar requests with their own conversation home appear there.
   const conversationTasks = conversations.flatMap((home) => home.tasks ?? []);
   conversationTasks.forEach((task) => todoIds.add(task.id));
-  conversationTasks.flatMap(taskAgents).forEach((agent) => agentIds.add(agentRef(agent)));
-  conversations.flatMap((home) => home.sessions ?? []).forEach((session) => agentIds.add(agentRef(session)));
+  conversationTasks.flatMap(taskAgents).forEach((agent) => agentIds.add(pairKey(agent.machine_id, agent.session_id)));
+  conversations.flatMap((home) => home.sessions ?? []).forEach((session) => agentIds.add(pairKey(session.machine_id, session.session_id)));
   const outsideTree = waiting.filter((item) => {
     if (item.kind === "task") {
       const asks = waitingAsks(item);
@@ -198,6 +203,6 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
     // One tree rollup can overlap several visible steps, but contributes just one to the count.
     if (stepRollupSuppressed?.(parent, (step) => steps.has(step.id) || requestHidden(step), parentRow)) sharedRollups++;
   }
-  const remaining = outsideTree.length + directAsks.filter((ask) => !agentIds.has(agentRef(ask))).length;
+  const remaining = outsideTree.length + directAsks.filter((ask) => !agentIds.has(pairKey(ask.machine_id, ask.session_id))).length;
   return { ...counts, needs_you: namedTasks.length ? anonymous + (named - sharedRollups) + remaining : Math.max(anonymous, remaining) };
 }

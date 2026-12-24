@@ -84,6 +84,9 @@ type DB struct {
 	reconcileDecisionDial reconcileDecisionDialFunc
 	// nowFn overrides Go's time.Now() for clock-skew tests (nil in production).
 	nowFn func() time.Time
+	// projectTodoNotesKey is the notes HMAC key of project-todo evidence (project_todo_admin.go); nil: none, and
+	// whatever needs a notes HMAC fails closed rather than falling back to a public digest.
+	projectTodoNotesKey atomic.Pointer[[]byte]
 }
 
 // QueryRow runs one ordinary read on the existing pool. It carries no manager-owned types.
@@ -174,6 +177,12 @@ func Open(ctx context.Context, url string, sets Sets, opts ...OpenOption) (*DB, 
 	}
 	if sets == HubSet {
 		if err := d.followOlderHub(ctx); err != nil {
+			pool.Close()
+			return nil, err
+		}
+	}
+	if sets&ManagerSet != 0 {
+		if err := d.repairDetachedHealthMigrationRuns(ctx); err != nil {
 			pool.Close()
 			return nil, err
 		}
@@ -841,25 +850,20 @@ BEGIN
 		EXECUTE format('ALTER TABLE %s DISABLE TRIGGER %I', t.relid::regclass, t.tgname);
 	END LOOP;
 END $$`
-	const enableHealthTruncateGuards = `DO $$
-DECLARE t record;
-BEGIN
-	FOR t IN SELECT c.oid AS relid, g.tgname FROM pg_trigger g
-		JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND NOT g.tgisinternal
-		  AND (g.tgname = 'health_authority_no_truncate' OR g.tgname LIKE 'health_authority_%_truncate_guard')
-	LOOP
-		EXECUTE format('ALTER TABLE %s ENABLE TRIGGER %I', t.relid::regclass, t.tgname);
-	END LOOP;
-END $$`
+	statements := []string{disableHealthTruncateGuards, `TRUNCATE ` + strings.Join(names, ", ") + ` CASCADE`,
+		strings.Replace(disableHealthTruncateGuards, "DISABLE TRIGGER", "ENABLE TRIGGER", 1)}
+	for _, name := range names {
+		if strings.HasSuffix(name, ".health_authority") {
+			// A migration makes this row, and Health is off without it: put back the state of a new database.
+			statements = append(statements, `INSERT INTO `+name+` DEFAULT VALUES`)
+		}
+	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, disableHealthTruncateGuards); err != nil {
-			return err
+		for _, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(ctx, `TRUNCATE `+strings.Join(names, ", ")+` CASCADE`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, enableHealthTruncateGuards)
-		return err
+		return nil
 	})
 }

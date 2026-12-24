@@ -81,6 +81,9 @@ import { toastCenter } from '../models/ToastCenter';
 import { PersonaSectionLabel, PersonaSheetHeader, PersonaStatusPill } from '../design/NormalizedPrimitives';
 import { computePersonalAgentEntry, parsePersonalAgentSessionsPage, parsePersonalAgentSources, shouldShowPersonalAgentsHeading } from '../core/PersonalAgents';
 import { PersonalAgentsSheet } from './PersonalAgentsSheet';
+import { AgentConsoleModeBar } from './PhoneAgentSettingsPage';
+import { type AgentConsoleAgentsSegment } from '../core/NativeTemplates';
+import { NativeTemplateStore, nativeTemplateStore } from '../platform/NativeTemplateStore';
 import { SideUnreadLine } from './SideSessionsViews';
 import {
   NeedsYouTimeModel,
@@ -302,12 +305,18 @@ export struct AgentListPage {
   private familyGroups: Map<string, BoundAgentFamily[]> = new Map();
   @Local taskRowsByKey: Map<string,BoundAgentRow> = new Map();
   @Local look: DeviceLook = deviceLook;
+  @Local private templateStore: NativeTemplateStore = nativeTemplateStore;
+  @Local private consoleMode: AgentConsoleAgentsSegment = 'running';
   @Computed get displayedAgentStyle():string {
     if(this.look.agentDisplay==='list')return 'list';
     return this.model.style==='beautiful'?'beautiful':this.look.agentDisplay;
   }
   @Monitor('displayedAgentStyle') displayChanged():void {
     this.workspace.setCompactDisplay(this.displayedAgentStyle==='list');
+  }
+  @Monitor('templateStore.enabled') nativeTemplateConsoleChanged(): void {
+    this.workspace.setRunningTerminalOnly(this.templateStore.agentsConsole && !this.externalSearchControls);
+    if (!this.templateStore.agentsConsole) this.consoleMode = 'running';
   }
   @Local groupBindings: BoundAgentGroup[] = [];
   @Local railBindings: BoundAgentRow[] = [];
@@ -402,6 +411,7 @@ export struct AgentListPage {
   aboutToAppear(): void {
     this.rememberSelectedMachine();
     this.workspace.setCompactDisplay(this.displayedAgentStyle==='list');
+    this.workspace.setRunningTerminalOnly(this.templateStore.agentsConsole && !this.externalSearchControls);
     this.stopDecisionEvents=this.model.observeEvents((_payload:string, type:string) => {
       if (['interaction','interactions','interaction_resolved'].includes(type)) this.reloadDecisions();
       if (['todo','assistant_feed'].includes(type) && ['todo','direction'].includes(this.workspace.groupingMode)) this.refreshGroupingSupport();
@@ -3674,6 +3684,21 @@ export struct AgentListPage {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
     Column() {
+      if (this.templateStore.agentsConsole && !this.externalSearchControls && !this.rail) {
+        AgentConsoleModeBar({
+          mode: this.consoleMode,
+          onChangeMode: (next: AgentConsoleAgentsSegment) => { this.consoleMode = next; }
+        })
+      }
+      if (this.templateStore.agentsConsole && !this.externalSearchControls && !this.rail && this.consoleMode === 'external') {
+        PersonalAgentsSheet({
+          model: this.model,
+          forwardState: this.forwardState,
+          onForwardNewAgent: () => { this.onForwardNewAgent(); },
+          onClose: () => { this.consoleMode = 'running'; },
+          onChanged: () => { this.refreshPersonalAgents().catch(() => undefined); }
+        }).layoutWeight(1)
+      } else {
       if (!this.externalSearchControls) this.filters()
       if (!this.rail && this.model.directoryUnavailableHubs.length > 0) {
         ForEach(this.model.directoryUnavailableHubs, (hubErr: ResourceRow) => {
@@ -3703,6 +3728,7 @@ export struct AgentListPage {
         title: { title: tr('agent_filters_title') }, height: SheetSize.FIT_CONTENT, showClose: true,
         onAppear: () => { this.filterReady = true; this.measureFilters(); }, onDisappear: () => this.filterReady = false
       })
+      }
       Column() {}
         .width(0).height(0)
         .bindSheet($$this.accessOpen, this.sessionAccessSheet(), {

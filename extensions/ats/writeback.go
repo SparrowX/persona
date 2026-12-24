@@ -178,7 +178,15 @@ type DecisionWriter struct {
 // NewDecisionWriter creates a DecisionWriter for the Hub.
 func NewDecisionWriter(hubURL, hubToken string, scopes []string, client *http.Client) *DecisionWriter {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = newHubHTTPClient(10 * time.Second)
+	} else if client.CheckRedirect == nil {
+		// A caller-supplied client (for example one built by a panel) may not
+		// set the policy yet. Copy it rather than mutating the caller's client
+		// and pin the no-redirect policy, so the bearer token cannot ride a
+		// 3xx hop. An explicit CheckRedirect is left as configured.
+		hardened := *client
+		hardened.CheckRedirect = hubCheckRedirect
+		client = &hardened
 	}
 	return &DecisionWriter{
 		hubURL:      strings.TrimRight(strings.TrimSpace(hubURL), "/"),

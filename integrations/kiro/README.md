@@ -37,6 +37,72 @@ Kiro stores one writer per session; keep one companion per Kiro installation.
 
 ## Session behavior
 
+- **Assistant conversations ask Persona before every write and command.** Kiro's v2 engine runs a command that
+  matches an agent's `toolsSettings.shell.allowedCommands`, a tool in `allowedTools` or a path in `allowedPaths`
+  without asking, so Persona's gates, read-only checks and phone confirmations would never see it. An assistant
+  conversation therefore runs on `~/.kiro/agents/persona-assistant.json` (or its supervision policy agent), a copy
+  of `chat.defaultAgent` without those auto-approvals (`lib/agentcopy.js`). v2 has no "ask" rule: an
+  `allowedCommands` list with `denyByDefault: true` whose patterns share one literal prefix (such as a guard
+  wrapper `D:\Tools\guard\run.ps1 …`) becomes a `deniedCommands` pattern refusing every command that does not start
+  with that prefix, and the ones that do are asked about. A list that cannot be reduced that way leaves the shell
+  refused (logged once), never more open. The user's deny rules stay. The copy has no `subagent` tool: a sub-agent
+  runs in a session of its own, whose requests never reach the conversation, on an agent the model names, and on
+  one with an allow list its commands run without asking. `*` and `@builtin` are therefore spelled out as Kiro's
+  built-in tools without it (v2 ignores `excludedTools`), with each MCP server of the agent and its `mcp.json` kept
+  as `@<name>`; should Kiro still ask to spawn one, the request is refused in every mode. Ordinary Agents keep
+  their own agent. A conversation saved on another agent is
+  moved with `session/set_mode`, and the start or prompt is refused (`unsupported`) when Kiro does not run it on
+  that agent. The user's agent files are never changed.
+- **Assistant environment (`caps.assistant_environment`).** The `env` the node sends on `session.start`,
+  `session.send` and `session.modes` (an object of names to strings, checked before use) is set on that
+  conversation's dedicated `kiro-cli` worker when it starts, replacing a variable of the same name in any case;
+  a running worker keeps its environment, and the newest snapshot goes to the next one. Ordinary Agent sessions
+  and the companion's own processes never get it, and its values are never logged. When the node offers
+  `assistant_command_gate`, an assistant shell request is never approved locally: its card goes to the node's
+  command gate in every mode. A local shell wrapper that starts commands in a fresh environment has to pass these
+  variables on itself.
+- **"Always allow" is remembered by the hub (`caps.keep_always`).** The companion never grants Kiro's own
+  **Allow always**, so Kiro stores no rule and a revoked hub rule applies at once. Kiro names a written file
+  `path`; a card for a write to exactly one absolute file also carries it as `file_path`, the field the node
+  scopes a file rule by (`tool:Edit(//dir/**)`). A relative path, a patch, or a second path field leaves the
+  card without one. The node computes those scoped keys for assistant conversations, since Kiro declares
+  `caps.assistant_environment`.
+- **Read-only starts (`caps.readonly`).** A `session.start` of an Agent with `permission_mode: "plan"` (a read-only
+  task, or a plan start) runs on its own agent `~/.kiro/agents/persona-ro-<Persona session id>.json` from the first
+  worker on. That agent offers only `read`, `grep`, `glob`, `web_fetch`, `web_search`, `introspect` and `thinking`,
+  sets `includeMcpJson: false` with no MCP servers, and copies nothing from the user's agents, so no local
+  auto-approval rule (`allowedCommands`, `allowedTools`) applies. The start is refused with `readonly_unsupported`
+  unless `session/new` reports that agent as `currentModeId`. Kiro saves the agent with the session, so later loads
+  restore it; the companion rewrites a missing file before every worker and also recognizes the session from
+  Kiro's saved agent name when its identity record is gone. Should Kiro still ask to run anything but a read, the
+  companion answers Reject once without a card; an MCP call (no tool kind) counts as a write. The session stays in
+  plan mode: `session.modes` to another mode is refused. An assistant conversation keeps its switchable plan mode
+  (permission checks only). Unused read-only agents are removed after 30 days.
+- **Assistant supervision (`caps.supervision_policy`).** Kiro's ACP has no system-prompt field, but it reads
+  agent configs (its ACP modes) once when a process starts. A conversation that receives nonempty
+  `supervision_instructions` gets its own agent `~/.kiro/agents/persona-sup-<native session id>.json`: a full copy
+  of Kiro's `chat.defaultAgent` (looked up in the worker's `.kiro/agents` first, then globally; Kiro's built-in
+  default when none is set), with `name` changed and the policy appended to `prompt` after
+  `# Persona supervision policy`. Like the assistant agent, the copy keeps the user's restrictions but none of its
+  auto-approvals (see above); a file written by an older companion is rewritten before its next worker. A
+  configured default agent that cannot be read, or one written in Markdown, fails the conversation closed rather
+  than running it with fewer restrictions. The file is written atomically beside a `persona-sup-<id>.meta` digest
+  record. The conversation's dedicated worker starts with `--agent persona-sup-<id>` (next to `--effort`); a new
+  supervised conversation is created on the default agent first, because the native ID exists only after
+  `session/new`, and is then loaded on its policy agent. Kiro restores a session's saved agent on `session/load`
+  whatever `--agent` says, so a conversation that already ran on another agent is moved with `session/set_mode`
+  (the policy agent is among the worker's modes because its file existed when the process started; Kiro
+  remembers the move). A prompt runs only once `currentModeId` is the policy agent or `set_mode` to it succeeded.
+  A different policy on an idle conversation rewrites the file, stops the worker and
+  loads the session in a new one (history stays); while a turn runs it is refused with `busy`; `""` deletes the
+  file and moves the conversation back to `persona-assistant` (Kiro would otherwise fall back to its built-in
+  default). A session whose saved agent (`session_state.agent_name` in Kiro's session file) is a
+  `persona-sup-` agent that no longer exists, after an interrupted clear, the expiry sweep or a manual delete, is
+  moved back the same way on its next load. A policy that cannot be applied or removed answers
+  `assistant_supervision_runtime`, and a conversation that cannot be moved to `persona-assistant` is refused with
+  `unsupported`, both without sending the message. The policy is never put into a message or into `~/.persona/assistant`. Kiro has no session close, so
+  policy agents no live conversation uses are removed after 7 days without use (checked at start and hourly).
+  Verified with `kiro-cli` 3.14.0: a 48 KB policy applies in full and is still followed after `/compact`.
 - Start and send text in an existing workspace, follow streamed output and inspect tool calls and results.
 - Reopen saved conversations. Kiro has no ACP session listing, so the companion discovers history with
   `kiro-cli chat --list-sessions --all-cwds --format json` and loads a transcript through `session/load`.
@@ -58,6 +124,23 @@ Kiro stores one writer per session; keep one companion per Kiro installation.
 - Interrupt an active turn. Persona waits for the ACP prompt to settle before confirming. Each working
   conversation has its own ACP process. An idle saved conversation releases its process and can be loaded
   again.
+- Reading a conversation that has no worker (its history, after a companion restart every conversation) starts
+  one to replay it. At most three such reading workers run at once: another read retires the longest-idle one
+  (its content is kept) or waits for a load to finish. A reading worker retires after the ordinary 60 seconds,
+  an assistant's too, until it runs a turn. A send, start, policy or model change on a session whose read is
+  waiting goes ahead of the cap, and keeps the worker that load starts. A session whose reading worker was just
+  retired waits for that process to exit before it is loaded again or a new title is written, since Kiro refuses
+  a session another process holds.
+- Rename a conversation (`caps.rename`). The title is listed at once and written to the `title` at the top of
+  Kiro's session file, which `--list-sessions` and Kiro's own lists show. A process holding the session writes its
+  own copy back with each save (kiro-cli 3.14.0), so an idle worker is stopped first, and during a turn the title
+  is written once that worker has exited. Only the title string in the file is replaced.
+- Close a conversation (`caps.close`): a running turn is ended (not refused), the worker stops, the supervision
+  policy is cleared as for `""`, and a read-only session's agent file is removed. The row stays and the next
+  message continues the conversation; a read-only session's agent is written again before its next worker. The
+  close is not declared reversible (`caps.reversible_close`): it does not hide the row, and idle workers already
+  exit on their own.
+- `runtime.check_idle` also waits for starts in flight (they are not listed yet) and for policy and model changes.
 - Each completed turn ends with Kiro's own credit line (turn and session credits). Reopening a conversation
   restores those lines from Kiro's session file, and the companion reports Kiro's subscription usage windows
   to the node while a worker is live. Reading usage never starts a worker.
@@ -107,8 +190,8 @@ identity file, so a companion restart still treats it as an assistant conversati
   failed fetch, and on the next request that needs it. A command that cannot be checked (the gates could not be
   loaded, or `command` and `cmd` disagree) is never auto-approved; it goes to the phone.
 - **Worker PID.** Each assistant conversation runs in its own ACP process, reported through
-  `rt.assistantPid` while it is alive and cleared when it exits or is retired. An idle assistant worker stays
-  warm for five minutes; an active turn or an unanswered permission keeps it alive.
+  `rt.assistantPid` while it is alive and cleared when it exits or is retired. An idle assistant worker that ran
+  a turn stays warm for five minutes; an active turn or an unanswered permission keeps it alive.
 
 ## Limits
 
@@ -129,11 +212,15 @@ identity file, so a companion restart still treats it as an assistant conversati
   uses its default. The session row reports the level in effect, cleared when the model no longer accepts it,
   and a request to change it in a running chat is refused (`unsupported`) because it can only be chosen when
   starting a session.
-- The permission mode is held in memory; after the companion restarts, sessions start on Kiro's own
-  approval (**Launcher default**). Kiro does not remember the selected model across processes, so the
+- The permission mode of each session is saved in the companion's state (`modes.json`), so after a companion
+  restart a session stays on the mode it last had, including for a send that carries no mode (a forwarded or
+  scheduled turn); a read-only session stays on `plan`. Kiro does not remember the selected model across processes, so the
   companion reapplies the chat's choice when it loads a conversation again; after a companion restart the
   session returns to Kiro's default model.
 - Only `v2` transcripts are discovered, because ACP `session/load` replay is verified only for that format.
+- No message queue (`caps.queue_edit`, `caps.queue_send_now`): a send during a turn is refused with
+  `turn_running`. No fork or rewind (`caps.fork`, `caps.rewind`): Kiro's ACP has neither, and copying or cutting
+  its session files is not implemented.
 - Interrupting a turn keeps the partial reply on screen, but Kiro itself saves that turn as
   "Response was interrupted by the user" without the partial text, so the model can't see it on the next turn and a
   reloaded transcript shows only that notice. This is Kiro CLI's own persistence; the companion does not add it back.

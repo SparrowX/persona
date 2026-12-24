@@ -72,7 +72,7 @@ export function WorkspaceNamingPreview({ result, loading, error, repositories = 
     {error && <p role="alert" className="text-red">{error}</p>}
     {result && <>
       <p className="font-medium text-ink">{t(result.sample ? "workspace-naming.sample" : "workspace-naming.preview_title")}</p>
-      {result.diagnostics.map((d, index) => <p key={index} className={d.severity === "error" ? "text-red" : "text-ink-2"}>
+      {result.diagnostics.map((d, index) => <p key={index} role={d.severity === "error" ? "alert" : undefined} className={d.severity === "error" ? "text-red" : "text-ink-2"}>
         {d.repo_id && <span className="font-medium">{repoName(d.repo_id)} · </span>}
         {t(`workspace-naming.${diagnosticCode(d, result.branch_sources)}`, { field: RULE_FIELDS.includes(d.field as typeof RULE_FIELDS[number]) ? t(`workspace-naming.${d.field}`) : t("workspace-naming.title") })}
       </p>)}
@@ -103,23 +103,26 @@ export function WorkspaceNamingSettingsGroup({
   owner,
   title,
   anchor,
+  collapsible = false,
 }: {
   version: string;
   manager: string;
   owner: string;
   title?: string;
   anchor?: string;
+  collapsible?: boolean;
 }) {
   if (version !== WORKSPACE_NAMING_VERSION) return null;
-  return <Group title={title} anchor={anchor}><WorkspaceNaming manager={manager} owner={owner} /></Group>;
+  return <Group title={title} anchor={anchor} collapsible={collapsible}><WorkspaceNaming manager={manager} owner={owner} embedded={collapsible} /></Group>;
 }
 
 /** Secondary advanced area. It changes no creation mode and never starts an Agent. `defaultOpen`: it starts open and
- *  loading, as a click on its title would (the classic to-do page opens it from its "+" chip). */
-export function WorkspaceNaming({ manager, owner, todoId, defaultOpen }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean }) {
-  return <WorkspaceNamingSession key={`${owner}:${manager}:${todoId ?? "settings"}`} manager={manager} owner={owner} todoId={todoId} defaultOpen={defaultOpen} />;
+ *  loading, as a click on its title would (the classic to-do page opens it from its "+" chip). `embedded`: the parent
+ *  Group owns disclosure, so the rules start open without a second same-title toggle. */
+export function WorkspaceNaming({ manager, owner, todoId, defaultOpen, embedded = false }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean; embedded?: boolean }) {
+  return <WorkspaceNamingSession key={`${owner}:${manager}:${todoId ?? "settings"}`} manager={manager} owner={owner} todoId={todoId} defaultOpen={defaultOpen || embedded} embedded={embedded} />;
 }
-function WorkspaceNamingSession({ manager, owner, todoId, defaultOpen = false }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean }) {
+function WorkspaceNamingSession({ manager, owner, todoId, defaultOpen = false, embedded = false }: { manager: string; owner: string; todoId?: string; defaultOpen?: boolean; embedded?: boolean }) {
   const context = useRepositoryRequestContext(manager, owner);
   const machines = useStore((s) => s.machines);
   const id = useId();
@@ -216,13 +219,13 @@ function WorkspaceNamingSession({ manager, owner, todoId, defaultOpen = false }:
   const dirty = !sameRules(draft, saved);
   const hasOverrides = RULE_FIELDS.some((field) => draft[field] !== undefined);
   return <div data-workspace-naming className="min-w-0">
-    <Button tone="quiet" expanded={open} aria-controls={open ? id : undefined}
+    {!embedded && <Button tone="quiet" expanded={open} aria-controls={open ? id : undefined}
       className="workspace-naming-toggle"
       onClick={() => { setOpen(!open); if (!open && !loaded) void load(); }}>
       <span className="flex-1 text-left">{t("workspace-naming.title")}</span>
       <Icon name={open ? "chevronDown" : "chevronRight"} size={14} className="text-ink-3" />
-    </Button>
-    {open && <div id={id} className="min-w-0 space-y-4 border-t border-line px-4 py-3">
+    </Button>}
+    {open && <div id={id} className={embedded ? "min-w-0 space-y-4 px-4 py-3" : "min-w-0 space-y-4 border-t border-line px-4 py-3"}>
       <p className="text-label text-ink-2">{t("workspace-naming.scope")}</p>
       {busy && !loaded && <Loading />}
       {loaded && !supported && <p className="text-label text-ink-2">{t("workspace-naming.unsupported")}</p>}

@@ -98,6 +98,7 @@ import {
   TASKS_QUIET,
   TASKS_REFRESH,
   TASKS_ROLE_PIPELINE,
+  TASKS_STORY_DIAGRAM,
   TASKS_WATCH_INFO,
 } from "./tasks-detail-toolbar-placements";
 
@@ -136,6 +137,7 @@ const defaultDetailBucket: UIPlacementBucket = {
     webEntry(TASKS_HANDOFF, "pinned"),
     webEntry(TASKS_WATCH_INFO, "pinned"),
     webEntry(TASKS_ROLE_PIPELINE, "hidden"),
+    webEntry(TASKS_STORY_DIAGRAM, "hidden"),
   ],
 };
 
@@ -231,6 +233,19 @@ describe("Tasks board & detail toolbar projections", () => {
       entries: [webEntry(TASKS_ROLE_PIPELINE, "more")],
     }]), "regular");
     expect(shown.moreHeader).toContain(TASKS_ROLE_PIPELINE);
+  });
+
+  it("keeps the Task Story diagram hidden until projected without adding a header action", () => {
+    const hidden = projectTasksDetailToolbar(undefined, "regular");
+    expect(hidden.showStoryDiagram).toBe(false);
+    expect(hidden.visibility[TASKS_STORY_DIAGRAM]).toBe("hidden");
+    const shown = projectTasksDetailToolbar(makeSnapshot([{
+      scope: uIPlacementScope("web:regular"),
+      region_id: uIPlacementRegionID(TASKS_DETAIL_TOOLBAR_REGION),
+      entries: [webEntry(TASKS_STORY_DIAGRAM, "pinned")],
+    }]), "regular");
+    expect(shown.showStoryDiagram).toBe(true);
+    expect([...shown.pinnedHeader, ...shown.moreHeader]).not.toContain(TASKS_STORY_DIAGRAM);
   });
 
   it("projects core/tasks.detail-toolbar defaults, pins, hides, and reorders", () => {

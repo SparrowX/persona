@@ -137,7 +137,7 @@ func TestRR3PersonaStopWithNotice(t *testing.T) {
 		SessionID: parentID, MachineID: "box", Agent: "claude", Title: "Worker",
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app", UpdatedAt: now, Rev: 10,
 	})
-	s := assistant.New(assistant.Options{
+	s := newService(assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return database },
 		Logf:  safeTestLogf(t),
@@ -289,7 +289,7 @@ func TestRR3ResumedRoundNativeAbort(t *testing.T) {
 	sendsBeforeRecov := mainSendsCount(hubR)
 	callsBeforeRecov := hubR.judgeCalls.Load()
 
-	s2 := assistant.New(assistant.Options{
+	s2 := newService(assistant.Options{
 		Hub:   hubR,
 		Store: func() assistant.Store { return dbR },
 		Logf:  safeTestLogf(t),
@@ -359,7 +359,8 @@ func TestRR3LogicalRootAwayStillReached(t *testing.T) {
 	hub.setSessions("origin-mac")
 	hub.setSessions("target-box", proto.Session{
 		SessionID: "phys-target", MachineID: "target-box", Agent: "codex", SourceKind: "codex_app_server",
-		Title: "Switched worker", Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app",
+		StartedByPersona: true,
+		Title:            "Switched worker", Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app",
 		Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: now, Rev: 10,
 	})
 	hub.setItems("phys-target", closedCodexItems(now, "sw-1", "Done on target-box.")...)
@@ -371,7 +372,7 @@ func TestRR3LogicalRootAwayStillReached(t *testing.T) {
 			rr:                       hub.rrHub,
 		},
 	}
-	s := assistant.New(assistant.Options{
+	s := newService(assistant.Options{
 		Hub:     hub,
 		Store:   func() assistant.Store { return database },
 		Devices: baseDevs,
@@ -406,7 +407,8 @@ func TestRR3LogicalRootAwayStillReached(t *testing.T) {
 	hub.setItems("chat-switched", closedCodexItems(t2, "sw-2", "Completed on target-box.")...)
 	hub.setSessions("target-box", proto.Session{
 		SessionID: "phys-target", MachineID: "target-box", Agent: "codex", SourceKind: "codex_app_server",
-		Title: "Switched worker", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app",
+		StartedByPersona: true,
+		Title:            "Switched worker", Status: proto.StatusDone, State: proto.StateIdle, Cwd: "/code/app",
 		LastText: "Completed on target-box.", Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: t2, Rev: 12,
 	})
 	s.TurnEnded(ctx, assistant.SessionRef{MachineID: "origin-mac", SessionID: "chat-switched"})
@@ -1015,7 +1017,7 @@ func TestRR3Nit11SessionReadErrorRetriesReconnectConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s2 := assistant.New(assistant.Options{
+	s2 := newService(assistant.Options{
 		Hub:   hub,
 		Store: func() assistant.Store { return database },
 		Logf:  safeTestLogf(t),
@@ -1124,7 +1126,7 @@ func TestRR3Nit5WatchTurnUnfreshMachineDoesNotBlockSignalReplay(t *testing.T) {
 	hub.resumeFakeHub.mu.Unlock()
 
 	baseDevs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}
-	s2 := assistant.New(assistant.Options{
+	s2 := newService(assistant.Options{
 		Hub:     hub,
 		Store:   func() assistant.Store { return database },
 		Devices: &rrDevices{settleIntegrationDevices: baseDevs2, rr: hub},

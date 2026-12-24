@@ -408,6 +408,7 @@ func (b *t3codeBridge) refresh(ctx context.Context) error {
 			continue
 		}
 		if c := claude[th.ThreadID]; c.session != "" { // its conversation is that Claude transcript (t3codebridge_transcripts.go)
+			row["agent"] = "claude" // The native driver is known even when the provider has a custom name.
 			row["transcript"] = c.session
 			if len(c.earlier) > 0 { // …and was the earlier ones' before (#26214)
 				row["earlier_transcripts"] = c.earlier

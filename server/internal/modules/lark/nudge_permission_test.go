@@ -146,6 +146,83 @@ func TestOutboundPermissionNudgeIncludesContextAndActionCard(t *testing.T) {
 	}
 }
 
+func TestOutboundPermissionNudgeParsesCleanlyWithPreSendWarningsHint(t *testing.T) {
+	cases := []struct {
+		name         string
+		summary      string
+		editableText string
+		wantTarget   string
+		wantPreview  string
+	}{
+		{
+			name:         "en with pre-send warning notice and editable text",
+			summary:      "Send this message?\nChannel: larkcli\nChat: Release Sync (oc_rel)\nSender: Me (lark-cli)\nNote before sending: No link available for job 305108658\n\nMessage text:\nCan we rerun job 305108658 after the config check?",
+			editableText: "Can we rerun job 305108658 after the config check?",
+			wantTarget:   "Release Sync (oc_rel)",
+			wantPreview:  "Can we rerun job 305108658 after the config check?",
+		},
+		{
+			name:         "zh-Hans summary-only body extraction ignores pre-send warning notice",
+			summary:      "发送这条消息吗？\n渠道：larkcli\n会话：发布同步群（oc_rel_zh）\n发送身份：本人（lark-cli）\n发送前提示：缺少任务 305108658 的链接\n\n正文：\n确认下是否现在重跑任务 305108658？",
+			editableText: "",
+			wantTarget:   "发布同步群（oc_rel_zh）",
+			wantPreview:  "确认下是否现在重跑任务 305108658？",
+		},
+		{
+			name:         "ja summary-only body extraction ignores pre-send warning notice",
+			summary:      "このメッセージを送信しますか？\nチャネル：larkcli\n会話：リリース同期（oc_rel_ja）\n送信者：本人（lark-cli）\n送信前メモ：ジョブ 305108658 のリンクがありません\n\n本文：\nジョブ 305108658 を再実行してもよいですか？",
+			editableText: "",
+			wantTarget:   "リリース同期（oc_rel_ja）",
+			wantPreview:  "ジョブ 305108658 を再実行してもよいですか？",
+		},
+		{
+			name:         "en stacked hints (pre-send warning + stale doc + coordination) keep target and preview intact",
+			summary:      "Send this message?\nChannel: larkcli\nChat: Release Sync (oc_rel_stack)\nSender: Me (lark-cli)\nNote before sending: No link available for job 305108658\nReferenced agent-drafted doc was last updated over 7 days ago; verify it is still current\nCoordination note: 1 recent send(s) to this chat (main)\n\nMessage text:\nCan we rerun job 305108658 after the config check?",
+			editableText: "",
+			wantTarget:   "Release Sync (oc_rel_stack)",
+			wantPreview:  "Can we rerun job 305108658 after the config check?",
+		},
+		{
+			name:         "zh-Hans stacked hints (pre-send warning + stale doc + coordination) keep target and preview intact",
+			summary:      "发送这条消息吗？\n渠道：larkcli\n会话：发布同步群（oc_rel_stack_zh）\n发送身份：本人（lark-cli）\n发送前提示：缺少任务 305108658 的链接\n引用的文档已超过 7 天未更新，请确认内容是否仍有效\n协作提示：近 2 小时该会话已有 1 条外发（主对话）\n\n正文：\n确认下是否现在重跑任务 305108658？",
+			editableText: "",
+			wantTarget:   "发布同步群（oc_rel_stack_zh）",
+			wantPreview:  "确认下是否现在重跑任务 305108658？",
+		},
+		{
+			name:         "ja stacked hints (pre-send warning + stale doc + coordination) keep target and preview intact",
+			summary:      "このメッセージを送信しますか？\nチャネル：larkcli\n会話：リリース同期（oc_rel_stack_ja）\n送信者：本人（lark-cli）\n送信前メモ：ジョブ 305108658 のリンクがありません\n参照先のドキュメントは7日以上更新されていません。最新内容か確認してください\n連携メモ：過去2時間にこのチャットへ 1 件送信済み（メイン会話）\n\n本文：\nジョブ 305108658 を再実行してもよいですか？",
+			editableText: "",
+			wantTarget:   "リリース同期（oc_rel_stack_ja）",
+			wantPreview:  "ジョブ 305108658 を再実行してもよいですか？",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID:            "ix_warn_nudge",
+				Kind:          proto.IxPermission,
+				ToolName:      "message_send",
+				OutwardWrite:  true,
+				Summary:       tc.summary,
+				EditableText:  tc.editableText,
+				SenderOptions: []proto.SenderOption{{Key: "larkcli:user", Label: "Me"}},
+				DefaultSender: "larkcli:user",
+			}
+			gotTarget, gotPreview := outboundNudgeContext(ix)
+			if gotTarget != tc.wantTarget {
+				t.Fatalf("target = %q, want %q", gotTarget, tc.wantTarget)
+			}
+			if gotPreview != tc.wantPreview {
+				t.Fatalf("preview = %q, want %q", gotPreview, tc.wantPreview)
+			}
+			if _, ok := canOneClickAllowNudge(ix); !ok {
+				t.Fatal("read-only pre-send warning notice must not block one-click allow")
+			}
+		})
+	}
+}
+
 func TestOutboundPermissionNudgeVoiceLintHardBlockOmitsAllow(t *testing.T) {
 	created := time.Date(2027, time.January, 2, 10, 0, 0, 0, time.UTC)
 	ix := proto.Interaction{

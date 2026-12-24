@@ -43,6 +43,8 @@ import { Motion } from '../design/Motion';
 import { Haptics } from '../platform/Haptics';
 import { shownSessionCloseout, stripCloseoutBlock } from '../core/Closeout';
 import { ChildCard, ChildRowInput, PlacementMessage, childCardsOf, placeChildCards } from '../core/ChildCards';
+import { isPlainMainChatHiddenFeedKind, shouldKeepPlainMainChatLine } from '../core/NativeTemplates';
+import { nativeTemplateStore } from '../platform/NativeTemplateStore';
 import { parseSessionSubagents, parseSessionWorkflows, shownWorkflows } from '../core/WorkflowCards';
 import type { SubagentItem, WorkflowRun } from '../core/WorkflowCards';
 import { hidesBotmuxSentinel, isBotmuxSessionData, parseBotmuxExternalTrigger } from '../core/BotmuxPresentation';
@@ -229,8 +231,10 @@ export class ConversationMessages {
     const inputs: TimelineMessage[] = displayMessages.map((message: ChatMessage): TimelineMessage => {
       messages.set(message.id, message); return { id: message.id, role: message.role, at: message.at };
     });
+    const plainMain = nativeTemplateStore.plainMainChat && this.host.isAssistantConversationRow() && !view.viewing_history;
     const visibleFeed = displayFeed.filter((item: Record<string, Object>): boolean => {
       const kind = Wire.text(item, 'kind');
+      if (plainMain && isPlainMainChatHiddenFeedKind(kind)) return false;
       return kind !== 'today' &&
         (view.viewing_history || !this.model.feedInBackground(kind, Date.parse(Wire.text(item, 'at'))));
     });
@@ -248,9 +252,26 @@ export class ConversationMessages {
       lines.push(new ConversationLine('persona-question:' + request.id, undefined, undefined, request));
     });
     if ((!plan || this.reading.readingPlan !== 'plan:' + this.model.target()) && this.reading.readingPlan) this.reading.setPlanReading(this.reading.readingPlan, false);
-    const baseVisible = lines.filter((line: ConversationLine): boolean =>
-      (line.message?.id !== this.dismissedNextStep || !!line.message?.nextStep?.selected) &&
-      !onlyPlanUpdates(line.message?.work));
+    const baseVisible = lines.filter((line: ConversationLine): boolean => {
+      if ((line.message?.id === this.dismissedNextStep && !line.message?.nextStep?.selected) ||
+        onlyPlanUpdates(line.message?.work)) {
+        return false;
+      }
+      if (!plainMain) return true;
+      if (line.message?.supervisionActivity) {
+        return shouldKeepPlainMainChatLine({
+          kind: 'supervision',
+          supervisionLive: line.message.supervisionActivity.status === 'running'
+        });
+      }
+      if (line.card) {
+        return shouldKeepPlainMainChatLine({
+          kind: 'feed',
+          feedKind: Wire.text(line.card, 'kind')
+        });
+      }
+      return true;
+    });
     const rawUsageItems = view.viewing_history ? view.visible_items : this.model.transcriptItems();
     this.replyUsageLookup = computeMessageExchangeUsages(rawUsageItems);
     const styled = this.insertModelChangeDividers(this.virtualWorkLines(this.processLines(baseVisible, plan)));

@@ -72,6 +72,10 @@ func (m Module) Register(h modapi.Host) error {
 		return err
 	}
 	okr := newOKRStore(h.Records())
+	okr.directionsRequired = true
+	if config != nil {
+		okr.directions = config
+	}
 	if err := addWorkspaceRoutes(h, config, okr, okrRoutes(okr)); err != nil {
 		return err
 	}
@@ -85,7 +89,9 @@ func (m Module) Register(h modapi.Host) error {
 	if governance != nil {
 		tools = append(tools, governanceTools(governance, h.Prompts())...)
 	}
-	tools = append(tools, okrTools(okr, h.Prompts())...)
+	if prompts := h.Prompts(); prompts != nil { // nil in registration-only tests (modapi.Host)
+		tools = append(tools, okrTools(okr, prompts)...)
+	}
 	for _, tool := range tools {
 		if err := h.AddMCPTool(tool); err != nil {
 			return err

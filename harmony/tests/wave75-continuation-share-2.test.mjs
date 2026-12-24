@@ -216,7 +216,8 @@ test('3. Runtime EntryAbility.onContinue and IndexRouteHelpers enforce isolation
         if (specifier === '../core/ContinuationState' || specifier === '../core/WireCompatibility' ||
           specifier === '../core/XiaoYiRoutes' || specifier === '../core/NativeShortcuts' ||
           specifier === '../core/HomeShortcuts' || specifier === '../core/ShareExtensionFlow' ||
-          specifier === '../core/MeetingGuard' || specifier === '../core/PushNotificationPolicy') {
+          specifier === '../core/MeetingGuard' || specifier === '../core/PushNotificationPolicy' ||
+          specifier === '../core/NativeTemplates') {
           return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
         }
         if (specifier === '../models/Wire') return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -238,6 +239,7 @@ test('3. Runtime EntryAbility.onContinue and IndexRouteHelpers enforce isolation
           shortCircuit: true,
           source: `
             export const phoneTextSize={attach(){},refresh(){},detach(){}};
+            export const nativeTemplateStore={load(){},openPendingLink(){}};
             export const phonePasswordLogin={receive(){return false;}};
             export const AbilityConstant={OnContinueResult:{AGREE:0,REJECT:1},LaunchReason:{CONTINUATION:4},MemoryLevel:{}};
             export const ConfigurationConstant={ColorMode:{}};

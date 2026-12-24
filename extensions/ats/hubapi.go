@@ -132,9 +132,21 @@ func sessionStartTimeout(agentType string) time.Duration {
 	return 30 * time.Second
 }
 
+// hubCheckRedirect is the shared policy for every credentialed Hub client:
+// never follow a 3xx answer. Go keeps the Authorization header when a redirect
+// stays on the same host but moves to another port, so following one could send
+// the Hub token to an unexpected endpoint. Returning http.ErrUseLastResponse
+// hands the 3xx response back to the caller, which reports it as an error.
+func hubCheckRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// newHubHTTPClient builds an HTTP client for Hub calls with redirects disabled.
+func newHubHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: hubCheckRedirect}
+}
+
 func newHubClient(hubURL, token string) *hubClient {
 	return &hubClient{url: strings.TrimRight(hubURL, "/"), token: token,
-		client: &http.Client{Timeout: 20 * time.Second}, syncStartClient: &http.Client{Timeout: sessionStartTimeout(AgentCodex)}}
+		client: newHubHTTPClient(20 * time.Second), syncStartClient: newHubHTTPClient(sessionStartTimeout(AgentCodex))}
 }
 
 func (c *hubClient) sessionClientFor(agentType string) *http.Client {

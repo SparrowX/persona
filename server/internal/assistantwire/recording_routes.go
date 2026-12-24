@@ -48,6 +48,7 @@ var recordingBusinessRoutes = []string{
 	"POST /api/v1/recordings/{id}/ask",
 	// The meeting conversation (meeting_room.go there, docs/assistant/meeting-minutes.md "Meeting conversation (#3862)").
 	"PUT /api/v1/recordings/{id}/private",
+	"PUT /api/v1/recordings/{id}/explainer",
 	RecordingJustMeRoute,
 	RecordingFollowupRoute,
 	// A meeting handed to an Agent after it (meeting_handoff.go there, #8852).

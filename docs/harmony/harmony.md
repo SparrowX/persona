@@ -224,6 +224,19 @@ On an active page, choose **Upload new version**. The form starts with the curre
 
 The client checks the returned target before offering publication. Going back to edit reuses the pending upload. After publication, check the owner entry in version history at the same link. Restoring a previous version requires confirmation and creates another version. A page that expires or goes offline needs to be republished before it can receive a version or a restore. See the [draft and version contract](../server/web-publishing.md#new-versions-and-update-drafts).
 
+### Native Agent console templates (#40372)
+
+Settings › Agents › **Templates** (also discoverable via Settings search) imports the shared `persona_template: 1` link, base64url payload, or JSON (`harmony/entry/src/main/ets/core/NativeTemplates.ts`, `harmony/entry/src/main/ets/platform/NativeTemplateStore.ets`, and `NativeTemplatesPage` in `harmony/entry/src/main/ets/components/PhoneAgentSettingsPage.ets`). The native preview separates **Will change**, **Already set**, and **Not applied** (hub navigation, extensions, and server assistant-settings parts) and never writes on import or on opening a deep link.
+
+Applying the Agent console template (`browser.main_chat: "plain"`, `browser.agents_view: "active"`, `browser.settings_view: "short"`) persists the choice locally on this device in ArkData preferences; built-in **Default** restores the normal Persona shell. Until a template is explicitly applied, default primary navigation and screens are unchanged.
+
+When enabled, the console renders three native tabs (**Main Chat**, **Agents**, and **Settings**):
+- **Main Chat** keeps owner questions, replies, plans, pending cards waiting on the owner, and live supervision rounds while hiding finished background supervision rounds and `brief`/`today`/`inbox_suggestion` feed lines.
+- **Agents** hosts a **Running / External** segment inside Agents (external conversations stay inside Agents, never a fourth tab); **Running** lists live terminal Agents on online computers grouped by computer.
+- **Settings** groups common categories first with an expandable **More Settings** section while search continues to cover every category.
+
+Shared `persona://template?template=…` and `…/settings?…&template=…` links open the same preview without applying automatically. Checks: `harmony/tests/native-templates.test.mjs` (`scripts/ci/harmony-host.sh`).
+
 ## Architecture
 
 | Layer | Responsibility |

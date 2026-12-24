@@ -186,16 +186,22 @@ func TestOnlyNativePermissionClaims(t *testing.T) {
 	for _, ix := range []proto.Interaction{
 		{Kind: proto.IxPlan}, {Kind: proto.IxPermission, Agent: "codex"}, {Kind: proto.IxPermission, OutwardWrite: true}, {Kind: proto.IxPermission, GatedCommand: &proto.GatedCommandSummary{}}, {Kind: proto.IxPermission, MCPServerName: "external"},
 	} {
-		ix.ToolName, ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified = "Bash", true, true, true
-		if loop, write, read := NativeClaims(ix); loop || write || read {
+		ix.ToolName, ix.LoopPathsVerified, ix.WorkspaceWriteVerified, ix.ReadPathsVerified, ix.ExternalReadVerified = "Bash", true, true, true, true
+		if loop, write, read, externalRead := NativeClaims(ix); loop || write || read || externalRead {
 			t.Fatalf("trusted external claim: %+v", ix)
 		}
 	}
-	if _, _, read := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ReadPathsVerified: true}); !read {
+	if _, _, read, _ := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ReadPathsVerified: true}); !read {
 		t.Fatal("dropped a native read proof")
 	}
-	if _, _, read := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ReadPathsVerified: true}); read {
+	if _, _, read, _ := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ReadPathsVerified: true}); read {
 		t.Fatal("trusted a read proof on a tool other than Bash")
+	}
+	if _, _, _, externalRead := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash", ExternalReadVerified: true}); !externalRead {
+		t.Fatal("dropped a native external command proof")
+	}
+	if _, _, _, externalRead := NativeClaims(proto.Interaction{Kind: proto.IxPermission, ToolName: "Read", ExternalReadVerified: true}); externalRead {
+		t.Fatal("trusted an external command proof on a tool other than Bash")
 	}
 }
 
@@ -209,5 +215,43 @@ func TestWorkspaceSettlesAcceptEditsOnAgy(t *testing.T) {
 	}
 	if got := TaskWorkspaceMode("workspace", assistantwire.ResolvedLaunchWire{Capability: "workspace", Runtime: "codex", LegacyMode: proto.ModeDefault}, nil, false); got != proto.ModeDefault {
 		t.Errorf("codex: capability=workspace settled %q, want default", got)
+	}
+}
+
+func TestAutonomousFullPreservation(t *testing.T) {
+	levelOf := func(capability, legacyMode string) string {
+		if capability != "" {
+			return capability
+		}
+		if legacyMode == proto.ModeBypass {
+			return "full"
+		}
+		return "workspace"
+	}
+	for _, tc := range []struct {
+		name   string
+		launch *assistantwire.ResolvedLaunchWire
+		want   bool
+	}{
+		{"nil", nil, false},
+		{"explicit full bypass", &assistantwire.ResolvedLaunchWire{Capability: "full", LegacyMode: proto.ModeBypass}, true},
+		{"canonical full default", &assistantwire.ResolvedLaunchWire{Capability: "full", LegacyMode: proto.ModeDefault}, true},
+		{"plan legacy stays deferred", &assistantwire.ResolvedLaunchWire{Capability: "full", LegacyMode: proto.ModePlan}, false},
+		{"workspace capability", &assistantwire.ResolvedLaunchWire{Capability: "workspace", LegacyMode: proto.ModeBypass}, false},
+		{"readonly capability", &assistantwire.ResolvedLaunchWire{Capability: "readonly", LegacyMode: proto.ModeBypass}, false},
+		{"legacy bypass only", &assistantwire.ResolvedLaunchWire{LegacyMode: proto.ModeBypass}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LinkAutonomousFull(tc.launch, levelOf); got != tc.want {
+				t.Fatalf("LinkAutonomousFull(%+v) = %v, want %v", tc.launch, got, tc.want)
+			}
+			var raw []byte
+			if tc.launch != nil {
+				raw, _ = json.Marshal(tc.launch)
+			}
+			if got := CustodyRowAutonomousFull(raw, levelOf); got != tc.want {
+				t.Fatalf("CustodyRowAutonomousFull(%s) = %v, want %v", raw, got, tc.want)
+			}
+		})
 	}
 }

@@ -32,6 +32,7 @@ import type { FoldOverlayClearance } from '../core/FoldPostureStress';
 import { ShellBannerMetrics, shellBannerMetrics } from '../models/ShellBannerMetrics';
 import { ShortcutCheatSheetHud } from './ShortcutCheatSheetHud';
 import { UrgentCallScreen } from './UrgentCallScreen';
+import type { AgentConsoleTab } from '../core/NativeTemplates';
 
 @ComponentV2
 export struct ShellOverlayHost {
@@ -49,6 +50,9 @@ export struct ShellOverlayHost {
   @Param viewingActiveVoiceChat: boolean = false;
   @Param shortcutHudOpen: boolean = false;
   @Param hideHubCompatBanner: boolean = false;
+  @Param consoleMainBadge: number = 0;
+  @Param consoleAgentsBadge: number = 0;
+  @Event onSelectConsoleTab: (tab: AgentConsoleTab) => void = () => {};
   @Event onClipboardSend: () => void = () => {};
   @Event onClipboardInsert: () => void = () => {};
   @Event onRestorePip: (row: ResourceRow) => void = () => {};
@@ -375,7 +379,12 @@ export struct ShellOverlayHost {
           reconnecting: !!this.model.profile.id && !this.model.demo && !this.model.connected && this.model.hubCompat === 'ok',
           topOffset: this.isWide ? 14 : Math.max(58, this.compactNavInset + 56),
           dockedBottom: !this.isWide,
-          bottomOffset: this.toastBottomOffset
+          bottomOffset: this.toastBottomOffset,
+          consoleActive: !!this.model.profile.id && !this.hideHubCompatBanner,
+          consoleSection: this.model.section,
+          consoleMainBadge: this.consoleMainBadge,
+          consoleAgentsBadge: this.consoleAgentsBadge,
+          onSelectConsoleTab: (tab: AgentConsoleTab) => this.onSelectConsoleTab(tab)
         })
       }
       .width('100%')
