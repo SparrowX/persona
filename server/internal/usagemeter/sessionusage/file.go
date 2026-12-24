@@ -1,9 +1,11 @@
 package sessionusage
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"hash"
 	"io"
 	"os"
 	"slices"
@@ -57,14 +59,18 @@ func (entry *File) Read(ctx context.Context, path string, parser func() tokenuse
 	st = opened
 	compressed := usagezst.IsZst(path)
 	resume := entry.info != nil && !compressed && os.SameFile(st, entry.info) && st.Size() > entry.info.Size()
+	prefix := prefixHash{ctx: ctx, h: sha256.New()}
 	if resume {
-		boundary, err := usageBoundary(f, entry.off)
-		if err != nil {
+		// A growing file can have been rewritten anywhere before the offset.
+		// Validate the complete prefix without decoding any of its JSON again.
+		if _, err := io.CopyN(&prefix, f, entry.off); err != nil {
 			return nil, err
 		}
-		resume = boundary == entry.boundary
+		resume = prefix.complete == entry.boundary
 	}
 	if !resume {
+		prefix.h.Reset()
+		prefix.complete = [sha256.Size]byte{}
 		entry.parser, entry.rows, entry.off = parser(), nil, 0
 	}
 	var reader io.Reader = io.NewSectionReader(f, entry.off, st.Size()-entry.off)
@@ -78,6 +84,8 @@ func (entry *File) Read(ctx context.Context, path string, parser func() tokenuse
 		defer closeReader()
 		limited = usagezst.LimitReader(reader, st.Size())
 		reader = limited
+	} else {
+		reader = io.TeeReader(reader, &prefix)
 	}
 	consumed, err := usagemeterlocal.ScanLinesWithError(reader, func(line []byte, _, _ int64) bool {
 		if ctx.Err() != nil {
@@ -97,32 +105,30 @@ func (entry *File) Read(ctx context.Context, path string, parser func() tokenuse
 		return nil, err
 	}
 	entry.off += consumed
-	if !compressed {
-		entry.boundary, err = usageBoundary(f, entry.off)
-		if err != nil {
-			entry.info = nil
-			return nil, err
-		}
-	}
+	entry.boundary = prefix.complete
 	entry.info = st
 	return slices.Clone(entry.rows), nil
 }
 
-// Check the head and the last complete record's tail before resuming. A same-inode rewrite can keep the
-// session header and grow past the old offset. A partially written record can change freely after that offset.
-func usageBoundary(f io.ReaderAt, end int64) ([sha256.Size]byte, error) {
-	var sample [512]byte
-	head := min(end, 256)
-	tail := min(end-head, 256)
-	if _, err := f.ReadAt(sample[:head], 0); err != nil {
-		return [sha256.Size]byte{}, err
+// Keep the digest at the scanner's last complete line. An unfinished tail
+// participates once it is completed, even when it spans multiple reads.
+type prefixHash struct {
+	ctx      context.Context
+	h        hash.Hash
+	complete [sha256.Size]byte
+}
+
+func (p *prefixHash) Write(data []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
 	}
-	if tail > 0 {
-		if _, err := f.ReadAt(sample[head:head+tail], end-tail); err != nil {
-			return [sha256.Size]byte{}, err
-		}
+	end := bytes.LastIndexByte(data, '\n') + 1
+	if end > 0 {
+		p.h.Write(data[:end])
+		p.h.Sum(p.complete[:0])
 	}
-	return sha256.Sum256(sample[:head+tail]), nil
+	p.h.Write(data[end:])
+	return len(data), nil
 }
 
 func (f *File) line(line []byte) {
