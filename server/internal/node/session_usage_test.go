@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/machineops/local/archive/archivetest"
+	"github.com/nwverse/persona/server/internal/node/usagezst/zsttest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -58,30 +59,28 @@ func TestSessionUsageRequestsKeepIdentityAndCacheTiers(t *testing.T) {
 func TestSessionUsageRolloutHistory(t *testing.T) {
 	for _, agent := range []string{"codex", "traex"} {
 		t.Run(agent, func(t *testing.T) {
-			n, home := testNode(t)
+			n, _ := testNode(t)
 			const id = "019a0000-0000-7000-8000-000000012936"
-			base := filepath.Join(home, ".codex")
-			if agent == "traex" {
-				base = n.traexHome()
-			}
-			active := mkdir(t, filepath.Join(base, "sessions", "2026", "11", "12"))
-			archive := mkdir(t, filepath.Join(base, "archived_sessions"))
-			header := `{"timestamp":"2026-11-12T08:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/work"}}`
-			turn := `{"type":"turn_context","payload":{"model":"gpt-5.5"}}`
-			record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"cache_write_input_tokens":30,"output_tokens":50,"reasoning_output_tokens":20},"total_token_usage":{"total_tokens":1050}}}}`
-			writeUsageLines(t, filepath.Join(archive, "rollout-2026-11-12T08-00-00-"+id+".jsonl"), header, turn, record, record)
-			writeUsageLines(t, filepath.Join(active, "rollout-2026-11-12T09-00-00-"+id+"_"+usageSession+".jsonl"), header, turn, record, strings.NewReplacer("08:00:01", "09:00:01", "1050", "2100").Replace(record))
-			got := querySessionUsage(t, n, id)[0]
-			if !got.Found || got.Agent != agent || len(got.Rows) != 2 {
-				t.Fatalf("missing continuation: %+v", got)
-			}
-			for _, r := range got.Rows {
-				if r.Model != "gpt-5.5" || r.Input != 170 || r.CacheRead != 800 || r.CacheWrite != 30 || r.Output != 50 {
-					t.Fatalf("rollout: %+v", r)
-				}
-			}
+			base := map[string]string{"codex": n.codexHome(), "traex": n.traexHome()}[agent]
+			zsttest.CheckRolloutHistory(t, base, agent, id, usageSession, func() proto.SessionUsage {
+				return querySessionUsage(t, n, id)[0]
+			})
 		})
 	}
+}
+
+func TestSessionUsageBusyIndex(t *testing.T) {
+	n, home := testNode(t)
+	n.codices = newCodexRegistry()
+	n.codices.config.LegacyHome = n.codexHome()
+	writeUsageLines(t, filepath.Join(mkdir(t, filepath.Join(home, ".claude", "projects", "-work")), usageSession+".jsonl"), usagePrompt)
+	cache := rolloutCacheFor(n.codexHome())
+	zsttest.CheckRolloutAvailability(t, n.codexHome(), func(id, path string) {
+		n.registerCanonicalCodex(n.codexHome(), id, path)
+		cache.lock("test-holder")
+	}, cache.unlock, func(id string) []proto.SessionUsage {
+		return querySessionUsage(t, n, wireids.SessionID(id), usageSession)
+	})
 }
 
 func TestSessionUsageRuntimeAliases(t *testing.T) {

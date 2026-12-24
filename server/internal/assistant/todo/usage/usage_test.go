@@ -567,3 +567,42 @@ func TestSnapshotStoreRetries(t *testing.T) {
 		t.Fatalf("offline manager did not retry reading the last snapshot: %+v", got)
 	}
 }
+
+func TestRolloutOmissionRetriesWithoutClearingSnapshot(t *testing.T) {
+	h, c := newManager(t)
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	key, peer := sessionKey{"one", "a"}, sessionKey{"one", "b"}
+	keys := map[sessionKey]bool{key: true, peer: true}
+	if err := h.Store().PutSetting(t.Context(), key.setting(), snapshot(key.session, row("old", 10))); err != nil {
+		t.Fatal(err)
+	}
+	reply := []proto.SessionUsage{snapshot(peer.session, row("peer", 3))}
+	h.HandleCalls(func(context.Context, string, string, any) (any, error) { return reply, nil })
+	checkStored := func(found bool, input int64) {
+		t.Helper()
+		var stored proto.SessionUsage
+		ok, err := h.Store().Setting(t.Context(), key.setting(), &stored)
+		if err != nil || !ok || stored.SessionID != key.session || stored.Found != found ||
+			(found && (len(stored.Rows) != 1 || stored.Rows[0].Input != input)) || (!found && len(stored.Rows) != 0) {
+			t.Fatalf("stored snapshot: %+v, %v", stored, err)
+		}
+	}
+	got := c.snapshots(t.Context(), keys)
+	if s := got[key]; !s.stale || len(s.snapshot.Rows) != 1 || s.snapshot.Rows[0].Input != 10 || got[peer].stale || !got[peer].snapshot.Found {
+		t.Fatalf("omitted session should keep its previous snapshot: %+v", got)
+	}
+	checkStored(true, 10)
+	now = now.Add(retryAfter)
+	reply = []proto.SessionUsage{snapshot(key.session, row("new", 20))}
+	if s := c.snapshots(t.Context(), keys)[key]; s.stale || len(s.snapshot.Rows) != 1 || s.snapshot.Rows[0].Input != 20 {
+		t.Fatalf("retry: %+v", s)
+	}
+	checkStored(true, 20)
+	now = now.Add(refreshAfter)
+	reply = []proto.SessionUsage{{SessionID: key.session}}
+	if s := c.snapshots(t.Context(), keys)[key]; s.stale || s.snapshot.Found {
+		t.Fatalf("definitive miss: %+v", s)
+	}
+	checkStored(false, 0)
+}

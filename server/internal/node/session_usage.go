@@ -3,6 +3,7 @@ package node
 import (
 	"cmp"
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -35,6 +36,12 @@ func (n *Node) sessionUsage(ctx context.Context, p proto.SessionUsageParams) ([]
 		}
 		if transcript != "" {
 			return nil
+		}
+		// An unresolved index can only omit a session, never invalidate its snapshot.
+		if path == "" && pass != nil && !n.codexBlockedIn(target, pass) {
+			if src, ok := n.codexSource(target); ok && (pass.homeUnavailable(src.home) || pass.refreshingRollouts(src.home)) {
+				return errors.New("rollout index unavailable")
+			}
 		}
 		return reader.Rollout(ctx, s, path, n.traexHome())
 	})

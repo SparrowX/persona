@@ -57,3 +57,12 @@ func (s *Session) Add(agent, sub string, rows []proto.SessionUsageRow) {
 		s.snapshot.Rows = append(s.snapshot.Rows, r)
 	}
 }
+
+// AppendAgentUsage appends agent id's own entries, under its id.
+func AppendAgentUsage(out []proto.TokenUsage, id string, own []proto.TokenUsage) []proto.TokenUsage {
+	for _, u := range own {
+		u.ID = "agent:" + id
+		out = append(out, u)
+	}
+	return out
+}

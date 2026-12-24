@@ -318,3 +318,56 @@ func WriteLocalUsageFile(t testing.TB, path, data string) {
 		t.Fatal(err)
 	}
 }
+
+// CheckRolloutHistory verifies deduplication across live and archived segments.
+func CheckRolloutHistory(t *testing.T, base, agent, id, suffix string, read func() proto.SessionUsage) {
+	t.Helper()
+	writeUsageLines := func(t *testing.T, path string, lines ...string) {
+		t.Helper()
+		WriteLocalUsageFile(t, path, strings.Join(lines, "\n"))
+	}
+	active := LocalUsageDir(t, base, "sessions", "2026", "11", "12")
+	archive := LocalUsageDir(t, base, "archived_sessions")
+	header := `{"timestamp":"2026-11-12T08:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"/work"}}`
+	turn := `{"type":"turn_context","payload":{"model":"gpt-5.5"}}`
+	record := `{"timestamp":"2026-11-12T08:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"cache_write_input_tokens":30,"output_tokens":50,"reasoning_output_tokens":20},"total_token_usage":{"total_tokens":1050}}}}`
+	writeUsageLines(t, filepath.Join(archive, "rollout-2026-11-12T08-00-00-"+id+".jsonl"), header, turn, record, record)
+	writeUsageLines(t, filepath.Join(active, "rollout-2026-11-12T09-00-00-"+id+"_"+suffix+".jsonl"), header, turn, record, strings.NewReplacer("08:00:01", "09:00:01", "1050", "2100").Replace(record))
+	got := read()
+	if !got.Found || got.Agent != agent || len(got.Rows) != 2 {
+		t.Fatalf("missing continuation: %+v", got)
+	}
+	for _, r := range got.Rows {
+		if r.Model != "gpt-5.5" || r.Input != 170 || r.CacheRead != 800 || r.CacheWrite != 30 || r.Output != 50 {
+			t.Fatalf("rollout: %+v", r)
+		}
+	}
+}
+
+// CheckRolloutAvailability distinguishes an unavailable index from a deleted
+// transcript while the other session in the same batch stays readable.
+func CheckRolloutAvailability(t *testing.T, home string, hold func(id, path string), release func(), query func(string) []proto.SessionUsage) {
+	t.Helper()
+	const id = "019a0000-0000-7000-8000-000000012936"
+	path := filepath.Join(home, "sessions", "2026", "11", "12", "rollout-2026-11-12T09-00-00-"+id+".jsonl")
+	start := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
+	WriteRollout(t, path, SyntheticCodexRollout(id, "/work", start, "model", 1, time.Second), false, start)
+	busy := func() []proto.SessionUsage {
+		hold(id, path)
+		defer release()
+		return query(id)
+	}()
+	if len(busy) != 1 || busy[0].SessionID == id || !busy[0].Found {
+		t.Errorf("busy index should omit only the Codex session: %+v", busy)
+	}
+	got := query(id)
+	if len(got) != 2 || got[0].SessionID != id || !got[0].Found || len(got[0].Rows) != 1 || got[0].Rows[0].Input != 200 || !got[1].Found {
+		t.Fatalf("index recovered: %+v", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := query(id); len(got) != 2 || got[0].SessionID != id || got[0].Found || !got[1].Found {
+		t.Fatalf("deleted transcript: %+v", got)
+	}
+}

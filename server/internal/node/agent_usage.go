@@ -65,7 +65,7 @@ func subagentUsage(dir, id string) []proto.TokenUsage {
 	var seen map[string]bool
 	var walk func(string)
 	walk = func(a string) {
-		out = appendAgentUsage(out, a, agentFileUsage(filepath.Join(dir, "agent-"+a+".jsonl")))
+		out = sessionusage.AppendAgentUsage(out, a, agentFileUsage(filepath.Join(dir, "agent-"+a+".jsonl")))
 		for _, k := range kids[a] {
 			if seen == nil {
 				seen = map[string]bool{id: true}
@@ -82,15 +82,6 @@ func subagentUsage(dir, id string) []proto.TokenUsage {
 	return out
 }
 
-// appendAgentUsage appends agent id's own entries, under its id.
-func appendAgentUsage(out []proto.TokenUsage, id string, own []proto.TokenUsage) []proto.TokenUsage {
-	for _, u := range own {
-		u.ID = "agent:" + id
-		out = append(out, u)
-	}
-	return out
-}
-
 // workflowUsage is what each agent of the workflow run that background task taskID launched used, under its own id
 // (an agent id names one subagent of the session, a workflow's too), the attempts a retry replaced included: they ran.
 // nil when no run of the session says it was the task's (a run's state file names its task; Claude Code writes it as
@@ -104,7 +95,7 @@ func workflowUsage(subagents, taskID string) []proto.TokenUsage {
 	var out []proto.TokenUsage
 	for _, p := range paths {
 		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "agent-"), ".jsonl")
-		out = appendAgentUsage(out, id, agentFileUsage(p))
+		out = sessionusage.AppendAgentUsage(out, id, agentFileUsage(p))
 	}
 	return out
 }
